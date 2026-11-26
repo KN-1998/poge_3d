@@ -21,9 +21,13 @@ const errors = {
   'E-SOLVE': '当前闭式求解未覆盖该组合；不是已证明的几何冲突。', 'E-INTERNAL': '执行出错。'
 };
 const constraintNames = { length: '长度', fold: '母子折角', zero: '零位线角', sibling: '兄弟夹角', space: '空间夹角' };
+const definitionNames = {empty:'空骨架', under:'不完全约束', full:'全约束', over:'过定义（冗余）', undetermined:'约束待判'};
 const conflictReasons = {
+  'shared-length-dimensions':'等长组有多个相同的定长标注', 'implied-angle':'夹角已由同轴关系确定',
+  'invariant-angle':'已有约束已确定该夹角', 'dependent-branch':'角度条件在当前解支不独立',
+  'singular-or-dependent':'当前方向处于退化位置或方程不独立', 'polar-boundary':'自由折角处于极点边界',
   'unequal-fixed-lengths': '等长组里已有不同的固定长度', 'unequal-target-lengths': '目标位置不能同时保持等长',
-  'invariant-angle': '现有自由参数不能改变该夹角', 'disjoint-polar-bands': '已有极角的可行区间不相交',
+  'disjoint-polar-bands': '已有极角的可行区间不相交',
   'existing-angle': '已有角度标注与所选关系不同；如要修改请编辑标注',
   'rigid-arm-chart': '刚性折链需要联立两个自由角', 'coupled-directions': '多条方向关系需要同时求解',
   'fixed-length': '目标距离与固定长度不同', 'fixed-direction': '目标方向不满足角度约束',
@@ -35,7 +39,8 @@ const conflictReasons = {
   'direction-check-failed': '求得的方向未通过尺寸复核', 'dependency-cycle': '求值依赖成环',
 };
 function conflictText(result) {
-  const head = errors[result.code] ?? result.code, params = result.params ?? {};
+  const params = result.params ?? {};
+  const head = params.candidateState==='over' ? '此操作会造成过定义（冲突），未提交。' : errors[result.code] ?? result.code;
   const describe = p => {
     const notes = [];
     if (p.cycle?.length) notes.push([...p.cycle, p.cycle[0]].map(refPath).join(' → '));
@@ -285,6 +290,10 @@ function renderPanels() {
   $('base').disabled = !first; $('zero').disabled = !seg;
   $('viewName').textContent = ({ '3d': '三维视图', base: '基面视图', zero: '零位面视图' })[state.view.mode];
   for (const [name, on] of Object.entries(state.display)) $(name).checked = on;
+  const {state:definition,mobility,dof,redundant,issues}=state.definition;
+  $('definition').textContent = definitionNames[definition] + (definition==='empty' || dof===null ? '' : ` · ${dof} 个位姿自由度`);
+  $('definition').title = [`骨架位姿：${definitionNames[mobility]}`, ...[...redundant,...issues].map(item=>
+    `${item.refs.map(refPath).join('、')}：${conflictReasons[item.reason]}`)].join('\n');
   $('measurement').textContent = state.baseLength === null ? '未设基准长度' : `基准长度  ${format(state.baseLength)}`;
   // Keep rows attached across selection, so both clicks reach the same DOM target.
   const nextTreeKey = serialize(state.points.map(p => [p.ref, p.label]));

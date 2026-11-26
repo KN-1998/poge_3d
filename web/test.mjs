@@ -570,3 +570,88 @@ test('underconstrained order chooses who gives way this time, not who owns the e
   }
   assert.deepEqual(rows[0],rows[1]);
 });
+
+// Definition fixtures deliberately edit only the saved dimension slots, not solver caches.
+function dimensioned(ok, locks) {
+  const doc=JSON.parse(ok('file.save'));
+  locks.forEach((slots,i)=>{ for (const slot of slots) doc.nodes[i+1][slot].kind='dim'; });
+  ok('file.open',doc);
+}
+test('definition counts pose, not dimensions on screen; endpoint and twist are distinct',()=>{
+  const {ok,api}=fixture(), info=()=>ok('model.definition');
+  assert.equal(info().state,'empty');
+  const a=[O,ok('draw.start',[0,0,5])], b=[a[1],ok('draw.extend',a[1],[2,0,5])];
+  dimensioned(ok,['ra','rab']);
+  assert.equal(info().dof,1); assert.equal(info().state,'under');
+  assert.deepEqual(api.snapshot().points.map(e=>[e.fixed,e.frameFixed]),[[true,true],[true,false],[false,false]]);
+  dimensioned(ok,['b','']); assert.equal(info().state,'full'); assert.equal(info().dof,0);
+  ok('dim.remove',b,'r'); assert.equal(info().lengthDof,1); assert.equal(info().angularDof,0);
+  assert.deepEqual(api.snapshot().points.map(e=>e.fixed),[true,true,false]);
+  ok('dim.setLength',b,2); ok('dim.remove',a,'a'); assert.equal(info().dof,1);
+  assert.equal(api.snapshot().points[2].fixed,false);
+});
+test('equal length has one scalar; redundant dimensions and contradictory requests are separate from freedom',()=>{
+  const {ok,api}=fixture(), a=[O,ok('draw.start',[2,0,0])], b=[O,ok('draw.extend',O,[0,2,0])];
+  ok('rel.equalLength',a,b); assert.equal(ok('model.definition').lengthDof,1);
+  ok('dim.setLength',b,2); const before=api.snapshot(), open=ok('file.save');
+  const {definition}=ok('model.preview','dim.setLength',a,2);
+  assert.equal(definition.state,'over'); assert.equal(definition.mobility,'under'); assert.equal(definition.dof,4);
+  assert.deepEqual(definition.redundant,[{reason:'shared-length-dimensions',refs:[a[1],b[1]],excess:1}]);
+  assert.deepEqual(api.snapshot(),before); assert.equal(ok('file.save'),open);
+  const failure=api.run('model.preview','dim.setLength',a,3); assert.equal(failure.params.candidateState,'over');
+  assert.deepEqual(api.run('dim.setLength',a,3),failure); assert.deepEqual(api.snapshot(),before);
+  ok('dim.setLength',a,2); assert.deepEqual(ok('model.definition'),definition);
+  ok('history.undo'); assert.deepEqual(ok('model.definition'),before.definition);
+  ok('history.redo'); ok('file.open',ok('file.save')); assert.deepEqual(api.snapshot().definition,definition);
+  ok('dim.remove',b,'r'); assert.equal(ok('model.definition').state,'under');
+});
+test('free references carry their own motion; a right angle costs one direction and parallel costs two',()=>{
+  for (const reverse of [false,true]) {
+    const {api,ok}=fixture(), a=[O,ok('draw.start',[2,0,0])], b=[O,ok('draw.extend',O,[0,2,0])];
+    const pair=reverse?[b,a]:[a,b], info=()=>ok('model.definition');
+    ok('dim.setAngle',...pair,Math.PI/2); assert.equal(info().dof,5);
+    const steps=api.snapshot().history.undo; ok('rel.perpendicular',...pair.toReversed());
+    assert.equal(api.snapshot().history.undo,steps); assert.deepEqual(info().redundant,[]);
+    for (const gamma of [0,Math.PI]) {
+      ok('dim.setAngle',...pair,gamma); assert.equal(info().dof,4); assert.equal(info().state,'under');
+      dimensioned(ok,['r','r']); assert.equal(info().angularDof,2); assert.ok(api.snapshot().points.slice(1).every(p=>!p.fixed));
+      ok('dim.remove',a,'r'); ok('dim.remove',b,'r');
+    }
+    dimensioned(ok,['rab','r']); assert.equal(info().state,'full'); assert.ok(api.snapshot().points.every(p=>p.fixed));
+  }
+});
+test('fixed latitudes have one phase difference even at a tangent; near singular is not proof of redundancy',()=>{
+  const {ok}=fixture(), a=[O,ok('draw.start',[2,0,0])], b=[O,ok('draw.extend',O,[2,0,0])];
+  dimensioned(ok,['ra','ra']); ok('rel.parallel',a,b,'same');
+  assert.equal(ok('model.definition').dof,1); assert.equal(ok('model.definition').state,'under');
+  const doc=JSON.parse(ok('file.save')); doc.nodes[1].a.kind=doc.nodes[2].a.kind='free';
+  doc.nodes[1].a.value=doc.nodes[2].a.value=0; ok('file.open',doc);
+  const info=ok('model.definition'); assert.equal(info.state,'undetermined'); assert.equal(info.dof,null);
+  assert.deepEqual(info.redundant,[]); assert.ok(info.issues.some(i=>i.reason==='polar-boundary'));
+});
+test('independent fixed reference planes isolate a tangent without inventing a redundant constraint',()=>{
+  const {ok,api}=fixture(); const a=[O,ok('draw.start',[1,0,0])], b=[O,ok('draw.extend',O,[0,1,0])];
+  const c=[O,ok('draw.extend',O,[1,1,0])]; dimensioned(ok,['rab','rab','r']);
+  ok('dim.setAngle',c,a,Math.PI/4); ok('dim.setAngle',c,b,Math.PI/4);
+  assert.equal(ok('model.definition').state,'full'); assert.equal(ok('model.definition').dof,0);
+  assert.ok(api.snapshot().points.every(p=>p.fixed));
+  ok('rel.perpendicular',a,b); const d=ok('model.definition');
+  assert.equal(d.state,'over'); assert.equal(d.mobility,'full'); assert.equal(d.redundant[0].reason,'invariant-angle');
+});
+
+test('a transitive antiparallel chain implies its closing angle regardless of insertion order',()=>{
+  for (const reverse of [false,true]) {
+    const {ok}=fixture(), lines=[[O,ok('draw.start',[3,0,0])],[O,ok('draw.extend',O,[-3,0,0])],[O,ok('draw.extend',O,[3,0,0])]];
+    const doc=JSON.parse(ok('file.save')), pairs=[{lines:[1,2],angle:Math.PI},{lines:[1,3],angle:0},{lines:[2,3],angle:Math.PI}];
+    doc.pairs=reverse?pairs.toReversed():pairs; ok('file.open',doc);
+    const d=ok('model.definition'); assert.equal(d.state,'over'); assert.equal(d.dof,5);
+    assert.deepEqual(d.redundant,[{reason:'implied-angle',refs:lines.slice(1).map(l=>l[1])}]);
+  }
+});
+test('an unsupported inverse is not an overdefined model or an overdefined request',()=>{
+  const {ok,api}=fixture(), a=ok('draw.start',[0,0,5]), b=ok('draw.extend',a,[2,0,5]), ref=ok('draw.extend',O,[5,0,0]);
+  dimensioned(ok,['r','rab','rab']); const before=api.snapshot(), args=[[a,b],[O,ref]];
+  const result=api.run('model.preview','rel.perpendicular',...args);
+  assert.equal(result.code,'E-SOLVE'); assert.equal(result.params.candidateState,'undetermined');
+  assert.deepEqual(api.run('rel.perpendicular',...args),result); assert.deepEqual(api.snapshot(),before);
+});

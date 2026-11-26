@@ -18,6 +18,7 @@ try {
   await page.goto(target);
   const stage = page.locator('#canvas'), snapshot = () => page.evaluate(() => Poge3D.snapshot());
   await page.waitForFunction(() => Poge3D.snapshot().viewport[0] > 300);
+  assert.equal(await page.locator('#definition').innerText(),'空骨架');
   const box = await stage.boundingBox(), at = ([x, y]) => [box.x+x, box.y+y];
   const mouse = page.mouse;
   const drag = async (start, end, button = 'left', during) => {
@@ -36,6 +37,7 @@ try {
   await drag([170, 295], [365, 258]);
   assert.equal((await snapshot()).points.length, 2);
   assert.equal((await snapshot()).history.undo, 1);
+  assert.match(await page.locator('#definition').innerText(),/不完全约束 · 3 个位姿自由度/);
   await mouse.click(...at([265, 277]), {button: 'right'});
   assert.ok(await page.locator('#editor').isHidden());
   assert.ok(await page.locator('#menu').isHidden(), 'unselected line does not edit');

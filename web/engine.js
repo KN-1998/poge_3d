@@ -248,7 +248,7 @@ function evaluate(model, continuity, targets, prefer) {
   }
   for (let i = 0; i < ready.length; i++) {
     const n = ready[i];
-    if (!n.id) cache.set(0, { n, p: O, f: model.seedFrame ?? I, fixed: true, oriented: true, ref: { path: [] } });
+    if (!n.id) cache.set(0, { n, p: O, f: model.seedFrame ?? I, oriented: true, ref: { path: [] } });
     else {
       const parent = cache.get(n.parent), rels = equations(n), sources = rels.map(a => cache.get(a.base));
       const frames = sources.map(e => e.n.parent===n.parent ? e.localFrame : e.f.map(v => local(parent.f,v)));
@@ -292,14 +292,13 @@ function evaluate(model, continuity, targets, prefer) {
       const values = [rValue, n.a.kind === 'dim' ? n.a.value : a, n.b.kind === 'dim' ? n.b.value : b];
       const localFrame = relative(I, values[1], values[2]);
       assert(norm(sub(localFrame[2], d)) <= TOL && frames.every((f, i) =>
-        Math.abs(siblingAngle(f[2], rels[i].arm ? world(localFrame,rels[i].arm) : localFrame[2]) - rels[i].angle) <= TOL), 'E-CONFLICT', { node: n.id, reason: 'direction-check-failed' });
+        Math.abs(siblingAngle(f[2], rels[i].arm ? world(localFrame,rels[i].arm) : localFrame[2]) - rels[i].angle) <= TOL), 'E-SOLVE', { node: n.id, reason: 'direction-check-failed' });
       const f = localFrame.map(v => world(parent.f, v)), p = add(parent.p, mul(f[2], values[0]));
       assert(vector(p, 3), 'E-RANGE', { slot: 'position' });
       const axisFixed = space.dof === 0 && sources.every(e => e.n.parent===n.parent ? e.axisFixed : e.oriented && parent.oriented);
-      const fixed = parent.fixed && parent.oriented && axisFixed && fixedR;
       const oriented = parent.oriented && axisFixed && (Math.sin(a) > EPS || n.b.kind === 'dim');
       cache.set(n.id, { n, p, f, ref: { path: [...parent.ref.path, n.name] }, values, localFrame,
-        axisFixed, oriented, fixed, fixedR, lengthGroup:length?.group, ...space, basis, rels });
+        axisFixed, oriented, fixedR, lengthGroup:length?.group, ...space, basis, rels });
     }
     for (const next of wait.get(n.id) ?? []) {
       const count = pending.get(next.id) - 1;
@@ -405,6 +404,148 @@ function validateDocument(input) {
   return clean;
 }
 
+// Definition is a property of the accepted equations, never of the chosen solve pivot.
+// Count pose (position AND frame). Lengths and angles are disjoint variables.
+const pole = a => a === 0 || a === PI;
+function components() {
+  const parent = new Map();
+  const find = k => {
+    let root = k;
+    while (parent.has(root)) root = parent.get(root);
+    while (parent.has(k)) { const next = parent.get(k); parent.set(k, root); k = next; }
+    return root;
+  };
+  return {find, join(a,b) { a=find(a); b=find(b); if (a===b) return false; parent.set(b,a); return true; }};
+}
+function analyzeDefinition(doc, cache) {
+  const issues=[], redundant=[], blocks=components(), parallel=components(), rows=[];
+  const key=(e,s)=>`${e.n.id}:${s}`, parent=e=>cache.get(e.n.parent);
+  const refs=ids=>ids.map(id=>cache.get(id).ref);
+  let lengthDof=0, freeAngles=0;
+  for (const e of cache.values()) if (e.n.id) {
+    if (!e.fixedR && (!e.lengthGroup || e.lengthGroup[0]===e.n.id)) lengthDof++;
+    for (const s of ['a','b']) if (e.n[s].kind==='free') freeAngles++;
+    if (e.n.a.kind==='dim' && pole(e.n.a.value)) parallel.join(e.n.id,e.n.parent);
+  }
+  for (const group of doc.equalLengths ?? []) {
+    const dims=group.filter(id=>cache.get(id).n.r.kind==='dim');
+    if (dims.length>1) redundant.push({reason:'shared-length-dimensions',refs:refs(dims),excess:dims.length-1});
+  }
+  const pairKey=new Set(), pairs=doc.pairs ?? [];
+  for (const {lines,angle} of [...pairs.filter(r=>pole(r.angle)),...pairs.filter(r=>!pole(r.angle))]) {
+    const [l,r]=lines.map(id=>cache.get(id)), [u,v]=[l.f[2],r.f[2]];
+    const extra=reason=>redundant.push({reason,refs:refs(lines)});
+    // On an already validated solution, parallel/antiparallel share one axis;
+    // signs are fixed by the branch. A second angle between the same axes adds nothing.
+    const axisPair=pairIds(...lines.map(parallel.find)).join(':');
+    if (pole(angle) ? !parallel.join(...lines) : pairKey.has(axisPair)) { extra('implied-angle'); continue; }
+    if (!pole(angle)) pairKey.add(axisPair);
+    const vars=[], axes=[];
+    const addSlot=(e,s,axis,sign)=>{ if (e.n[s].kind==='free') {vars.push(key(e,s)); axes.push(mul(axis,sign));} };
+    // Cancel all common ancestor rotations exactly before differentiating.
+    let a=l,b=r;
+    while (a!==b) {
+      const left=a.ref.path.length>=b.ref.path.length, e=left?a:b, sign=left?1:-1;
+      addSlot(e,'a',e.f[1],sign); addSlot(e,'b',parent(e).f[2],sign);
+      if (left) a=parent(e); else b=parent(e);
+    }
+    const fixedPolar=e=>e.n.a.kind==='dim' && pole(e.n.a.value);
+    let vectors, affine=false;
+    if (l.n.parent===r.n.parent && (fixedPolar(l) || fixedPolar(r))) {
+      const e=fixedPolar(l)?r:l;
+      vars.length=0; if (e.n.a.kind==='free') vars.push(key(e,'a'));
+      vectors=[[1]]; affine=true;
+    } else if (l.n.parent===r.n.parent && l.n.a.kind==='dim' && r.n.a.kind==='dim') {
+      // cos(gamma)=C+S*cos(b1-b2). Even at an extremum the phase difference is discrete.
+      vectors=[axes.map(axis=>dot(axis,parent(l).f[2])>0?1:-1)]; affine=true;
+    } else if (vars.length===1 && norm(cross(axes[0],u))*norm(cross(axes[0],v))>ANGLE) {
+      // One nonconstant sinusoid in one rotation has isolated roots, also at tangency.
+      vectors=[[1]]; affine=true;
+    } else {
+      const normal=cross(u,v), sine=norm(normal);
+      const tangents=pole(angle)?l.f.slice(0,2):[sine>ANGLE?mul(normal,1/sine):O];
+      vectors=tangents.map(t=>axes.map(axis=>dot(axis,t)));
+    }
+    if (!vars.length) { extra('invariant-angle'); continue; }
+    for (const k of vars) blocks.join(vars[0],k);
+    rows.push({vars,vectors,affine,lines,angle});
+  }
+  const groups=new Map(), involved=new Set();
+  for (const row of rows) {
+    const id=blocks.find(row.vars[0]);
+    if (!groups.has(id)) groups.set(id,[]);
+    groups.get(id).push(row); row.vars.forEach(k=>involved.add(k));
+  }
+  const locked=new Set();
+  let angular=freeAngles-involved.size, certainFree=angular+lengthDof, exact=true;
+  for (const group of groups.values()) {
+    const cols=[...new Set(group.flatMap(row=>row.vars))], index=new Map(cols.map((k,i)=>[k,i]));
+    // Two independent fixed planes cut a unit sphere in at most two points, even
+    // when the intersection is tangent. A parallel constraint alone is a point.
+    const id=Number(cols[0].split(':')[0]), e=cache.get(id);
+    if (cols.length===2 && cols.includes(key(e,'a')) && cols.includes(key(e,'b')) && group.every(r=>r.lines.includes(id))) {
+      const pin=group.find(r=>pole(r.angle));
+      const directions=group.map(r=>cache.get(r.lines.find(k=>k!==id)).f[2]);
+      if (pin || directions.some(v=>norm(cross(v,directions[0]))>ANGLE)) {
+        locked.add(key(e,'a'));
+        if (pole(e.values[1])) { angular++; certainFree++; }
+        else if (Math.sin(e.values[1])>ANGLE) locked.add(key(e,'b'));
+        else { exact=false; issues.push({reason:'polar-boundary',refs:[e.ref]}); }
+        if (pin) {
+          for (const r of group) if (r!==pin) redundant.push({reason:'implied-angle',refs:refs(r.lines)});
+        } else if (group.length>2) issues.push({reason:'dependent-branch',refs:[e.ref]});
+        continue;
+      }
+    }
+    const basis=[], threshold=1e-8;
+    let dependent=false;
+    for (const {vars,vectors,affine,lines} of group) for (const vector of vectors) {
+      let v=Array(cols.length).fill(0); vars.forEach((k,i)=>v[index.get(k)]=vector[i]);
+      // Reorthogonalize inside this connected angle block only, never during camera redraws.
+      for (let pass=0;pass<2;pass++) for (const q of basis) v=sub(v,mul(q,dot(q,v)));
+      const size=norm(v);
+      if (size>threshold) basis.push(mul(v,1/size));
+      else { dependent=true; issues.push({reason:affine?'dependent-branch':'singular-or-dependent',refs:refs(lines)}); }
+    }
+    const free=cols.length-basis.length;
+    if (!free) { cols.forEach(k=>locked.add(k)); continue; }
+    const boundary=cols.some(k=>{const [id,s]=k.split(':'); return s==='a' && Math.sin(cache.get(+id).values[1])<=ANGLE;});
+    if (boundary || dependent && !group.every(row=>row.affine)) {
+      exact=false;
+      if (boundary) issues.push({reason:'polar-boundary',refs:refs(group[0].lines)});
+    } else { angular+=free; certainFree+=free; }
+  }
+  const dof=exact?lengthDof+angular:null;
+  const mobility=certainFree?'under':exact?'full':'undetermined';
+  const state=cache.size<=1?'empty':redundant.length?'over':issues.length?'undetermined':mobility;
+  const result={state,mobility,dof,lengthDof,angularDof:exact?angular:null,redundant,issues};
+  // A line needs both endpoints fixed; a descendant may additionally need its parent's twist.
+  const poses=new Map(), children=new Map(), members=new Map(), axes=new Set(), queue=[];
+  const fixed=(e,s)=>e.n[s].kind==='dim' || locked.has(key(e,s));
+  const append=(map,k,e)=>{ if (!map.has(k)) map.set(k,[]); map.get(k).push(e); };
+  for (const e of cache.values()) if (e.n.id) {
+    if (fixed(e,'a') && pole(e.values[1])) parallel.join(e.n.id,e.n.parent);
+    append(children,e.n.parent,e);
+  }
+  for (const e of cache.values()) {
+    append(members,parallel.find(e.n.id),e);
+    poses.set(e.n.id,{frame:!e.n.id,fixed:!e.n.id}); queue.push(e);
+  }
+  for (let i=0;i<queue.length;i++) {
+    const e=queue[i], n=e.n, axis=parallel.find(n.id), pose=poses.get(n.id);
+    const base=!n.id || poses.get(n.parent).frame;
+    if (!axes.has(axis) && base && (!n.id || fixed(e,'a') && fixed(e,'b'))) {
+      axes.add(axis); for (const other of members.get(axis)) queue.push(other);
+    }
+    if (!pose.frame && base && axes.has(axis) && (Math.sin(e.values[1])>ANGLE || fixed(e,'b'))) {
+      pose.frame=true; for (const child of children.get(n.id) ?? []) queue.push(child);
+    }
+  }
+  for (const e of cache.values()) if (e.n.id)
+    poses.get(e.n.id).fixed=poses.get(e.n.parent).fixed && axes.has(parallel.find(e.n.id)) && e.fixedR;
+  return {result,poses};
+}
+
 function describeConflict(doc, error) {
   const source = error.params ?? {}, nodes = new Map(doc.nodes.map(n => [n.id, n]));
   const ref = id => {
@@ -440,6 +581,11 @@ function createWorkbench() {
   let tool = 'draw', selection = [], viewport = [1, 1], display = { zeroLine: true, rightAngle: true };
   let settings = controls(), selectionScope = 'exact';
   const undo = [], redo = [], listeners = new Set(), actions = new Map();
+  const analyses=new WeakMap();
+  const definition=(doc=model, solved=cache)=>{
+    if (!analyses.has(solved)) analyses.set(solved,analyzeDefinition(doc,solved));
+    return analyses.get(solved);
+  };
   const bind = (name, type, run) => actions.set(name, { type, run });
   const command = (name, run) => bind(name, 'model', run);
   const session = (name, run) => bind(name, 'session', run);
@@ -963,11 +1109,14 @@ function createWorkbench() {
       if (['E-CONFLICT', 'E-CYCLE', 'E-SOLVE', 'E-LOCKED'].includes(result?.code)) {
         const requested = name.startsWith('dim.') && name !== 'dim.removeAngle' && name !== 'dim.remove'
           ? { kind: name, refs: args.slice(0, -1), value: args.at(-1) } : name.startsWith('rel.') ? {kind:name,args} : null;
-        throw { code: result.code, params: { ...(requested ? { requested } : {}), ...result.params, action: name } };
+        const constraintEdit=requested || name==='file.open';
+        const candidateState=constraintEdit && result.code==='E-CONFLICT' ? 'over' : result.code==='E-SOLVE' ? 'undetermined' : null;
+        throw { code: result.code, params: { ...(candidateState ? {candidateState} : {}), ...(requested ? { requested } : {}), ...result.params, action: name } };
       }
       throw result;
     }
   }
+  bind('model.definition','query',()=>definition().result);
   bind('model.preview', 'query', (name, ...args) => {
     const action = actions.get(name);
     assert(action, 'E-NOTFOUND', { action: name });
@@ -978,7 +1127,7 @@ function createWorkbench() {
       const old = cache.get(e.n.id);
       return old && serialize(old.ref) === serialize(e.ref) && norm(sub(e.p, old.p)) > EPS ? [{ref:e.ref, from:old.p, to:e.p}] : [];
     });
-    return { data: change.data ?? null, changed: changed || !!change.reset, moved, nodeCount: next.nodes.length,
+    return { data: change.data ?? null, changed: changed || !!change.reset, moved, nodeCount: next.nodes.length, definition:definition(next,solved).result,
       ...(change.warning ? { warning: change.warning } : {}) };
   });
   function run(name, ...args) {
@@ -1022,15 +1171,16 @@ function createWorkbench() {
     return result;
   }
   function snapshot() {
+    const {result,poses}=definition();
     const points = [...cache.values()].map(e => ({ ref: e.ref, label: e.n.label, position: e.p, frame: e.f,
       parent: e.n.parent === null ? null : cache.get(e.n.parent).ref,
       params: e.n.id ? Object.fromEntries(slots.map((slot, i) => [slot, param(e.values[i],
         e.n[slot].kind==='free' && (i ? e.rels.length : e.fixedR) ? 'derived' : e.n[slot].kind)])) : null,
       angles: (model.pairs ?? []).filter(r=>r.lines[0]===e.n.id).map(r=>({ref:segRef(cache.get(r.lines[1])),value:r.angle})),
       equalLengths: e.lengthGroup?.filter(id=>id!==e.n.id).map(id=>segRef(cache.get(id))) ?? [],
-      freedom: e.n.id ? { direction: e.dof, length: !e.fixedR } : null, fixed: e.fixed,
+      freedom: e.n.id ? { direction: e.dof, length: !e.fixedR } : null, fixed: poses.get(e.n.id).fixed, frameFixed:poses.get(e.n.id).frame,
       marker: display.rightAngle && rightAngle(e.n) ? marker(e) : null }));
-    return structuredClone({ points, baseLength: cache.get(1)?.n.r.kind === 'dim' ? cache.get(1).n.r.value : null,
+    return structuredClone({ points, definition:result, baseLength: cache.get(1)?.n.r.kind === 'dim' ? cache.get(1).n.r.value : null,
       view: { ...view, target: cache.get(view.target)?.ref ?? null }, display, selection, selectionScope, tool, settings,
       history: { undo: undo.length, redo: redo.length }, viewport });
   }
