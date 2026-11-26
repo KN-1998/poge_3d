@@ -242,6 +242,7 @@ function hit(at, tolerance, forContext) {
   const label = picks.labels.findLast(({box: [x0, y0, x1, y1]}) => x >= x0 && x <= x1 && y >= y0 && y <= y1);
   const labelHit = label && (label.active ? { ref: { t: 'label', ref: label.point.ref }, point: label.point } : { ref: { t: 'passive-label' } });
   if (forContext && label?.active) return labelHit;
+  // AUDIT-B3: scan visible hit candidates to choose the interaction target, not a pose.
   let best = tolerance, found = null;
   for (const p of picks.points) {
     const distance = norm(sub(at, p.at));

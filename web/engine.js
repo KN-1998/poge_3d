@@ -115,6 +115,7 @@ function angularSpace(n, rows, frames, uncertain) {
     }
     let tangent = flatten(hint);
     if (norm(tangent) < EPS) tangent = flatten(fallback);
+    // AUDIT-B1: degenerate tangent: compare three axes; below, test the mirror root. No refinement.
     if (norm(tangent) < EPS) tangent = I.map(flatten).sort((a, b) => norm(b) - norm(a))[0];
     const choice = add(center, mul(unit(tangent), radius));
     if (!forward || dot(choice, forward) >= -ANGLE) return choice;
@@ -184,6 +185,7 @@ function directionalRows(doc, nodes, prefer) {
       }
     });
     const weight = arm => arm.reachable && (arm.side ? j : i)===prefer?.first;
+    // AUDIT-B2: rank at most two pivots; evaluate only the selected one (no retry).
     const choices = arms.filter(Boolean).sort((a,b) => Number(b.reachable)-Number(a.reachable) || b.free-a.free ||
       Number(weight(b))-Number(weight(a)) || Number(a.n.b.kind==='dim')-Number(b.n.b.kind==='dim') || a.n.id-b.n.id);
     if (!choices.length && paths.flat().reduce((k,n)=>k+Number(n.a.kind==='free')+Number(n.b.kind==='free'),0)<=1) {
@@ -497,6 +499,7 @@ function analyzeDefinition(doc, cache) {
         continue;
       }
     }
+    // AUDIT-D1: numeric rank of this pose, not a structural proof from the equations.
     const basis=[], threshold=1e-8;
     let dependent=false;
     for (const {vars,vectors,affine,lines} of group) for (const vector of vectors) {
@@ -536,6 +539,7 @@ function analyzeDefinition(doc, cache) {
     append(members,parallel.find(e.n.id),e);
     poses.set(e.n.id,{frame:!e.n.id,fixed:!e.n.id}); queue.push(e);
   }
+  // AUDIT-D2: propagate fixed-axis/frame facts by revisiting nodes; no pose trials.
   for (let i=0;i<queue.length;i++) {
     const e=queue[i], n=e.n, axis=parallel.find(n.id), pose=poses.get(n.id);
     const base=!n.id || poses.get(n.parent).frame;
@@ -819,7 +823,7 @@ function createWorkbench() {
     let d = entry.dof ? entry.pick(hint, previous) : previous;
     if (eye && entry.dof === 1) {
       // Match the cursor on the projected circle/arc, preserving depth on ties.
-      // Only the local trajectory is sampled; the relation itself is solved exactly.
+      // AUDIT-S1: compare 24 phase samples; the winner seeds the committed move.
       const offset = sub(previous, entry.center), target = mul(hint, 1 / n.r.value);
       const at = t => entry.pick(rotate(offset, entry.normal, t), previous);
       const cost = v => {
@@ -834,6 +838,7 @@ function createWorkbench() {
         const v = at(i*step), score = cost(v);
         if (score < best) { angle = i*step; best = score; d = v; }
       }
+      // AUDIT-S2: 24 ternary refinements choose the model direction, not just a preview pixel.
       let lo = angle - step, hi = angle + step;
       for (let i = 0; i < 24; i++) {
         const a = (2*lo+hi)/3, b = (lo+2*hi)/3, u = at(a), v = at(b), ca = cost(u), cb = cost(v);
@@ -913,7 +918,7 @@ function createWorkbench() {
     };
     let solved = solve(d);
     if (!solved) {
-      // Back off along the dragged point's own arc/sphere, not a chord that
+      // AUDIT-S3: bisect using evaluate() success as feasibility. Back off on the arc, not a chord that
       // would violate its dimensions. Preview and commit use the same solve.
       const from = sub(start, entry.center), end = sub(d, entry.center);
       let axis = entry.dof === 1 ? entry.normal : cross(from, end);
@@ -966,6 +971,7 @@ function createWorkbench() {
     }
     const entries = [...cache.values()];
     const firstLevel = entries.filter(entry => entry.n.parent === 0);
+    // AUDIT-S4: enumerate pairs before deeper bends, not the first plane by creation order.
     for (let i = 0; i < firstLevel.length; i++) {
       for (let j = i + 1; j < firstLevel.length; j++) {
         const frame = triad(firstLevel[i].p, firstLevel[j].p);
