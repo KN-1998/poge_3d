@@ -9,7 +9,7 @@
 | 选取 | 单击点只选中并高亮该点及子链，不切视角。右键点可只选该点。Ctrl＋左键追加或移除。选择工具下从空白处拖框，选框内点。 |
 | 标注 | 单击选中线段后再右键标注长度。Ctrl＋左键选两条线段后右键：母子线段标注折角，同母点的两线标注空间夹角；选子线段和母点的零位线，标注零位线角。也可在非首层线段的单选右键菜单标注其折角、零位线角。侧栏只读。 |
 | 视图 | 双击非原点正视其基面并居中。双击非首层线段只正视该线段与母线段形成的零位面，不打开编辑框；首层无母线段，双击不切视角。中键旋转，Ctrl＋中键平移，滚轮以指针为中心缩放，F 适合窗口。 |
-| 编辑 | 用选择工具拖点，虚线预览可达落点，松手提交一次。普通点选拖动带子树；右键单选只移动该点，Ctrl 多选或框选按一组平移，未选点原位不动。有尺寸挡住时说明限制，不提交不满足约束的移动。悬停子点或子段可预览基面，不切视角。长度和角度标注默认可见，整条线完全约束时显示纯黑。选中直角标记后按 Delete 可解除约束并保留角度值。选中点后右键其高亮标签可改名。选中一个非根点或一条线段按 Delete，删除对应分支。 |
+| 编辑 | 用选择工具拖点，虚线预览可达落点，松手提交一次。普通点选拖动带子树；右键单选只移动该点，Ctrl 多选或框选按一组平移，未选点原位不动。有尺寸挡住时说明限制，不提交不满足约束的移动。选择工具下右键单点 →「沿母链移动」，再拖该点可让祖先子树联动；重新单击选取退出此模式。悬停子点或子段可预览基面，不切视角。长度和角度标注默认可见，整条线完全约束时显示纯黑。选中直角标记后按 Delete 可解除约束并保留角度值。选中点后右键其高亮标签可改名。选中一个非根点或一条线段按 Delete，删除对应分支。 |
 | 历史和文件 | Ctrl＋Z 撤销，Ctrl＋Y 重做。保存 JSON 后可再次打开。Esc 可取消当前拖动、关闭弹窗或退出画线。 |
 
 如果某条线沿视线投影成一个点，先用中键略微转动视图，再点击线身。
@@ -40,10 +40,10 @@ if (result.ok) {
 | 动作组 | 签名和结果 |
 | --- | --- |
 | 绘制 | `tool.set('draw'或'select')`、`draw.start([x,y,z] 或 {from:[x,y],at:[x,y]})`、`draw.extend(parent,[x,y,z] 或 {at:[x,y]},mode?)`。画布坐标以左上角为原点，单位为 CSS 像素；`{at}` 始终按当前屏幕投影到过母点的平行面，三维坐标则直接落点。非原点延伸可选用 `mode` 为 `base` 或 `zero` 以显式校验终点在母点对应平面，不切视角。旧的 `draw.setPlane` 和 `view.toDrawPlane` 已移除；需要主动正视时用 `view.toBase` 或 `view.toZero`。 |
-| 标注 | `dim.angleInfo(first,second)` 查询类别、现值和是否已约束；`dim.setAngle(first,second,angle)` 写入约束，兄弟角返回基准方、让位方和实际改动的自由参数 `adjusted`。`first/second` 可为两个线段，或线段与当前可拾取的母点零位线。另有 `dim.setLength(seg,length)`、`dim.setDihedral(seg,angle)`（不依赖当前视角）、`dim.remove(seg,slot)`、`dim.removeAngle(first,second)` 和 `rel.remove(marker)`。 |
+| 标注 | `dim.angleInfo(first,second)` 查询类别、现值和是否已约束；`dim.setAngle(first,second,angle)` 写入约束，兄弟角返回基准方、让位方和实际改动的自由参数 `adjusted`；适用时返回尺寸转挂 `reordered`（`from/to` 是旧/新让位线段）。`first/second` 可为两个线段，或线段与当前可拾取的母点零位线。另有 `dim.setLength(seg,length)`、`dim.setDihedral(seg,angle)`（不依赖当前视角）、`dim.remove(seg,slot)`、`dim.removeAngle(first,second)` 和 `rel.remove(marker)`。 |
 | 选取与显示 | `select.set(ref)`、`select.toggle(ref)`、`select.clear()`、`select.subtree(point)`、`select.box({x0,y0,x1,y1})`、`display.zeroLine(on)`、`display.rightAngle(on)`。隐藏标记不可拾取，可通过右键菜单恢复。 |
-| 编辑 | `edit.move([point,...],目标坐标或{at:[x,y]}, {scope,anchor}?)` 与 `edit.movePreview` 参数相同。`follow` 为普通单根随动，`exact` 只移选中点，`subtree` 同位移平移选中点及后代。多个独立根默认 `exact`；`anchor` 是选中点之一。也可用 `edit.translate(points,[dx,dy,dz],scope?)`，默认 `exact`。`edit.delete(ref)` 删除分支，`label.rename(point,label)` / `edit.relabel` 改名。 |
-| 预演与诊断 | `model.preview(动作名,...参数)` 对模型动作走同一求解但不提交，返回动作数据、移动点、点数和可选边界提示。失败参数包含实际请求、受影响点、相关尺寸，依情况还返回两种挂式尝试 `attempts` 或依赖环 `cycle`。相关尺寸不是最小冲突集合；`E-CONFLICT` 不证明整个约束系统无解。 |
+| 编辑 | `edit.move([point,...],目标坐标或{at:[x,y]}, {scope,anchor}?)` 与 `edit.movePreview` 参数相同。`follow` 为普通单根随动，`exact` 只移选中点，`subtree` 同位移平移选中点及后代。多个独立根默认 `exact`；`anchor` 是选中点之一。`chain` 仅接收一个非原点，不带 `anchor`，成功返回 `{ref,adjusted}`；屏幕输入映射到过该点的屏幕平行面。也可用 `edit.translate(points,[dx,dy,dz],scope?)`，默认 `exact`。`edit.delete(ref)` 删除分支，`label.rename(point,label)` / `edit.relabel` 改名。 |
+| 预演与诊断 | `model.preview(动作名,...参数)` 对模型动作走同一求解但不提交，返回动作数据、移动点、点数和可选边界提示。失败参数包含实际请求、受影响点、相关尺寸，依情况还返回挂式尝试 `attempts`、依赖环 `cycle`，或逐级试算 `chain`；重排未成功会给出试算数、是否达到上限及末次失败。相关尺寸不是最小冲突集合；`E-CONFLICT` 不证明整个约束系统无解。 |
 | 视图 | `view.toBase(point)`、`view.toZero(seg)`、`view.orbit({dyaw,dpitch})`、`view.pan({dx,dy})`、`view.zoom(factor,at?)`、`view.fit()`。首层线段调用 `view.toZero` 返回 `I-NOOP-ROOT-SEGMENT`。`model.rootFrame()` 只读派生根标架，缺少非共线方向时返回 `E-DEGENERATE`。 |
 | 历史、文件及设置 | `history.undo()`、`history.redo()`、`file.new()`、`file.open(json文本或对象)`、`file.save()`。保存返回 JSON 文本。`settings.set({keys:{draw:'d'},hit:{point:9}})` 可改本次会话的按键和拾取容差，完整键和容差属性见 `snapshot().settings`。 |
 
@@ -54,7 +54,13 @@ if (result.ok) {
 - **已经画出的折线压成共线**时编辑目前保留该点的二面角槽。新建的共线段继承母段零位面。D-16 的继承要求与既有标注、后代方向的连续性同时出现时，需先明确是否重表达后代参数，再处理压直这一过渡。
 - **框选**从任一方向仍只取框内点；没有启用穿越框线段拾取或选择过滤键。多点拖动按整体平移验证，尚不做整体旋转。
 - **未接入**普通跨母点夹角、跨母点母链已完全约束的特例，以及首层方向的专用固定入口。本版不把首层参考线自动当作固定线。完全约束判定会追溯母链和方向依赖，父级还可动时不会把子段误涂黑。
-- **骨架尚未接入**：兄弟距离、平行／垂直／相等／水平／竖直、合并及固定、重挂、镜像和旋转复制、建议、通用母链上溯与关系重排。**依阶段安排仍不接入**：跨树连边、圆弧和成面，及依赖这些几何的动作。相应占位接口返回 `E-UNSUPPORTED`；整洁的接口目录不等于动作已经实现。
+- **骨架尚未接入**：兄弟距离、平行／垂直／相等／水平／竖直、合并及固定、重挂、镜像和旋转复制、建议。**依阶段安排仍不接入**：跨树连边、圆弧和成面，及依赖这些几何的动作。相应占位接口返回 `E-UNSUPPORTED`；整洁的接口目录不等于动作已经实现。
+
+## 母链回溯与约束重排
+
+- **母链回溯**：从所选末端逐级走到根。每级先试自由长度 `r`，再保持长度试自由 `a/b`，最后试同一节点的长度与方向联动；一旦成功就停止。每次对整模型验算，只改自由槽。相关几何允许随动，不额外锁住旁支。不做连续迭代逼近。
+- **约束重排**：直接角标注被兄弟尺寸挡住，或兄弟角两种挂式都未通过时，只在受影响的兄弟关系组内尝试转挂已有方程，优先少改关系，保留夹角值和点树。每个挂式最多试 64 种，失败全不提交。文件本身含环时直接报错，不擅自改档。
+- **边界**：母链可跨多层，但每个候选只调整一个节点的自由参数；尚不联立反解多个祖先、兄弟驱动的方向或固定点路径。显式沿链移动与标注转挂分别验算，不是全局联立求解器。
 
 ## A4 分支现场复测
 

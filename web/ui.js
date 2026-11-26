@@ -28,6 +28,9 @@ const conflictReasons = {
   'direction-outside-domain': '要求的方向超出已有约束的可行范围',
   'no-unit-direction': '现有方程无法同时得到单位方向',
   'opposite-zero-ray': '解落在零位方向的反向半平面',
+  'chain-target-outside-domain': '这一阶到不了目标', 'chain-no-candidate': '这一阶没有符合槽约束的解析解',
+  'chain-nonpositive-length': '需要零长或负长线段', 'chain-linked-joint': '方向由兄弟方程驱动，当前不联立反解',
+  'chain-endpoint-mismatch': '重算后末端没有到达目标',
   'direction-check-failed': '求得的方向未通过尺寸复核', 'dependency-cycle': '求值依赖成环',
 };
 function conflictText(result) {
@@ -36,7 +39,9 @@ function conflictText(result) {
     const notes = [];
     if (p.cycle?.length) notes.push([...p.cycle, p.cycle[0]].map(refPath).join(' → '));
     else if (p.ref || conflictReasons[p.reason]) notes.push([p.ref && refPath(p.ref), conflictReasons[p.reason]].filter(Boolean).join('：'));
-    if (p.reason === 'fixed-length') notes.push(`目标距离 ${format(p.required)}，固定长度 ${format(p.available)}`);
+    if (p.reason === 'fixed-length') notes.push(`所需长度 ${format(p.required)}，固定长度 ${format(p.available)}`);
+    if (p.reorder?.tried) notes.push(`尝试重排 ${p.reorder.tried} 种${p.reorder.limited ? '（已达试算上限）' : ''}` +
+      (p.reorder.last ? '；末次：' + describe(p.reorder.last) : ''));
     const constraints = p.constraints?.filter(c => c.kind !== 'length' || ['fixed-length', 'no-local-freedom'].includes(p.reason));
     if (constraints?.length) notes.push('相关尺寸：' + constraints.map(c => {
       const refs = c.base ? `${refPath(c.ref)}–${refPath(c.base)}` : refPath(c.ref);
@@ -44,6 +49,8 @@ function conflictText(result) {
     }).join('；'));
     return notes.join('。');
   };
+  if (params.chain) return [head, ...params.chain.map(a => `${refPath(a.ref)} ${a.slot}：${describe(a)}` +
+    (a.blocker ? `；复核：${describe(a.blocker)}` : ''))].join('\n');
   if (params.attempts) return [head, ...params.attempts.map((a, i) => `尝试 ${i+1}（以 ${refPath(a.base[1])} 为基准）：${describe(a)}`)].join('\n');
   return [head, describe(params)].filter(Boolean).join('\n');
 }
@@ -57,7 +64,10 @@ function act(name, ...args) {
   if (!result.ok) report(conflictText(result), true);
   else if (result.info === 'I-NOOP-ROOT-SEGMENT') report('首层线段没有可双击切换的零位面视图。');
   else if (result.warning) report('已停在可达边界：' + conflictText(result.warning));
-  else if (result.data?.adjusted?.length) report('已更新骨架；联动 ' + result.data.adjusted.map(a => `${refPath(a.ref)} 自由折角 → ${degrees(a.to)}`).join('；'));
+  else if (result.data?.adjusted?.length) report('已更新骨架；联动 ' + result.data.adjusted.map(a =>
+    `${refPath(a.ref)} 自由${constraintNames[a.kind]} → ${a.kind === 'length' ? format(a.to) : degrees(a.to)}`).join('；'));
+  else if (result.data?.reordered?.length) report('已保留尺寸并重排依赖：' + result.data.reordered.map(a =>
+    `${refPath(a.from[1])} → ${refPath(a.to[1])}`).join('；'));
   else if (result.effects.includes('model')) report('已更新骨架');
   else if ($('status').classList.contains('error')) report('就绪');
   return result;
@@ -388,6 +398,9 @@ function context(hit, at) {
   } else if (!segments.length && ref?.t === 'point' && (!multi || !state.selection.length)) {
     multi = false;
     act('select.set', ref);
+    if (state.tool === 'select' && ref.ref.path.length) item('沿母链移动', () => {
+      if (act('select.set', ref, 'chain').ok) report('拖动该点以沿母链移动；单击重新选取可退出。');
+    });
   }
   if (ref?.t === 'marker') item('解除直角约束', () => remove(ref));
   if (multi && state.selection.length === 1 && ['point', 'segment'].includes(state.selection[0].t)) {
@@ -451,8 +464,8 @@ canvas.onpointermove = e => {
       if (first) {
         const targets = state.selection.filter(ref => ref.t === 'point');
         const scope = state.selectionScope;
-        const anchor = scope === 'exact' ? p : getPoint(selectionRoots(targets).find(candidate => inside(p.ref, candidate.ref))?.ref);
-        g.move = { refs: targets.map(p => p.ref), anchor, options: { scope, anchor: anchor?.ref } };
+        const anchor = scope !== 'follow' ? p : getPoint(selectionRoots(targets).find(candidate => inside(p.ref, candidate.ref))?.ref);
+        g.move = { refs: targets.map(p => p.ref), anchor, options: scope === 'chain' ? { scope } : { scope, anchor: anchor?.ref } };
       }
       if (g.move?.anchor) {
         const start = project(g.move.anchor.position).slice(0, 2);
