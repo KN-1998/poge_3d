@@ -368,3 +368,47 @@ test('sibling relations coexist with direct dimensions in a non-root parent fram
   ok('edit.move', [A], [11, 3, 7]);
   near([ok('dim.angleInfo', b, c).value], [Math.PI/3]);
 });
+
+
+test('linked sibling drag respects downstream bounds and keeps the current intersection side', () => {
+  const {api, ok, reject} = fixture();
+  const rad = d => d * Math.PI/180, dim = value => ({kind:'dim', value}), free = value => ({kind:'free', value});
+  const parent = {path:['A4']}, refs = [1,2,3].map(i => ({path:['A4', `B${i}`]}));
+  const seg = refs.map(ref => [parent, ref]), joint = (id, parent, name, data) => ({id, parent, name, label:name, issued:0, ...data});
+  const gamma = rad(60);
+  ok('file.open', {format:'Poge3D.skeleton/2', nextId:5, nodes:[
+    joint(0, null, 'O', {issued:4}), joint(1, 0, 'A4', {issued:3, r:dim(50), a:free(1.93), b:free(2.82)}),
+    joint(2, 1, 'B1', {r:dim(30), a:free(1.079624863336702), b:dim(0)}),
+    joint(3, 1, 'B2', {r:dim(30), a:dim(rad(110)), b:free(0), angles:[{base:2, angle:gamma}], phase:Math.PI}),
+    joint(4, 1, 'B3', {r:dim(30), a:free(0), b:free(0), angles:[{base:2, angle:gamma},{base:3, angle:gamma}], phase:2.433164489100577}),
+  ]});
+  const state = () => api.snapshot().points;
+  const [, anchor] = state();
+  const target = a => anchor.position.map((x, i) => x + 30 * (Math.sin(rad(a))*anchor.frame[0][i] + Math.cos(rad(a))*anchor.frame[2][i]));
+  function move(a) {
+    const text = ok('file.save'), history = api.snapshot().history;
+    const preview = ok('edit.movePreview', [refs[0]], target(a));
+    assert.equal(ok('file.save'), text);
+    assert.deepEqual(api.snapshot().history, history);
+    ok('edit.move', [refs[0]], target(a));
+    assert.equal(api.snapshot().history.undo, history.undo+1);
+    near(state()[2].position, preview);
+    for (const [i,j] of [[0,1],[0,2],[1,2]]) near([ok('dim.angleInfo', seg[i], seg[j]).value], [gamma]);
+    near([state()[2].params.b.value, state()[3].params.a.value], [0, rad(110)]);
+    near(state().slice(2).map(p => p.params.r.value), [30,30,30]);
+  }
+  reject('E-LOCKED', 'edit.move', [refs[1]], target(70));
+  move(30);
+  assert.ok(Math.abs(state()[2].params.a.value - rad(50)) < 1e-7);
+  move(167.21);
+  const before = state()[4].position;
+  move(167.22);
+  const after = state()[4].position;
+  assert.ok(Math.hypot(...after.map((x, i) => x-before[i])) < .04, 'B3 does not jump to its mirror solution');
+  const kept = state();
+  ok('history.undo'); near(state()[4].position, before);
+  ok('history.redo'); assert.deepEqual(state(), kept);
+  ok('file.open', ok('file.save')); assert.deepEqual(state(), kept);
+  move(180);
+  assert.ok(Math.abs(state()[2].params.a.value - rad(170)) < 1e-7);
+});

@@ -153,11 +153,13 @@ function angularSpace(n, bases) {
     const pole = dot(hint, Z) || dot(fallback, Z);
     return pole < 0 ? mul(Z, -1) : Z;
   };
-  return { pick, center, normal: normals[0], dof: radius <= EPS ? 0 : Math.max(0, 2 - normals.length) };
+  const branch = normals.length === 2 ? cross(normals[0], normals[1]) : null;
+  return { pick, center, normal: normals[0], branch, dof: radius <= EPS ? 0 : Math.max(0, 2 - normals.length) };
 }
 
 const phaseOf = (basis, v, fallback = 0) => azimuth(dot(v, basis[0]), dot(v, basis[1]), fallback);
-function evaluate(model) {
+const phaseDirection = (basis, phase) => world(basis, [Math.cos(phase), Math.sin(phase), 0]);
+function evaluate(model, continuity) {
   const cache = new Map(), pending = new Map(), wait = new Map(), ready = [];
   const nodes = new Map(model.nodes.map(n => [n.id, n]));
   for (const n of model.nodes) {
@@ -178,7 +180,19 @@ function evaluate(model) {
       const parent = cache.get(n.parent), sources = (n.angles ?? []).map(a => cache.get(a.base));
       const basis = sources[0]?.localFrame;
       const space = angularSpace(n, sources.map(e => e.localFrame));
-      const hint = basis ? world(basis, [Math.cos(n.phase), Math.sin(n.phase), 0]) : direction(n.a.value, n.b.value);
+      let phase = n.phase;
+      let hint = basis ? phaseDirection(basis, phase) : direction(n.a.value, n.b.value);
+      const previous = n.parent === continuity?.parent ? continuity.cache.get(n.id) : null, axis = space.branch;
+      if (basis && axis && previous?.branch) {
+        // A two-point intersection has two sides. Stay on the previous side
+        // as its planes move; at tangency the saved phase carries the side.
+        const prior = dot(previous.branch, previous.localFrame[2]);
+        const side = Math.sign(Math.abs(prior) > EPS ? prior : dot(previous.branch, phaseDirection(previous.basis, previous.n.phase)));
+        if (side && side * dot(axis, hint) <= EPS) {
+          phase = phaseOf(basis, mul(axis, side));
+          hint = phaseDirection(basis, phase);
+        }
+      }
       const d = space.pick(hint, basis?.[0] ?? hint);
       const [a, b] = anglesOf(d, n.b.value);
       const values = [n.r.value, n.a.kind === 'dim' ? n.a.value : a, n.b.kind === 'dim' ? n.b.value : b];
@@ -191,7 +205,7 @@ function evaluate(model) {
       const fixed = parent.fixed && parent.oriented && axisFixed && n.r.kind === 'dim';
       const oriented = parent.oriented && axisFixed && (Math.sin(a) > EPS || n.b.kind === 'dim');
       cache.set(n.id, { n, p, f, ref: { path: [...parent.ref.path, n.name] }, values, localFrame,
-        axisFixed, oriented, fixed, ...space, basis });
+        axisFixed, oriented, fixed, ...space, basis, phase });
     }
     for (const next of wait.get(n.id) ?? []) {
       const count = pending.get(next.id) - 1;
@@ -508,23 +522,70 @@ function createWorkbench() {
         if (ca < cb) hi = b; else lo = a;
       }
     }
-    const r = fixedR ? n.r.value : Math.max(EPS, dot(hint, d));
-    const position = add(parent.p, world(parent.f, mul(d, r)));
-    assert(vector(position, 3), 'E-RANGE', { slot: 'position' });
-    return { entry, d, r, position };
+    const rAt = v => fixedR ? n.r.value : Math.max(EPS, dot(hint, v));
+    return { entry, d, rAt, parent };
   }
-  bind('edit.movePreview', 'query', (targets, to) => moveTarget(targets, to).position);
-  command('edit.move', (draft, targets, to) => {
-    const {entry, d, r} = moveTarget(targets, to), n = withDraft(draft, entry);
-    if (n.r.kind === 'free' && Math.abs(n.r.value - r) > EPS) n.r = param(r);
-    if (entry.dof && norm(sub(d, entry.localFrame[2])) > EPS) {
-      if (entry.basis) n.phase = phaseOf(entry.basis, d, n.phase);
-      else anglesOf(d, n.b.value).forEach((v, i) => {
-        const slot = slots[i+1];
-        if (n[slot].kind === 'free') n[slot] = param(v);
-      });
+  function writeMove(n, entry, d, r) {
+    const before = entry.n;
+    if (before.r.kind === 'free') n.r = Math.abs(before.r.value - r) > EPS ? param(r) : before.r;
+    if (!entry.dof) return;
+    const turned = norm(sub(d, entry.localFrame[2])) > EPS;
+    if (entry.basis) n.phase = turned ? phaseOf(entry.basis, d, before.phase) : before.phase;
+    else {
+      const values = turned && anglesOf(d, before.b.value);
+      for (const [i, slot] of [[0, 'a'], [1, 'b']]) {
+        if (before[slot].kind === 'free') n[slot] = values ? param(values[i]) : before[slot];
+      }
     }
-    return { data: entry.ref };
+  }
+  function planMove(draft, targets, to) {
+    const { entry, d, rAt, parent } = moveTarget(targets, to), start = entry.localFrame[2];
+    const positionOf = v => {
+      const p = add(parent.p, world(parent.f, mul(v, rAt(v))));
+      assert(vector(p, 3), 'E-RANGE', { slot: 'position' });
+      return p;
+    };
+    const linked = norm(sub(d, start)) > EPS && model.nodes.some(n => n.angles?.some(rel => rel.base === entry.n.id));
+    if (!linked) {
+      if (draft) writeMove(withDraft(draft, entry), entry, d, rAt(d));
+      return { entry, position: positionOf(d) };
+    }
+    draft ??= structuredClone(model);
+    const n = withDraft(draft, entry), continuity = { parent: n.parent, cache };
+    const solve = v => {
+      writeMove(n, entry, v, rAt(v));
+      try { return evaluate(draft, continuity); }
+      catch (error) { if (error.code !== 'E-CONFLICT') throw error; return null; }
+    };
+    let solved = solve(d);
+    if (!solved) {
+      // Back off along the dragged point's own arc/sphere, not a chord that
+      // would violate its dimensions. Preview and commit use the same solve.
+      const from = sub(start, entry.center), end = sub(d, entry.center);
+      let axis = entry.dof === 1 ? entry.normal : cross(from, end);
+      if (norm(axis) <= EPS) axis = cross(from, I.find(v => Math.abs(dot(from, v)) < .9));
+      axis = unit(axis);
+      const sweep = Math.atan2(dot(axis, cross(from, end)), dot(from, end));
+      const meridian = entry.dof === 1 && n.b.kind === 'dim';
+      const lastA = meridian ? anglesOf(d, n.b.value)[0] : 0;
+      const along = t => !t ? start : meridian
+        ? direction(entry.values[1] + (lastA-entry.values[1])*t, n.b.value)
+        : entry.pick(rotate(from, axis, sweep*t), start);
+      let lo = 0, hi = 1;
+      for (let i = 0; i < 24; i++) {
+        const mid = (lo + hi) / 2;
+        if (solve(along(mid))) lo = mid;
+        else hi = mid;
+      }
+      solved = solve(along(lo));
+    }
+    for (const e of solved.values()) if (e.phase !== e.n.phase) e.n.phase = e.phase;
+    return { entry, position: solved.get(entry.n.id).p, solved };
+  }
+  bind('edit.movePreview', 'query', (targets, to) => planMove(null, targets, to).position);
+  command('edit.move', (draft, targets, to) => {
+    const {entry, solved} = planMove(draft, targets, to);
+    return { data: entry.ref, solved };
   });
   command('label.rename', (draft, ref, label) => {
     const entry = get(ref);

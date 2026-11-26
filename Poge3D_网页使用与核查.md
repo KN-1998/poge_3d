@@ -17,7 +17,7 @@
 ## 约束核查
 
 - **兄弟夹角**：旧版没有对应算式。按定律 2、3、D-25.1 和 D-27.2，现用同一母点标架里的方向方程 `u₁ · u₂ = cos γ`。γ 是两线关系的系数来源，不是任一线的独立 `a/b` 尺寸。算式按依赖顺序闭式求值；只给一个普通夹角时，让位端仍可绕基准方向转动，也可改变未标注的长度。默认先选方让位；已有方向约束更硬或闭合失败时检查另一侧（D-21.2／.4）。母子折角仍直接写 `a = π − 折角`；零位线角直接写 `b`，不覆盖兄弟算式。
-- **拖动**：旧版把鼠标落点当硬等式，只要某个槽不合就整体拒绝。现在按当前约束下的可达轨迹落点，拖动不改母点，后代沿算式随动；抬手才提交。删除夹角或基准线会释放对应关系并保留幸存点原位。后续依赖若与这次移动不相容，整笔不落盘，不放松既有约束。
+- **拖动**：旧版把鼠标落点当硬等式，只要某个槽不合就整体拒绝。现在按当前约束下的可达轨迹落点，拖动不改母点，后代沿算式随动；抬手才提交。删除夹角或基准线会释放对应关系并保留幸存点原位。拖动基准端时预览与提交都检查同母点的下游算式。目标方向不相容时沿自身轨迹回退到可行边界；两解随动时保留当前解所在一侧，不放松已有尺寸或关系。
 - **画线和双击**：延续当前屏幕平行画线，不强制进基面。只有已经主动正视该母点的基面并从该点起笔时才沿用可解除的直角约束。双击按实际对象识别；首层零位面几何参考仍从起笔屏幕初始化，不当作永久固定。
 
 ## 网页动作接口
@@ -42,7 +42,7 @@ if (result.ok) {
 | 绘制 | `tool.set('draw'或'select')`、`draw.start([x,y,z] 或 {from:[x,y],at:[x,y]})`、`draw.extend(parent,[x,y,z] 或 {at:[x,y]},mode?)`。画布坐标以左上角为原点，单位为 CSS 像素；`{at}` 始终按当前屏幕投影到过母点的平行面，三维坐标则直接落点。非原点延伸可选用 `mode` 为 `base` 或 `zero` 以显式校验终点在母点对应平面，不切视角。旧的 `draw.setPlane` 和 `view.toDrawPlane` 已移除；需要主动正视时用 `view.toBase` 或 `view.toZero`。 |
 | 标注 | `dim.angleInfo(first,second)` 查询类别、现值和是否已约束；`dim.setAngle(first,second,angle)` 写入约束，兄弟角返回基准方和让位方。`first/second` 可为两个线段，或线段与当前可拾取的母点零位线。另有 `dim.setLength(seg,length)`、`dim.setDihedral(seg,angle)`（不依赖当前视角）、`dim.remove(seg,slot)`、`dim.removeAngle(first,second)` 和 `rel.remove(marker)`。 |
 | 选取与显示 | `select.set(ref)`、`select.toggle(ref)`、`select.clear()`、`select.subtree(point)`、`select.box({x0,y0,x1,y1})`、`display.zeroLine(on)`、`display.rightAngle(on)`。隐藏标记不可拾取，可通过右键菜单恢复。 |
-| 编辑 | `edit.move([point,...],目标坐标或{at:[x,y]})`、`edit.delete(ref)`、`label.rename(point,label)` / `edit.relabel(point,label)` 返回目标点引用。`edit.movePreview` 参数同 `edit.move`，只返回局部可达位置，不写模型。移动保留已有算式，当前只支持一个选取根。 |
+| 编辑 | `edit.move([point,...],目标坐标或{at:[x,y]})`、`edit.delete(ref)`、`label.rename(point,label)` / `edit.relabel(point,label)` 返回目标点引用。`edit.movePreview` 参数同 `edit.move`，返回考虑下游约束的可达位置，不写模型。移动保留已有算式，当前只支持一个选取根。 |
 | 视图 | `view.toBase(point)`、`view.toZero(seg)`、`view.orbit({dyaw,dpitch})`、`view.pan({dx,dy})`、`view.zoom(factor,at?)`、`view.fit()`。首层线段调用 `view.toZero` 返回 `I-NOOP-ROOT-SEGMENT`。`model.rootFrame()` 只读派生根标架，缺少非共线方向时返回 `E-DEGENERATE`。 |
 | 历史、文件及设置 | `history.undo()`、`history.redo()`、`file.new()`、`file.open(json文本或对象)`、`file.save()`。保存返回 JSON 文本。`settings.set({keys:{draw:'d'},hit:{point:9}})` 可改本次会话的按键和拾取容差，完整键和容差属性见 `snapshot().settings`。 |
 
@@ -55,9 +55,13 @@ if (result.ok) {
 - **未接入**普通跨母点夹角、跨母点母链已完全约束的特例，以及首层方向的专用固定入口。本版不把首层参考线自动当作固定线。完全约束判定会追溯母链和方向依赖，父级还可动时不会把子段误涂黑。
 - **暂缓动作**包括兄弟距离、平行／垂直／相等／水平／竖直、合并及固定、重挂、镜像和旋转复制、建议、跨树连边及断边、圆弧、面、边上取点及导出。调用对应接口明确返回 `E-UNSUPPORTED`。网页与参考 Python 测试分别验收，Python 有通过的能力不代表网页已接入。
 
+## A4 分支现场复测
+
+三条线长度均为 30，B1–B2、B1–B3、B2–B3 的实际空间夹角均为 60°。不动 A4 时，B1 在零位线角 0° 下还能转动；受 B2 的 70° 母子折角和 60° 兄弟角限制，B1 的内部 `a` 角只能在 50° 到 170° 之间（界面母子折角对应 130° 到 10°）。B2、B3 能随 B1 联动，但不能各自独立拖动。旧版在边界外仍给出预览，松手才报冲突；在边界内也可能把 B3 跳到镜像解。已用现场模型副本和简化回归用例验证边界、连续性、尺寸不变及读档重放。
+
 ## 构建与检查点
 
-提交前先从 `web` 源码重建单文件，核对构建结果可重复、浏览器断网可用及动作回归。本轮删去双击编辑和侧栏写入入口，保留统一的右键和动作接口。HTML 从 55,015 增至 68,675 字节，新增主要是方向算式、受约束落点与尺寸显示；运行依赖仍为零。
+提交前先从 `web` 源码重建单文件，核对构建结果可重复、浏览器断网可用及动作回归。保持统一的右键和动作接口；单文件运行依赖仍为零。
 
 ```powershell
 node web/build.mjs
