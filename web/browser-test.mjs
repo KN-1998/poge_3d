@@ -291,6 +291,44 @@ try {
   assert.ok(ink.text.some(value => /^\d+(?:\.\d+)?$/.test(value)), 'length is painted without selection');
   assert.ok(ink.strokes.includes('#000000'), 'complete segment uses pure black');
 
+  await page.evaluate(() => {
+    const P = Poge3D, O = {path:[]};
+    P.run('file.new');
+    P.run('draw.start', [10,0,0]); P.run('draw.extend', O, [0,0,10]);
+    const doc = JSON.parse(P.run('file.save').data);
+    for (const n of doc.nodes.slice(1)) for (const slot of ['a','b']) n[slot].kind = 'dim';
+    if (!P.run('file.open', doc).ok) throw Error('Could not load conflict fixture');
+  });
+  await mouse.click(...at(await midpoint('O', 'A1')));
+  await page.keyboard.down('Control');
+  await mouse.click(...at(await midpoint('O', 'A2')));
+  await page.keyboard.up('Control');
+  await mouse.click(...at(await midpoint('O', 'A2')), {button: 'right'});
+  await page.getByRole('button', {name:'标注兄弟夹角', exact:true}).click();
+  await page.locator('#editValue').fill('60');
+  const beforeConflict = await snapshot();
+  await page.locator('#editor button[type=submit]').click();
+  assert.ok(await page.locator('#editor').isVisible());
+  assert.match(await page.locator('#editMessage').textContent(), /尝试 1（以 A2 为基准）.*相关尺寸.*母子折角/s);
+  assert.deepEqual(await snapshot(), beforeConflict);
+
+  await page.evaluate(() => {
+    const P = Poge3D, A = {path:['A1']};
+    P.run('file.new');
+    P.run('draw.start', [10,0,0]); P.run('draw.extend', A, [10,0,5]);
+    P.run('view.fit'); P.run('tool.set', 'select');
+  });
+  const exactStart = await pointScreen('A1');
+  await mouse.click(...at(exactStart), {button:'right'});
+  const selective = await snapshot();
+  assert.equal(selective.selectionScope, 'exact');
+  assert.deepEqual(selective.selection, [{t:'point', ref:{path:['A1']}}]);
+  await drag(exactStart, [exactStart[0]-22, exactStart[1]+13]);
+  const exactEnd = await snapshot();
+  assert.equal(exactEnd.history.undo, selective.history.undo+1);
+  assert.notDeepEqual(exactEnd.points[1].position, selective.points[1].position);
+  assert.ok(Math.hypot(...exactEnd.points[2].position.map((x,i) => x-selective.points[2].position[i])) < 1e-9);
+
   await page.locator('#new').click();
   await drag([260, 250], [327, 282], 'middle');
   const emptyView = (await snapshot()).view;

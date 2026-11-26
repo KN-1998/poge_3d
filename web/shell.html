@@ -1,3 +1,35 @@
+<!--
+Poge3D · AI 调用规范 / Agent API
+
+入口：页面加载后用 window.Poge3D。UI 和 AI 共用 run(name, ...args)，不要模拟点击或直接改画布/存档。
+1. actions() 读能力：model 写模型，query 只读，session 改选取/工具，view 改相机，history 撤销/重做。
+   type: "unsupported" 只是预留，不能当成已完成能力；先检查能力再调用。
+2. snapshot() 读当前状态副本。点引用为 {path:["A4","B1"]}（用自动名，不用可改的显示名），原点 {path:[]}。
+   线段引用是 [母点引用, 子点引用]。选取或删除用 {t:"point"|"segment",ref:引用}。
+   零位线引用 {t:"guide",ref:母点引用} 仅在可见且为当前视图对象时有效。
+3. 角度传弧度，显示用度；位置或位移 [x,y,z] 是模型单位。
+   {at:[x,y]} 是画布左上角起算的 CSS 像素，画线在过母点且平行当前屏幕的面，不切视角。
+4. 建议先 run("model.preview", 动作名, ...参数)。它走与执行相同的求解，返回 data、changed、moved、nodeCount，
+   不更新模型、视图、选取或撤销历史。状态若变，重新查询/预演后再执行；不要缓存引用到已删除点。
+5. 成功：{ok:true,data,effects,info?,warning?}；失败：{ok:false,code,params}，模型和撤销历史不变。
+   E-CONFLICT/E-CYCLE 读 params.action、reason、ref、constraints、cycle 和 attempts（按情形提供）。
+   constraints 是相关尺寸，不等于每条都冲突；attempts 列出实际尝试过的基准/让位方与失败原因。
+   E-CONFLICT 可能仅表示当前求解策略不足；不要删除约束或盲目重试。成功的 warning 表示拖动被限制到可达边界。
+
+典型调用（P = window.Poge3D）：
+  P.run("tool.set", "draw"); P.run("draw.start", [10,0,0]);
+  const O = {path:[]}, A = {path:["A1"]};
+  const b = P.run("draw.extend", A, [10,3,0]); // 先检查 b.ok；b.data 是新点引用
+  const B = b.data;
+  P.run("dim.angleInfo", [O,A], [A,B]);
+  P.run("model.preview", "dim.setAngle", [O,A], [A,B], Math.PI/2);
+  P.run("dim.setAngle", [O,A], [A,B], Math.PI/2);
+  P.run("edit.movePreview", [A], [12,0,0], {scope:"exact"});
+  P.run("edit.move", [A], [12,0,0], {scope:"exact"}); // 只移已选点，保持未选点位置；冲突就不提交
+  P.run("edit.translate", [A,B], [1,0,0], "exact"); // 整组选中点同位移；"subtree" 包含所有后代
+  P.run("edit.move", [A], {at:[400,300]}, {scope:"follow"}); // 常规拖点，子树随动，服从已有约束
+  P.run("file.save"); // 返回 JSON 文本；file.open 接收 JSON 文本或对象
+-->
 <!doctype html>
 <html lang="zh-CN">
 <head>

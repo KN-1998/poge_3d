@@ -1,3 +1,35 @@
+<!--
+Poge3D · AI 调用规范 / Agent API
+
+入口：页面加载后用 window.Poge3D。UI 和 AI 共用 run(name, ...args)，不要模拟点击或直接改画布/存档。
+1. actions() 读能力：model 写模型，query 只读，session 改选取/工具，view 改相机，history 撤销/重做。
+   type: "unsupported" 只是预留，不能当成已完成能力；先检查能力再调用。
+2. snapshot() 读当前状态副本。点引用为 {path:["A4","B1"]}（用自动名，不用可改的显示名），原点 {path:[]}。
+   线段引用是 [母点引用, 子点引用]。选取或删除用 {t:"point"|"segment",ref:引用}。
+   零位线引用 {t:"guide",ref:母点引用} 仅在可见且为当前视图对象时有效。
+3. 角度传弧度，显示用度；位置或位移 [x,y,z] 是模型单位。
+   {at:[x,y]} 是画布左上角起算的 CSS 像素，画线在过母点且平行当前屏幕的面，不切视角。
+4. 建议先 run("model.preview", 动作名, ...参数)。它走与执行相同的求解，返回 data、changed、moved、nodeCount，
+   不更新模型、视图、选取或撤销历史。状态若变，重新查询/预演后再执行；不要缓存引用到已删除点。
+5. 成功：{ok:true,data,effects,info?,warning?}；失败：{ok:false,code,params}，模型和撤销历史不变。
+   E-CONFLICT/E-CYCLE 读 params.action、reason、ref、constraints、cycle 和 attempts（按情形提供）。
+   constraints 是相关尺寸，不等于每条都冲突；attempts 列出实际尝试过的基准/让位方与失败原因。
+   E-CONFLICT 可能仅表示当前求解策略不足；不要删除约束或盲目重试。成功的 warning 表示拖动被限制到可达边界。
+
+典型调用（P = window.Poge3D）：
+  P.run("tool.set", "draw"); P.run("draw.start", [10,0,0]);
+  const O = {path:[]}, A = {path:["A1"]};
+  const b = P.run("draw.extend", A, [10,3,0]); // 先检查 b.ok；b.data 是新点引用
+  const B = b.data;
+  P.run("dim.angleInfo", [O,A], [A,B]);
+  P.run("model.preview", "dim.setAngle", [O,A], [A,B], Math.PI/2);
+  P.run("dim.setAngle", [O,A], [A,B], Math.PI/2);
+  P.run("edit.movePreview", [A], [12,0,0], {scope:"exact"});
+  P.run("edit.move", [A], [12,0,0], {scope:"exact"}); // 只移已选点，保持未选点位置；冲突就不提交
+  P.run("edit.translate", [A,B], [1,0,0], "exact"); // 整组选中点同位移；"subtree" 包含所有后代
+  P.run("edit.move", [A], {at:[400,300]}, {scope:"follow"}); // 常规拖点，子树随动，服从已有约束
+  P.run("file.save"); // 返回 JSON 文本；file.open 接收 JSON 文本或对象
+-->
 <!doctype html>
 <html lang="zh-CN">
 <head>
@@ -9,7 +41,7 @@
 header,.toolbar,footer{display:flex;align-items:center;gap:10px;min-width:0;padding:7px 13px;border-bottom:1px solid var(--border)}header{justify-content:space-between;background:#fff}header nav,.brand{display:flex;align-items:center;gap:6px}.brand strong{font-size:17px;letter-spacing:.02em}.product{color:var(--muted);border-left:1px solid var(--border);padding-left:8px;margin-left:3px}.logo{color:white;background:#164758;border-radius:6px;width:25px;height:25px;display:grid;place-items:center;font-size:20px}.toolbar{flex-wrap:wrap;gap:5px}.toolbar>div{display:flex;gap:2px}.toolbar>div+div{border-left:1px solid var(--border);padding-left:5px}
 main{display:grid;grid-template-columns:218px minmax(0,1fr);min-height:0}aside{background:#fff;border-right:1px solid var(--border);display:grid;grid-template-rows:auto minmax(0,1fr) auto;min-height:0;min-width:0}.side-title,.properties{padding:10px 12px}.side-title{display:flex;justify-content:space-between;border-bottom:1px solid #e5ecef}.side-title span,.empty,.checks{font-size:12px;color:var(--muted)}#tree{overflow:auto;padding:6px}.tree-row{display:block;width:100%;text-align:left;overflow:hidden;text-overflow:ellipsis}.tree-row small{color:var(--muted);margin-left:6px}.empty{margin:6px}.properties{border-top:1px solid var(--border)}#dimensions{min-height:37px;padding:3px 0;color:var(--muted);overflow-wrap:anywhere}.checks{display:flex;flex-wrap:wrap;align-items:center;gap:7px}.checks input{accent-color:var(--accent);vertical-align:middle}
 #stage{position:relative;overflow:hidden;background:#f2f7f9;min-width:0;min-height:0}canvas{width:100%;height:100%;display:block;touch-action:none;cursor:crosshair}canvas[data-tool=select]{cursor:default}canvas[data-navigation=true]{cursor:grabbing}.view,.controls{position:absolute;color:#4a646f;pointer-events:none;border:1px solid #d7e4e9;border-radius:5px;background:#faffffed;padding:5px 8px;font-size:12px}.view{top:11px;left:11px}.view i{display:inline-block;width:6px;height:6px;border-radius:50%;background:#2d8292;margin-right:6px;vertical-align:1px}.controls{right:10px;bottom:10px}#intro{position:absolute;top:50%;left:50%;transform:translate(-50%,-52%);text-align:center;width:min(92%,330px);pointer-events:none;color:#3b535d}#intro strong{display:block;font-size:20px;margin-bottom:7px}#intro span{font-size:13px;color:#4a636f}
-.menu{position:absolute;background:white;border:1px solid #b8ccd4;border-radius:7px;padding:6px;box-shadow:0 10px 26px #1d34442b;max-width:calc(100% - 12px);max-height:calc(100% - 12px);overflow:auto;z-index:1}.menu[hidden],#intro[hidden]{display:none}#menu button{display:block;width:100%;text-align:left}.menu label{display:block;font-weight:600;margin:2px 2px 5px}.menu input{border:1px solid #9eb6bf;border-radius:4px;width:100%;padding:4px 6px}.menu div{text-align:right;margin-top:3px}.menu button[type=submit]{background:#176475;color:white}#editor{width:220px}#editMessage{display:block;color:#a32b28;overflow-wrap:anywhere}
+.menu{position:absolute;background:white;border:1px solid #b8ccd4;border-radius:7px;padding:6px;box-shadow:0 10px 26px #1d34442b;max-width:calc(100% - 12px);max-height:calc(100% - 12px);overflow:auto;z-index:1}.menu[hidden],#intro[hidden]{display:none}#menu button{display:block;width:100%;text-align:left}.menu label{display:block;font-weight:600;margin:2px 2px 5px}.menu input{border:1px solid #9eb6bf;border-radius:4px;width:100%;padding:4px 6px}.menu div{text-align:right;margin-top:3px}.menu button[type=submit]{background:#176475;color:white}#editor{width:220px}#editMessage{display:block;color:#a32b28;overflow-wrap:anywhere;white-space:pre-line}
 footer{justify-content:space-between;border-bottom:0;border-top:1px solid var(--border);font-size:12px;color:var(--muted);overflow:hidden}#status{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#status.error{color:#9d2825}#measurement{white-space:nowrap}
 @media(max-width:650px){main{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}aside{grid-row:2;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);height:120px;border:0;border-top:1px solid var(--border)}.side-title{grid-column:1;padding:4px 8px}#tree{grid-column:1;grid-row:2}.properties{grid-area:1/2/3/3;border:0;border-left:1px solid var(--border);padding:5px 8px;overflow:auto}header,.toolbar,footer{padding-inline:6px}.brand .product{display:none}.controls{display:none}.toolbar button{padding:4px 6px}}</style>
 </head>
@@ -45,6 +77,7 @@ footer{justify-content:space-between;border-bottom:0;border-top:1px solid var(--
 <footer><span id="status" role="status">就绪</span><span id="measurement">未设基准长度</span></footer>
 <script>
 'use strict';
+// Agent API contract: see the header comment in the generated HTML (web/shell.html).
 // Relative geometry and the shared action registry. Frames use column vectors.
 const PI = Math.PI, TAU = 2 * PI, EPS = 1e-12, ANGLE = 1e-11;
 const X = [1, 0, 0], Y = [0, 1, 0], Z = [0, 0, 1], O = [0, 0, 0], I = [X, Y, Z];
@@ -106,17 +139,26 @@ const siblingAngle = (u, v) => Math.atan2(norm(cross(u, v)), dot(u, v));
 const local = (f, v) => f.map(axis => dot(axis, v));
 const TOL = 2e-9;
 
+// Polar interval of unit directions at angle gamma to a direction at polar a.
+function polarRange(a, gamma) {
+  const z = Math.cos(a) * Math.cos(gamma), dz = Math.sin(a) * Math.sin(gamma);
+  return [Math.acos(clamp(z + dz, -1, 1)), Math.acos(clamp(z - dz, -1, 1))];
+}
+
 // All directional equations are in the common parent's frame. Intersect
 // the unit sphere with the affine planes, leaving a sphere, circle, or point(s).
 function angularSpace(n, bases) {
   const normals = [], siblings = n.angles ?? [];
   let center = O, radius = 1, forward = null;
+  const conflict = (condition, reason, details) => {
+    if (!condition) assert(false, 'E-CONFLICT', { node: n.id, reason, ...details });
+  };
   const plane = (axis, offset, sine) => {
     const left = normals.reduce((v, u) => sub(v, mul(u, dot(u, v))), axis);
     const len = norm(left), gap = offset - dot(axis, center);
-    if (len <= ANGLE) { assert(Math.abs(gap) <= TOL, 'E-CONFLICT', { node: n.id }); return; }
+    if (len <= ANGLE) { conflict(Math.abs(gap) <= TOL, 'inconsistent-equations', { residual: Math.abs(gap) }); return; }
     const u = mul(left, 1 / len), step = gap / len;
-    assert(Math.abs(step) <= radius + TOL, 'E-CONFLICT', { node: n.id });
+    conflict(Math.abs(step) <= radius + TOL, 'direction-outside-domain', { required: Math.abs(step), available: radius });
     center = add(center, mul(u, step));
     const abs = Math.min(radius, Math.abs(step));
     radius = !normals.length && sine !== undefined ? sine : Math.sqrt((radius - abs) * (radius + abs));
@@ -132,11 +174,11 @@ function angularSpace(n, bases) {
     forward = [Math.cos(b), Math.sin(b), 0];
     plane(cross(Z, forward), 0);
   }
-  assert(normals.length < 3 || radius <= TOL, 'E-CONFLICT', { node: n.id });
+  conflict(normals.length < 3 || radius <= TOL, 'no-unit-direction', { residual: radius });
   const flatten = v => normals.reduce((out, u) => sub(out, mul(u, dot(u, out))), v);
   const pick = (hint, fallback) => {
     if (radius <= EPS || normals.length === 3) {
-      assert(!forward || dot(center, forward) >= -TOL, 'E-CONFLICT', { node: n.id });
+      conflict(!forward || dot(center, forward) >= -TOL, 'opposite-zero-ray');
       return unit(center);
     }
     let tangent = flatten(hint);
@@ -146,7 +188,7 @@ function angularSpace(n, bases) {
     if (!forward || dot(choice, forward) >= -ANGLE) return choice;
     if (normals.length === 2) {
       const other = sub(mul(center, 2), choice);
-      assert(dot(other, forward) >= -TOL, 'E-CONFLICT', { node: n.id });
+      conflict(dot(other, forward) >= -TOL, 'opposite-zero-ray');
       return other;
     }
     // Fixed azimuth means a half plane, not two opposite rays. Clamp to a pole.
@@ -159,7 +201,14 @@ function angularSpace(n, bases) {
 
 const phaseOf = (basis, v, fallback = 0) => azimuth(dot(v, basis[0]), dot(v, basis[1]), fallback);
 const phaseDirection = (basis, phase) => world(basis, [Math.cos(phase), Math.sin(phase), 0]);
-function evaluate(model, continuity) {
+function writeDirection(n, d, basis, phase) {
+  if (basis) { n.phase = phaseOf(basis, d, phase); return n.phase; }
+  const [a, b] = anglesOf(d, n.b.value);
+  if (n.a.kind === 'free') n.a = param(a);
+  if (n.b.kind === 'free') n.b = param(b);
+}
+// A target map is explicit geometry intent, never persisted; only r/a/b or phase are written.
+function evaluate(model, continuity, targets) {
   const cache = new Map(), pending = new Map(), wait = new Map(), ready = [];
   const nodes = new Map(model.nodes.map(n => [n.id, n]));
   for (const n of model.nodes) {
@@ -193,12 +242,30 @@ function evaluate(model, continuity) {
           hint = phaseDirection(basis, phase);
         }
       }
-      const d = space.pick(hint, basis?.[0] ?? hint);
+      let d = space.pick(hint, basis?.[0] ?? hint);
+      const target = targets?.get(n.id);
+      if (target) {
+        const delta = local(parent.f, sub(target, parent.p)), r = norm(delta);
+        const conflict = (condition, reason, details) => {
+          if (!condition) assert(false, 'E-CONFLICT', { node: n.id, reason, target, ...details });
+        };
+        assert(finite(r), 'E-RANGE', { slot: 'position' });
+        conflict(r >= EPS, 'coincident-parent');
+        const lengthError = Math.abs(r - n.r.value);
+        conflict(n.r.kind === 'free' || lengthError <= TOL * Math.max(1, r), 'fixed-length', { required: r, available: n.r.value });
+        if (n.r.kind === 'free' && lengthError > EPS) n.r = param(r);
+        const want = mul(delta, 1/r);
+        if (norm(sub(want, d)) > EPS) {
+          d = space.pick(want, d);
+          conflict(norm(sub(want, d)) <= TOL, 'fixed-direction', { required: want, available: d });
+          phase = writeDirection(n, d, basis, phase);
+        }
+      }
       const [a, b] = anglesOf(d, n.b.value);
       const values = [n.r.value, n.a.kind === 'dim' ? n.a.value : a, n.b.kind === 'dim' ? n.b.value : b];
       const localFrame = relative(I, values[1], values[2]);
       assert(norm(sub(localFrame[2], d)) <= TOL && sources.every((e, i) =>
-        Math.abs(siblingAngle(e.localFrame[2], localFrame[2]) - n.angles[i].angle) <= TOL), 'E-CONFLICT', { node: n.id });
+        Math.abs(siblingAngle(e.localFrame[2], localFrame[2]) - n.angles[i].angle) <= TOL), 'E-CONFLICT', { node: n.id, reason: 'direction-check-failed' });
       const f = localFrame.map(v => world(parent.f, v)), p = add(parent.p, mul(f[2], values[0]));
       assert(vector(p, 3), 'E-RANGE', { slot: 'position' });
       const axisFixed = space.dof === 0 && sources.every(e => e.axisFixed);
@@ -213,7 +280,15 @@ function evaluate(model, continuity) {
       if (!count) ready.push(next);
     }
   }
-  assert(cache.size === nodes.size, 'E-CYCLE');
+  if (cache.size !== nodes.size) {
+    let n = model.nodes.find(n => !cache.has(n.id));
+    const seen = new Map();
+    while (!seen.has(n.id)) {
+      seen.set(n.id, seen.size);
+      n = nodes.get([n.parent, ...(n.angles ?? []).map(rel => rel.base)].find(id => !cache.has(id)));
+    }
+    assert(false, 'E-CYCLE', { reason: 'dependency-cycle', cycle: [...seen.keys()].slice(seen.get(n.id)) });
+  }
   return new Map(model.nodes.map(n => [n.id, cache.get(n.id)]));
 }
 
@@ -267,10 +342,34 @@ function validateDocument(input) {
   return { format: doc.format, nextId: doc.nextId, nodes, ...(seedFrame ? { seedFrame: structuredClone(seedFrame) } : {}) };
 }
 
+function describeConflict(doc, error) {
+  const source = error.params ?? {}, nodes = new Map(doc.nodes.map(n => [n.id, n]));
+  const ref = id => {
+    const path = [], visited = new Set();
+    for (let n = nodes.get(id); n?.id && !visited.has(n.id); n = nodes.get(n.parent)) {
+      visited.add(n.id); path.push(n.name);
+    }
+    return { path: path.reverse() };
+  };
+  const related = new Set(source.cycle ?? []), node = nodes.get(source.node);
+  if (node) { related.add(node.id); for (const rel of node.angles ?? []) related.add(rel.base); }
+  for (const id of source.related ?? []) related.add(id);
+  const constraints = [...related].flatMap(id => {
+    const n = nodes.get(id), point = ref(id);
+    if (!n?.id) return [];
+    return [
+      ...slots.filter(slot => n[slot].kind === 'dim').map(slot => ({ kind: { r: 'length', a: 'fold', b: 'zero' }[slot],
+        ref: point, value: slot === 'a' ? PI - n.a.value : n[slot].value })),
+      ...(n.angles ?? []).map(rel => ({ kind: 'sibling', ref: point, base: ref(rel.base), value: rel.angle })),
+    ];
+  });
+  return { ...source, ...(node ? { ref: ref(node.id) } : {}), ...(source.cycle ? { cycle: source.cycle.map(ref) } : {}), constraints };
+}
+
 function createWorkbench() {
   let model = empty(), cache = evaluate(model), index = new Map(), view = front();
   let tool = 'draw', selection = [], viewport = [1, 1], display = { zeroLine: true, rightAngle: true };
-  let settings = controls();
+  let settings = controls(), selectionScope = 'exact';
   const undo = [], redo = [], listeners = new Set(), actions = new Map();
   const bind = (name, type, run) => actions.set(name, { type, run });
   const command = (name, run) => bind(name, 'model', run);
@@ -420,12 +519,38 @@ function createWorkbench() {
       for (const [i, slot] of [[1, 'a'], [2, 'b']]) if (n[slot].kind === 'free') n[slot] = param(entry.values[i]);
     }
   }
+  function solveAngles(draft, parent) {
+    const solved = evaluate(draft, { parent, cache });
+    for (const e of solved.values()) if (e.phase !== e.n.phase) e.n.phase = e.phase;
+    return solved;
+  }
+  // When the driven end has a fixed fold and a free azimuth, its cone gives
+  // the exact allowed interval for a driver with only its meridian free.
+  function adjustMeridian(draft, driven, driver, error) {
+    const n = withDraft(draft, driven), base = withDraft(draft, driver);
+    if (error.code !== 'E-CONFLICT' || error.params.node !== n.id || n.a.kind !== 'dim' || n.b.kind !== 'free' ||
+        n.angles?.length !== 1 || n.angles[0].base !== base.id || base.angles?.length ||
+        base.a.kind !== 'free' || base.b.kind !== 'dim') return null;
+    const range = polarRange(n.a.value, n.angles[0].angle), from = driver.values[1];
+    const nearest = clamp(from, ...range);
+    if (Math.abs(nearest - from) <= EPS) return null;
+    // Prefer the boundary. A tiny inward offset avoids an ill-conditioned
+    // tangent; only the free parameter is nudged and all dimensions are checked.
+    const inward = nearest + Math.sign((range[0] + range[1])/2 - nearest) * Math.min(1e-7, (range[1]-range[0])/2);
+    for (const to of new Set([nearest, inward])) {
+      base.a = param(to);
+      try { return { solved: solveAngles(draft, n.parent), adjusted: [{ ref: driver.ref, kind: 'fold', from: PI - from, to: PI - to }] }; }
+      catch (err) { if (err.code !== 'E-CONFLICT') throw err; }
+    }
+    base.a = driver.n.a;
+    return null;
+  }
   command('dim.setAngle', (draft, first, second, v) => {
     const {kind, child, slot, a, b, owner} = anglePair(first, second);
     assert(finite(v) && (kind === 'zero' || v >= 0 && v <= PI), 'E-RANGE', { slot: 'angle' });
     if (child) return dimension(draft, child, slot, kind === 'fold' ? PI - v : v);
     const preferred = owner ?? (a.dof < b.dof ? b : a);
-    let failure;
+    const attempts = [];
     for (const move of [preferred, preferred === a ? b : a]) {
       const base = move === a ? b : a;
       const next = structuredClone(draft);
@@ -438,15 +563,22 @@ function createWorkbench() {
         if (!relations.length) n.phase = phaseOf(base.localFrame, move.localFrame[2]);
         relations.push({ base: base.n.id, angle: v });
       }
-      let solved;
-      try { solved = evaluate(next); }
+      let solved, adjusted = [];
+      try { solved = solveAngles(next, n.parent); }
       catch (error) {
         if (!['E-CYCLE', 'E-CONFLICT'].includes(error.code)) throw error;
-        failure = error; continue;
+        const repair = adjustMeridian(next, move, base, error);
+        if (!repair) {
+          attempts.push({ code: error.code, base: segRef(base), dependent: segRef(move), ...describeConflict(next, error) });
+          continue;
+        }
+        ({ solved, adjusted } = repair);
       }
-      return { document: next, solved, data: { kind, base: segRef(base), dependent: segRef(move) } };
+      return { document: next, solved, data: { kind, base: segRef(base), dependent: segRef(move), adjusted } };
     }
-    throw failure;
+    throw { code: attempts.every(a => a.code === 'E-CYCLE') ? 'E-CYCLE' : 'E-CONFLICT', params: {
+      reason: 'no-supported-angle-solution', requested: { kind, first: segRef(a), second: segRef(b), value: v }, attempts,
+    } };
   });
   function releaseDimension(draft, entry, slot) {
     assert(slots.includes(slot) && entry.n[slot].kind === 'dim', 'E-PRECOND', { need: 'dimension' });
@@ -479,12 +611,11 @@ function createWorkbench() {
     for (const n of draft.nodes) releaseAngles(n, cache.get(n.id), rel => deleted.has(rel.base));
     return { data: target.ref };
   });
-  function moveTarget(targets, to) {
-    assert(Array.isArray(targets) && targets.length, 'E-PRECOND', { need: 'move-targets' });
-    const roots = selectionRoots([...new Set(targets.map(get))]);
+  function moveTarget(entries, to) {
+    const roots = selectionRoots(entries);
     assert(roots.length === 1, 'E-UNSUPPORTED', { reason: 'multiple-selection-roots' });
     const entry = roots[0], {n} = entry;
-    assert(n.id && (entry.dof || n.r.kind === 'free'), 'E-LOCKED', { reason: n.id ? 'no-local-freedom' : 'root' });
+    assert(n.id && (entry.dof || n.r.kind === 'free'), 'E-LOCKED', { node: n.id, reason: n.id ? 'no-local-freedom' : 'root' });
     const parent = cache.get(n.parent), screen = vector(to?.at, 2);
     if (screen) to = onScreenPlane(to.at, entry.p);
     assert(vector(to, 3), 'E-RANGE', { slot: 'end' });
@@ -529,17 +660,47 @@ function createWorkbench() {
     const before = entry.n;
     if (before.r.kind === 'free') n.r = Math.abs(before.r.value - r) > EPS ? param(r) : before.r;
     if (!entry.dof) return;
-    const turned = norm(sub(d, entry.localFrame[2])) > EPS;
-    if (entry.basis) n.phase = turned ? phaseOf(entry.basis, d, before.phase) : before.phase;
-    else {
-      const values = turned && anglesOf(d, before.b.value);
-      for (const [i, slot] of [[0, 'a'], [1, 'b']]) {
-        if (before[slot].kind === 'free') n[slot] = values ? param(values[i]) : before[slot];
-      }
-    }
+    if (entry.basis) n.phase = before.phase;
+    else { n.a = before.a; n.b = before.b; }
+    if (norm(sub(d, entry.localFrame[2])) > EPS) writeDirection(n, d, entry.basis, before.phase);
   }
-  function planMove(draft, targets, to) {
-    const { entry, d, rAt, parent } = moveTarget(targets, to), start = entry.localFrame[2];
+  function translateExact(draft, entries, delta, scope) {
+    assert(scope === 'exact' || scope === 'subtree', 'E-PRECOND', { need: 'movement-scope' });
+    assert(vector(delta, 3), 'E-RANGE', { slot: 'delta' });
+    assert(entries.every(e => e.n.id), 'E-ROOT');
+    const ids = new Set(entries.map(e => e.n.id)), targets = new Map();
+    for (const e of cache.values()) if (e.n.id) {
+      if (scope === 'subtree' && ids.has(e.n.parent)) ids.add(e.n.id);
+      targets.set(e.n.id, ids.has(e.n.id) ? add(e.p, delta) : e.p);
+    }
+    const solved = evaluate(draft, null, targets);
+    return { solved, data: { targets: [...ids].map(id => solved.get(id).ref), delta } };
+  }
+  function moveEntries(targets) {
+    assert(Array.isArray(targets) && targets.length, 'E-PRECOND', { need: 'move-targets' });
+    return [...new Set(targets.map(get))];
+  }
+  command('edit.translate', (draft, targets, delta, scope = 'exact') => translateExact(draft, moveEntries(targets), delta, scope));
+  function planMove(draft, targets, to, options = {}) {
+    const reportLimit = !!draft;
+    const entries = moveEntries(targets);
+    assert(options && typeof options === 'object', 'E-PRECOND', { need: 'movement-options' });
+    const scope = options.scope ?? (selectionRoots(entries).length > 1 ? 'exact' : 'follow');
+    assert(['follow', 'exact', 'subtree'].includes(scope), 'E-PRECOND', { need: 'movement-scope' });
+    if (scope !== 'follow') {
+      const entry = options.anchor ? get(options.anchor) : entries[0];
+      assert(entries.includes(entry), 'E-PRECOND', { need: 'selected-move-anchor' });
+      if (vector(to?.at, 2)) {
+        if (scope === 'exact' && entries.length === 1) {
+          const { d, rAt, parent } = moveTarget(entries, to);
+          to = add(parent.p, world(parent.f, mul(d, rAt(d))));
+        } else to = onScreenPlane(to.at, entry.p);
+      }
+      assert(vector(to, 3), 'E-RANGE', { slot: 'end' });
+      const { solved } = translateExact(draft ?? structuredClone(model), entries, sub(to, entry.p), scope);
+      return { entry, position: solved.get(entry.n.id).p, solved };
+    }
+    const { entry, d, rAt, parent } = moveTarget(entries, to), start = entry.localFrame[2];
     const positionOf = v => {
       const p = add(parent.p, world(parent.f, mul(v, rAt(v))));
       assert(vector(p, 3), 'E-RANGE', { slot: 'position' });
@@ -552,10 +713,11 @@ function createWorkbench() {
     }
     draft ??= structuredClone(model);
     const n = withDraft(draft, entry), continuity = { parent: n.parent, cache };
+    let blocker, warning;
     const solve = v => {
       writeMove(n, entry, v, rAt(v));
       try { return evaluate(draft, continuity); }
-      catch (error) { if (error.code !== 'E-CONFLICT') throw error; return null; }
+      catch (error) { if (error.code !== 'E-CONFLICT') throw error; blocker ??= error; return null; }
     };
     let solved = solve(d);
     if (!solved) {
@@ -578,14 +740,19 @@ function createWorkbench() {
         else hi = mid;
       }
       solved = solve(along(lo));
+      if (!solved) throw blocker;
+      if (reportLimit) warning = withConflict(draft, blocker);
     }
     for (const e of solved.values()) if (e.phase !== e.n.phase) e.n.phase = e.phase;
-    return { entry, position: solved.get(entry.n.id).p, solved };
+    return { entry, position: solved.get(entry.n.id).p, solved, warning };
   }
-  bind('edit.movePreview', 'query', (targets, to) => planMove(null, targets, to).position);
-  command('edit.move', (draft, targets, to) => {
-    const {entry, solved} = planMove(draft, targets, to);
-    return { data: entry.ref, solved };
+  bind('edit.movePreview', 'query', (targets, to, options) => {
+    try { return planMove(null, targets, to, options).position; }
+    catch (error) { throw withConflict(model, error); }
+  });
+  command('edit.move', (draft, targets, to, options) => {
+    const {entry, solved, warning} = planMove(draft, targets, to, options);
+    return { data: entry.ref, solved, warning };
   });
   command('label.rename', (draft, ref, label) => {
     const entry = get(ref);
@@ -642,15 +809,17 @@ function createWorkbench() {
     assert(new Set(keys).size === keys.length, 'E-PRECOND', { need: 'distinct-keys' });
     settings = next;
   });
-  session('select.set', ref => { selection = [refValue(ref)]; });
+  session('select.set', ref => { selection = [refValue(ref)]; selectionScope = 'exact'; });
   session('select.toggle', ref => {
     const valid = refValue(ref), i = selection.findIndex(item => serialize(item) === serialize(valid));
     if (i < 0) selection.push(valid); else selection.splice(i, 1);
+    selectionScope = 'exact';
   });
-  session('select.clear', () => { selection = []; });
+  session('select.clear', () => { selection = []; selectionScope = 'exact'; });
   session('select.subtree', ref => {
     const entry = get(ref);
     selection = [...cache.values()].filter(e => inside(e.ref, entry.ref)).map(e => point(e.ref));
+    selectionScope = 'follow';
   });
   session('select.box', rect => {
     const { x0, y0, x1, y1 } = rect ?? {};
@@ -659,6 +828,7 @@ function createWorkbench() {
       const [x, y] = project(e.p);
       return x >= Math.min(x0, x1) && x <= Math.max(x0, x1) && y >= Math.min(y0, y1) && y <= Math.max(y0, y1);
     }).map(e => point(e.ref));
+    selectionScope = 'exact';
   });
   for (const name of Object.keys(display)) session(`display.${name}`, on => {
     assert(typeof on === 'boolean', 'E-PRECOND', { need: 'boolean' });
@@ -726,23 +896,56 @@ function createWorkbench() {
   bind('history.undo', 'history', () => restore(undo, redo));
   bind('history.redo', 'history', () => restore(redo, undo));
 
+  function withConflict(document, error) {
+    if (!['E-CONFLICT', 'E-CYCLE', 'E-LOCKED'].includes(error?.code) || error.params?.attempts || error.params?.constraints) return error;
+    return { code: error.code, params: describeConflict(document, error) };
+  }
+  function prepareModel(name, action, args) {
+    const draft = structuredClone(model);
+    let next = draft;
+    try {
+      const change = action.run(draft, ...args);
+      next = change.document ?? draft;
+      const changed = serialize(next) !== serialize(model);
+      const solved = change.solved ?? (changed || change.reset ? evaluate(next) : cache);
+      return { change, next, changed, solved };
+    } catch (error) {
+      const result = withConflict(next, error);
+      if (['E-CONFLICT', 'E-CYCLE', 'E-LOCKED'].includes(result?.code)) {
+        const requested = name.startsWith('dim.') && name !== 'dim.removeAngle' && name !== 'dim.remove'
+          ? { kind: name, refs: args.slice(0, -1), value: args.at(-1) } : null;
+        throw { code: result.code, params: { ...(requested ? { requested } : {}), ...result.params, action: name } };
+      }
+      throw result;
+    }
+  }
+  bind('model.preview', 'query', (name, ...args) => {
+    const action = actions.get(name);
+    assert(action, 'E-NOTFOUND', { action: name });
+    assert(action.type !== 'unsupported', 'E-UNSUPPORTED', { action: name, reason: action.reason });
+    assert(action.type === 'model', 'E-PRECOND', { need: 'model-action', action: name });
+    const { change, next, changed, solved } = prepareModel(name, action, args);
+    const moved = [...solved.values()].flatMap(e => {
+      const old = cache.get(e.n.id);
+      return old && serialize(old.ref) === serialize(e.ref) && norm(sub(e.p, old.p)) > EPS ? [{ref:e.ref, from:old.p, to:e.p}] : [];
+    });
+    return { data: change.data ?? null, changed: changed || !!change.reset, moved, nodeCount: next.nodes.length,
+      ...(change.warning ? { warning: change.warning } : {}) };
+  });
   function run(name, ...args) {
     let result;
     try {
       const action = actions.get(name);
       assert(action, 'E-NOTFOUND', { action: name });
       assert(action.type !== 'unsupported', 'E-UNSUPPORTED', { action: name, reason: action.reason });
-      let data, info, effects = [action.type];
+      let data, info, warning, effects = [action.type];
       if (action.type === 'model') {
-        const draft = structuredClone(model), change = action.run(draft, ...args);
-        const next = change.document ?? draft;
-        data = change.data; info = change.info;
-        const changed = serialize(next) !== serialize(model);
+        const { change, next, changed, solved } = prepareModel(name, action, args);
+        ({ data, info, warning } = change);
         effects = [];
         if (changed || change.reset) {
-          const solved = change.solved ?? evaluate(next);
           if (changed) { undo.push(model); redo.length = 0; }
-          if (change.reset) { selection = []; view = front(); tool = 'draw'; }
+          if (change.reset) { selection = []; selectionScope = 'exact'; view = front(); tool = 'draw'; }
           install(next, solved);
           if (change.nextView) view = change.nextView;
           effects = ['model', 'cache'];
@@ -757,10 +960,14 @@ function createWorkbench() {
           pruneSelection(); effects.push('session');
         }
       }
-      result = { ok: true, data: structuredClone(data ?? null), effects, ...(info ? { info } : {}) };
+      result = { ok: true, data: structuredClone(data ?? null), effects, ...(info ? { info } : {}),
+        ...(warning ? { warning: structuredClone(warning) } : {}) };
     } catch (error) {
       if (!error?.code) console.error(error);
-      return { ok: false, code: error?.code ?? 'E-INTERNAL', params: error?.params ?? {} };
+      let params;
+      try { params = structuredClone({ action: name, ...error?.params }); }
+      catch { params = { reason: 'non-serializable-parameters' }; }
+      return { ok: false, code: error?.code ?? 'E-INTERNAL', params };
     }
     if (result.effects.length) for (const listener of listeners) listener(result.effects);
     return result;
@@ -774,7 +981,7 @@ function createWorkbench() {
       freedom: e.n.id ? { direction: e.dof, length: e.n.r.kind === 'free' } : null, fixed: e.fixed,
       marker: display.rightAngle && rightAngle(e.n) ? marker(e) : null }));
     return structuredClone({ points, baseLength: cache.get(1)?.n.r.kind === 'dim' ? cache.get(1).n.r.value : null,
-      view: { ...view, target: cache.get(view.target)?.ref ?? null }, display, selection, tool, settings,
+      view: { ...view, target: cache.get(view.target)?.ref ?? null }, display, selection, selectionScope, tool, settings,
       history: { undo: undo.length, redo: redo.length }, viewport });
   }
   const api = Object.freeze({ run, snapshot, actions: () => Object.fromEntries([...actions].map(([name, {type, reason}]) => [name, { type, ...(reason ? { reason } : {}) }])) });
@@ -800,17 +1007,47 @@ const errors = {
   'E-NOTFOUND': '找不到目标，或标记已隐藏。', 'E-PRECOND': '当前状态无法执行此操作。',
   'E-NO-PARENT': '请从已有点开始画线。', 'E-FORMAT': '无法读取此骨架 JSON 文件。',
   'E-LABEL-DUP': '同一母点下已使用该名称。', 'E-UNSUPPORTED': '本版尚未实现这个动作。',
-  'E-CONFLICT': '现有约束与这个方向或角度不相容。', 'E-CYCLE': '这会让算式互相依赖，无法闭合。',
+  'E-CONFLICT': '当前求解未找到满足这些约束的结果。', 'E-CYCLE': '这会让算式互相依赖，无法闭合。',
   'E-INTERNAL': '执行出错。'
 };
+const constraintNames = { length: '长度', fold: '母子折角', zero: '零位线角', sibling: '兄弟夹角' };
+const conflictReasons = {
+  'fixed-length': '目标距离与固定长度不同', 'fixed-direction': '目标方向不满足角度约束',
+  'coincident-parent': '目标会与母点重合', 'no-local-freedom': '目标没有可用自由度',
+  'inconsistent-equations': '已有方程对同一方向给出不同结果',
+  'direction-outside-domain': '要求的方向超出已有约束的可行范围',
+  'no-unit-direction': '现有方程无法同时得到单位方向',
+  'opposite-zero-ray': '解落在零位方向的反向半平面',
+  'direction-check-failed': '求得的方向未通过尺寸复核', 'dependency-cycle': '求值依赖成环',
+};
+function conflictText(result) {
+  const head = errors[result.code] ?? result.code, params = result.params ?? {};
+  const describe = p => {
+    const notes = [];
+    if (p.cycle?.length) notes.push([...p.cycle, p.cycle[0]].map(refPath).join(' → '));
+    else if (p.ref || conflictReasons[p.reason]) notes.push([p.ref && refPath(p.ref), conflictReasons[p.reason]].filter(Boolean).join('：'));
+    if (p.reason === 'fixed-length') notes.push(`目标距离 ${format(p.required)}，固定长度 ${format(p.available)}`);
+    const constraints = p.constraints?.filter(c => c.kind !== 'length' || ['fixed-length', 'no-local-freedom'].includes(p.reason));
+    if (constraints?.length) notes.push('相关尺寸：' + constraints.map(c => {
+      const refs = c.base ? `${refPath(c.ref)}–${refPath(c.base)}` : refPath(c.ref);
+      return `${refs} ${constraintNames[c.kind]} ${c.kind === 'length' ? format(c.value) : degrees(c.value)}`;
+    }).join('；'));
+    return notes.join('。');
+  };
+  if (params.attempts) return [head, ...params.attempts.map((a, i) => `尝试 ${i+1}（以 ${refPath(a.base[1])} 为基准）：${describe(a)}`)].join('\n');
+  return [head, describe(params)].filter(Boolean).join('\n');
+}
 function report(text, failed = false) {
   $('status').textContent = text;
+  $('status').title = text;
   $('status').classList.toggle('error', failed);
 }
 function act(name, ...args) {
   const result = app.api.run(name, ...args);
-  if (!result.ok) report(errors[result.code] ?? result.code, true);
+  if (!result.ok) report(conflictText(result), true);
   else if (result.info === 'I-NOOP-ROOT-SEGMENT') report('首层线段没有可双击切换的零位面视图。');
+  else if (result.warning) report('已停在可达边界：' + conflictText(result.warning));
+  else if (result.data?.adjusted?.length) report('已更新骨架；联动 ' + result.data.adjusted.map(a => `${refPath(a.ref)} 自由折角 → ${degrees(a.to)}`).join('；'));
   else if (result.effects.includes('model')) report('已更新骨架');
   else if ($('status').classList.contains('error')) report('就绪');
   return result;
@@ -850,7 +1087,9 @@ function markerShape(a, b) {
 
 const degrees = v => format(v * 180 / PI) + '°';
 function drawDimensions(ordered) {
-  const ink = '#50626c';
+  let ink = '#50626c';
+  const relation = (a, b) => state.selectionScope === 'exact' && [a, b].every(ref => selected({ t: 'point', ref }));
+  const accents = (a, b) => relation(a, b) ? '#07677d' : '#50626c';
   const label = (text, [x, y]) => {
     ctx.font = '11px "Segoe UI", "Microsoft YaHei", sans-serif';
     ctx.textAlign = 'center'; ctx.lineWidth = 3; ctx.strokeStyle = '#f8fcfd';
@@ -866,6 +1105,7 @@ function drawDimensions(ordered) {
   for (const p of ordered) {
     if (!p.parent) continue;
     const parent = getPoint(p.parent), {r, a, b} = p.params;
+    ink = accents(p.ref, parent.ref);
     if (r.kind === 'dim') {
       const from = project(parent.position), to = project(p.position), mid = mul(add(from, to), .5);
       const [x, y] = sub(to, from), length = Math.hypot(x, y);
@@ -877,7 +1117,10 @@ function drawDimensions(ordered) {
       const at = project(add(parent.position, mul(add(mul(x, Math.cos(b.value/2)), mul(y, Math.sin(b.value/2))), 39/state.view.scale)));
       label(`零 ${degrees(b.value)}`, at);
     }
-    p.angles.forEach((rel, i) => arc(parent, getPoint(rel.ref[1]).frame[2], p.frame[2], rel.value, 31 + 13*i));
+    p.angles.forEach((rel, i) => {
+      ink = accents(p.ref, rel.ref[1]);
+      arc(parent, getPoint(rel.ref[1]).frame[2], p.frame[2], rel.value, 31 + 13*i);
+    });
   }
 }
 
@@ -891,17 +1134,24 @@ function drawScene() {
   ctx.fillStyle = '#cbdde4';
   for (let x = grid; x < w; x += grid) for (let y = grid; y < h; y += grid) ctx.fillRect(x, y, 1, 1);
   picks = { points: [], segments: [], markers: [], labels: [], guide: null };
-  const current = getPoint(state.view.target);
+  const current = getPoint(state.view.target), hit = hover?.ref;
+  const hovered = hit?.t === 'point' ? getPoint(hit.ref) : hit?.t === 'segment' ? getPoint(hit.ref[1]) : null;
+  function plane(p, r) {
+    const [x, y] = p.frame;
+    const circle = Array.from({ length: 49 }, (_, i) => {
+      const a = i * TAU / 48;
+      return project(add(p.position, add(mul(x, r*Math.cos(a)), mul(y, r*Math.sin(a)))));
+    });
+    ctx.beginPath(); circle.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    ctx.fillStyle = '#79bece33'; ctx.fill(); stroke(circle, '#9ebcc5');
+  }
+  if (!gesture && hovered?.parent && (!current || !same(hovered.ref, current.ref) || state.view.mode !== '3d'))
+    plane(hovered, 75/state.view.scale);
   if (current && state.view.mode !== 'zero') {
-    const { position: p, frame: [x, y] } = current;
+    const { position: p, frame: [x] } = current;
     const r = 75 / state.view.scale;
     if (state.view.mode === '3d') {
-      const circle = Array.from({ length: 49 }, (_, i) => {
-        const a = i * TAU / 48;
-        return project(add(p, add(mul(x, r*Math.cos(a)), mul(y, r*Math.sin(a)))));
-      });
-      ctx.beginPath(); circle.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
-      ctx.fillStyle = '#79bece33'; ctx.fill(); stroke(circle, '#9ebcc5');
+      plane(current, r);
       const [px, py] = project(add(p, mul(x, r))); textAt('0 / 2π', [px+5, py-3], '#526a75', 11);
     }
     if (state.display.zeroLine) {
@@ -1125,7 +1375,10 @@ function context(hit, at) {
         v => act('dim.setDihedral', seg, v * PI / 180)));
       if (b.kind === 'dim') item('解除零位线角约束', () => act('dim.remove', seg, 'b'));
     }
-  } else if (!segments.length && ref?.t === 'point' && !multi) act('select.set', ref);
+  } else if (!segments.length && ref?.t === 'point' && (!multi || !state.selection.length)) {
+    multi = false;
+    act('select.set', ref);
+  }
   if (ref?.t === 'marker') item('解除直角约束', () => remove(ref));
   if (multi && state.selection.length === 1 && ['point', 'segment'].includes(state.selection[0].t)) {
     const chosen = state.selection[0];
@@ -1187,13 +1440,14 @@ canvas.onpointermove = e => {
       if (first && !selected({ t: 'point', ref: p.ref })) selectHit({ t: 'point', ref: p.ref }, false);
       if (first) {
         const targets = state.selection.filter(ref => ref.t === 'point');
-        const anchor = selectionRoots(targets).find(candidate => inside(p.ref, candidate.ref));
-        g.move = { refs: targets.map(p => p.ref), anchor: anchor && getPoint(anchor.ref) };
+        const scope = state.selectionScope;
+        const anchor = scope === 'exact' ? p : getPoint(selectionRoots(targets).find(candidate => inside(p.ref, candidate.ref))?.ref);
+        g.move = { refs: targets.map(p => p.ref), anchor, options: { scope, anchor: anchor?.ref } };
       }
       if (g.move?.anchor) {
         const start = project(g.move.anchor.position).slice(0, 2);
         g.end = add(start, sub(at, g.at));
-        const {data} = app.api.run('edit.movePreview', g.move.refs, { at: g.end });
+        const {data} = app.api.run('edit.movePreview', g.move.refs, { at: g.end }, g.move.options);
         g.preview = data ? [start, project(data)] : null;
       }
     }
@@ -1216,7 +1470,7 @@ canvas.onpointerup = e => {
       else if (g.target?.ref.t === 'point') act('draw.extend', g.target.ref.ref, { at });
       else if (!g.target) report(errors['E-NO-PARENT'], true);
     } else if (g.box) act('select.box', { x0: g.at[0], y0: g.at[1], x1: at[0], y1: at[1] });
-    else if (g.move?.anchor && g.end) act('edit.move', g.move.refs, { at: add(g.end, sub(at, g.last)) });
+    else if (g.move?.anchor && g.end) act('edit.move', g.move.refs, { at: add(g.end, sub(at, g.last)) }, g.move.options);
   }
   update();
 };
@@ -1265,7 +1519,7 @@ $('cancel').onclick = closePopups;
 editor.onsubmit = e => {
   e.preventDefault();
   const result = formAction(editValue.type === 'number' ? editValue.valueAsNumber : editValue.value);
-  if (result.ok) closePopups(); else $('editMessage').textContent = errors[result.code] ?? result.code;
+  if (result.ok) closePopups(); else $('editMessage').textContent = conflictText(result);
 };
 window.addEventListener('keydown', e => {
   if (e.key === 'Escape') {

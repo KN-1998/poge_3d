@@ -1,3 +1,4 @@
+// Agent API contract: see the header comment in the generated HTML (web/shell.html).
 // Relative geometry and the shared action registry. Frames use column vectors.
 const PI = Math.PI, TAU = 2 * PI, EPS = 1e-12, ANGLE = 1e-11;
 const X = [1, 0, 0], Y = [0, 1, 0], Z = [0, 0, 1], O = [0, 0, 0], I = [X, Y, Z];
@@ -59,17 +60,26 @@ const siblingAngle = (u, v) => Math.atan2(norm(cross(u, v)), dot(u, v));
 const local = (f, v) => f.map(axis => dot(axis, v));
 const TOL = 2e-9;
 
+// Polar interval of unit directions at angle gamma to a direction at polar a.
+function polarRange(a, gamma) {
+  const z = Math.cos(a) * Math.cos(gamma), dz = Math.sin(a) * Math.sin(gamma);
+  return [Math.acos(clamp(z + dz, -1, 1)), Math.acos(clamp(z - dz, -1, 1))];
+}
+
 // All directional equations are in the common parent's frame. Intersect
 // the unit sphere with the affine planes, leaving a sphere, circle, or point(s).
 function angularSpace(n, bases) {
   const normals = [], siblings = n.angles ?? [];
   let center = O, radius = 1, forward = null;
+  const conflict = (condition, reason, details) => {
+    if (!condition) assert(false, 'E-CONFLICT', { node: n.id, reason, ...details });
+  };
   const plane = (axis, offset, sine) => {
     const left = normals.reduce((v, u) => sub(v, mul(u, dot(u, v))), axis);
     const len = norm(left), gap = offset - dot(axis, center);
-    if (len <= ANGLE) { assert(Math.abs(gap) <= TOL, 'E-CONFLICT', { node: n.id }); return; }
+    if (len <= ANGLE) { conflict(Math.abs(gap) <= TOL, 'inconsistent-equations', { residual: Math.abs(gap) }); return; }
     const u = mul(left, 1 / len), step = gap / len;
-    assert(Math.abs(step) <= radius + TOL, 'E-CONFLICT', { node: n.id });
+    conflict(Math.abs(step) <= radius + TOL, 'direction-outside-domain', { required: Math.abs(step), available: radius });
     center = add(center, mul(u, step));
     const abs = Math.min(radius, Math.abs(step));
     radius = !normals.length && sine !== undefined ? sine : Math.sqrt((radius - abs) * (radius + abs));
@@ -85,11 +95,11 @@ function angularSpace(n, bases) {
     forward = [Math.cos(b), Math.sin(b), 0];
     plane(cross(Z, forward), 0);
   }
-  assert(normals.length < 3 || radius <= TOL, 'E-CONFLICT', { node: n.id });
+  conflict(normals.length < 3 || radius <= TOL, 'no-unit-direction', { residual: radius });
   const flatten = v => normals.reduce((out, u) => sub(out, mul(u, dot(u, out))), v);
   const pick = (hint, fallback) => {
     if (radius <= EPS || normals.length === 3) {
-      assert(!forward || dot(center, forward) >= -TOL, 'E-CONFLICT', { node: n.id });
+      conflict(!forward || dot(center, forward) >= -TOL, 'opposite-zero-ray');
       return unit(center);
     }
     let tangent = flatten(hint);
@@ -99,7 +109,7 @@ function angularSpace(n, bases) {
     if (!forward || dot(choice, forward) >= -ANGLE) return choice;
     if (normals.length === 2) {
       const other = sub(mul(center, 2), choice);
-      assert(dot(other, forward) >= -TOL, 'E-CONFLICT', { node: n.id });
+      conflict(dot(other, forward) >= -TOL, 'opposite-zero-ray');
       return other;
     }
     // Fixed azimuth means a half plane, not two opposite rays. Clamp to a pole.
@@ -112,7 +122,14 @@ function angularSpace(n, bases) {
 
 const phaseOf = (basis, v, fallback = 0) => azimuth(dot(v, basis[0]), dot(v, basis[1]), fallback);
 const phaseDirection = (basis, phase) => world(basis, [Math.cos(phase), Math.sin(phase), 0]);
-function evaluate(model, continuity) {
+function writeDirection(n, d, basis, phase) {
+  if (basis) { n.phase = phaseOf(basis, d, phase); return n.phase; }
+  const [a, b] = anglesOf(d, n.b.value);
+  if (n.a.kind === 'free') n.a = param(a);
+  if (n.b.kind === 'free') n.b = param(b);
+}
+// A target map is explicit geometry intent, never persisted; only r/a/b or phase are written.
+function evaluate(model, continuity, targets) {
   const cache = new Map(), pending = new Map(), wait = new Map(), ready = [];
   const nodes = new Map(model.nodes.map(n => [n.id, n]));
   for (const n of model.nodes) {
@@ -146,12 +163,30 @@ function evaluate(model, continuity) {
           hint = phaseDirection(basis, phase);
         }
       }
-      const d = space.pick(hint, basis?.[0] ?? hint);
+      let d = space.pick(hint, basis?.[0] ?? hint);
+      const target = targets?.get(n.id);
+      if (target) {
+        const delta = local(parent.f, sub(target, parent.p)), r = norm(delta);
+        const conflict = (condition, reason, details) => {
+          if (!condition) assert(false, 'E-CONFLICT', { node: n.id, reason, target, ...details });
+        };
+        assert(finite(r), 'E-RANGE', { slot: 'position' });
+        conflict(r >= EPS, 'coincident-parent');
+        const lengthError = Math.abs(r - n.r.value);
+        conflict(n.r.kind === 'free' || lengthError <= TOL * Math.max(1, r), 'fixed-length', { required: r, available: n.r.value });
+        if (n.r.kind === 'free' && lengthError > EPS) n.r = param(r);
+        const want = mul(delta, 1/r);
+        if (norm(sub(want, d)) > EPS) {
+          d = space.pick(want, d);
+          conflict(norm(sub(want, d)) <= TOL, 'fixed-direction', { required: want, available: d });
+          phase = writeDirection(n, d, basis, phase);
+        }
+      }
       const [a, b] = anglesOf(d, n.b.value);
       const values = [n.r.value, n.a.kind === 'dim' ? n.a.value : a, n.b.kind === 'dim' ? n.b.value : b];
       const localFrame = relative(I, values[1], values[2]);
       assert(norm(sub(localFrame[2], d)) <= TOL && sources.every((e, i) =>
-        Math.abs(siblingAngle(e.localFrame[2], localFrame[2]) - n.angles[i].angle) <= TOL), 'E-CONFLICT', { node: n.id });
+        Math.abs(siblingAngle(e.localFrame[2], localFrame[2]) - n.angles[i].angle) <= TOL), 'E-CONFLICT', { node: n.id, reason: 'direction-check-failed' });
       const f = localFrame.map(v => world(parent.f, v)), p = add(parent.p, mul(f[2], values[0]));
       assert(vector(p, 3), 'E-RANGE', { slot: 'position' });
       const axisFixed = space.dof === 0 && sources.every(e => e.axisFixed);
@@ -166,7 +201,15 @@ function evaluate(model, continuity) {
       if (!count) ready.push(next);
     }
   }
-  assert(cache.size === nodes.size, 'E-CYCLE');
+  if (cache.size !== nodes.size) {
+    let n = model.nodes.find(n => !cache.has(n.id));
+    const seen = new Map();
+    while (!seen.has(n.id)) {
+      seen.set(n.id, seen.size);
+      n = nodes.get([n.parent, ...(n.angles ?? []).map(rel => rel.base)].find(id => !cache.has(id)));
+    }
+    assert(false, 'E-CYCLE', { reason: 'dependency-cycle', cycle: [...seen.keys()].slice(seen.get(n.id)) });
+  }
   return new Map(model.nodes.map(n => [n.id, cache.get(n.id)]));
 }
 
@@ -220,10 +263,34 @@ function validateDocument(input) {
   return { format: doc.format, nextId: doc.nextId, nodes, ...(seedFrame ? { seedFrame: structuredClone(seedFrame) } : {}) };
 }
 
+function describeConflict(doc, error) {
+  const source = error.params ?? {}, nodes = new Map(doc.nodes.map(n => [n.id, n]));
+  const ref = id => {
+    const path = [], visited = new Set();
+    for (let n = nodes.get(id); n?.id && !visited.has(n.id); n = nodes.get(n.parent)) {
+      visited.add(n.id); path.push(n.name);
+    }
+    return { path: path.reverse() };
+  };
+  const related = new Set(source.cycle ?? []), node = nodes.get(source.node);
+  if (node) { related.add(node.id); for (const rel of node.angles ?? []) related.add(rel.base); }
+  for (const id of source.related ?? []) related.add(id);
+  const constraints = [...related].flatMap(id => {
+    const n = nodes.get(id), point = ref(id);
+    if (!n?.id) return [];
+    return [
+      ...slots.filter(slot => n[slot].kind === 'dim').map(slot => ({ kind: { r: 'length', a: 'fold', b: 'zero' }[slot],
+        ref: point, value: slot === 'a' ? PI - n.a.value : n[slot].value })),
+      ...(n.angles ?? []).map(rel => ({ kind: 'sibling', ref: point, base: ref(rel.base), value: rel.angle })),
+    ];
+  });
+  return { ...source, ...(node ? { ref: ref(node.id) } : {}), ...(source.cycle ? { cycle: source.cycle.map(ref) } : {}), constraints };
+}
+
 function createWorkbench() {
   let model = empty(), cache = evaluate(model), index = new Map(), view = front();
   let tool = 'draw', selection = [], viewport = [1, 1], display = { zeroLine: true, rightAngle: true };
-  let settings = controls();
+  let settings = controls(), selectionScope = 'exact';
   const undo = [], redo = [], listeners = new Set(), actions = new Map();
   const bind = (name, type, run) => actions.set(name, { type, run });
   const command = (name, run) => bind(name, 'model', run);
@@ -373,12 +440,38 @@ function createWorkbench() {
       for (const [i, slot] of [[1, 'a'], [2, 'b']]) if (n[slot].kind === 'free') n[slot] = param(entry.values[i]);
     }
   }
+  function solveAngles(draft, parent) {
+    const solved = evaluate(draft, { parent, cache });
+    for (const e of solved.values()) if (e.phase !== e.n.phase) e.n.phase = e.phase;
+    return solved;
+  }
+  // When the driven end has a fixed fold and a free azimuth, its cone gives
+  // the exact allowed interval for a driver with only its meridian free.
+  function adjustMeridian(draft, driven, driver, error) {
+    const n = withDraft(draft, driven), base = withDraft(draft, driver);
+    if (error.code !== 'E-CONFLICT' || error.params.node !== n.id || n.a.kind !== 'dim' || n.b.kind !== 'free' ||
+        n.angles?.length !== 1 || n.angles[0].base !== base.id || base.angles?.length ||
+        base.a.kind !== 'free' || base.b.kind !== 'dim') return null;
+    const range = polarRange(n.a.value, n.angles[0].angle), from = driver.values[1];
+    const nearest = clamp(from, ...range);
+    if (Math.abs(nearest - from) <= EPS) return null;
+    // Prefer the boundary. A tiny inward offset avoids an ill-conditioned
+    // tangent; only the free parameter is nudged and all dimensions are checked.
+    const inward = nearest + Math.sign((range[0] + range[1])/2 - nearest) * Math.min(1e-7, (range[1]-range[0])/2);
+    for (const to of new Set([nearest, inward])) {
+      base.a = param(to);
+      try { return { solved: solveAngles(draft, n.parent), adjusted: [{ ref: driver.ref, kind: 'fold', from: PI - from, to: PI - to }] }; }
+      catch (err) { if (err.code !== 'E-CONFLICT') throw err; }
+    }
+    base.a = driver.n.a;
+    return null;
+  }
   command('dim.setAngle', (draft, first, second, v) => {
     const {kind, child, slot, a, b, owner} = anglePair(first, second);
     assert(finite(v) && (kind === 'zero' || v >= 0 && v <= PI), 'E-RANGE', { slot: 'angle' });
     if (child) return dimension(draft, child, slot, kind === 'fold' ? PI - v : v);
     const preferred = owner ?? (a.dof < b.dof ? b : a);
-    let failure;
+    const attempts = [];
     for (const move of [preferred, preferred === a ? b : a]) {
       const base = move === a ? b : a;
       const next = structuredClone(draft);
@@ -391,15 +484,22 @@ function createWorkbench() {
         if (!relations.length) n.phase = phaseOf(base.localFrame, move.localFrame[2]);
         relations.push({ base: base.n.id, angle: v });
       }
-      let solved;
-      try { solved = evaluate(next); }
+      let solved, adjusted = [];
+      try { solved = solveAngles(next, n.parent); }
       catch (error) {
         if (!['E-CYCLE', 'E-CONFLICT'].includes(error.code)) throw error;
-        failure = error; continue;
+        const repair = adjustMeridian(next, move, base, error);
+        if (!repair) {
+          attempts.push({ code: error.code, base: segRef(base), dependent: segRef(move), ...describeConflict(next, error) });
+          continue;
+        }
+        ({ solved, adjusted } = repair);
       }
-      return { document: next, solved, data: { kind, base: segRef(base), dependent: segRef(move) } };
+      return { document: next, solved, data: { kind, base: segRef(base), dependent: segRef(move), adjusted } };
     }
-    throw failure;
+    throw { code: attempts.every(a => a.code === 'E-CYCLE') ? 'E-CYCLE' : 'E-CONFLICT', params: {
+      reason: 'no-supported-angle-solution', requested: { kind, first: segRef(a), second: segRef(b), value: v }, attempts,
+    } };
   });
   function releaseDimension(draft, entry, slot) {
     assert(slots.includes(slot) && entry.n[slot].kind === 'dim', 'E-PRECOND', { need: 'dimension' });
@@ -432,12 +532,11 @@ function createWorkbench() {
     for (const n of draft.nodes) releaseAngles(n, cache.get(n.id), rel => deleted.has(rel.base));
     return { data: target.ref };
   });
-  function moveTarget(targets, to) {
-    assert(Array.isArray(targets) && targets.length, 'E-PRECOND', { need: 'move-targets' });
-    const roots = selectionRoots([...new Set(targets.map(get))]);
+  function moveTarget(entries, to) {
+    const roots = selectionRoots(entries);
     assert(roots.length === 1, 'E-UNSUPPORTED', { reason: 'multiple-selection-roots' });
     const entry = roots[0], {n} = entry;
-    assert(n.id && (entry.dof || n.r.kind === 'free'), 'E-LOCKED', { reason: n.id ? 'no-local-freedom' : 'root' });
+    assert(n.id && (entry.dof || n.r.kind === 'free'), 'E-LOCKED', { node: n.id, reason: n.id ? 'no-local-freedom' : 'root' });
     const parent = cache.get(n.parent), screen = vector(to?.at, 2);
     if (screen) to = onScreenPlane(to.at, entry.p);
     assert(vector(to, 3), 'E-RANGE', { slot: 'end' });
@@ -482,17 +581,47 @@ function createWorkbench() {
     const before = entry.n;
     if (before.r.kind === 'free') n.r = Math.abs(before.r.value - r) > EPS ? param(r) : before.r;
     if (!entry.dof) return;
-    const turned = norm(sub(d, entry.localFrame[2])) > EPS;
-    if (entry.basis) n.phase = turned ? phaseOf(entry.basis, d, before.phase) : before.phase;
-    else {
-      const values = turned && anglesOf(d, before.b.value);
-      for (const [i, slot] of [[0, 'a'], [1, 'b']]) {
-        if (before[slot].kind === 'free') n[slot] = values ? param(values[i]) : before[slot];
-      }
-    }
+    if (entry.basis) n.phase = before.phase;
+    else { n.a = before.a; n.b = before.b; }
+    if (norm(sub(d, entry.localFrame[2])) > EPS) writeDirection(n, d, entry.basis, before.phase);
   }
-  function planMove(draft, targets, to) {
-    const { entry, d, rAt, parent } = moveTarget(targets, to), start = entry.localFrame[2];
+  function translateExact(draft, entries, delta, scope) {
+    assert(scope === 'exact' || scope === 'subtree', 'E-PRECOND', { need: 'movement-scope' });
+    assert(vector(delta, 3), 'E-RANGE', { slot: 'delta' });
+    assert(entries.every(e => e.n.id), 'E-ROOT');
+    const ids = new Set(entries.map(e => e.n.id)), targets = new Map();
+    for (const e of cache.values()) if (e.n.id) {
+      if (scope === 'subtree' && ids.has(e.n.parent)) ids.add(e.n.id);
+      targets.set(e.n.id, ids.has(e.n.id) ? add(e.p, delta) : e.p);
+    }
+    const solved = evaluate(draft, null, targets);
+    return { solved, data: { targets: [...ids].map(id => solved.get(id).ref), delta } };
+  }
+  function moveEntries(targets) {
+    assert(Array.isArray(targets) && targets.length, 'E-PRECOND', { need: 'move-targets' });
+    return [...new Set(targets.map(get))];
+  }
+  command('edit.translate', (draft, targets, delta, scope = 'exact') => translateExact(draft, moveEntries(targets), delta, scope));
+  function planMove(draft, targets, to, options = {}) {
+    const reportLimit = !!draft;
+    const entries = moveEntries(targets);
+    assert(options && typeof options === 'object', 'E-PRECOND', { need: 'movement-options' });
+    const scope = options.scope ?? (selectionRoots(entries).length > 1 ? 'exact' : 'follow');
+    assert(['follow', 'exact', 'subtree'].includes(scope), 'E-PRECOND', { need: 'movement-scope' });
+    if (scope !== 'follow') {
+      const entry = options.anchor ? get(options.anchor) : entries[0];
+      assert(entries.includes(entry), 'E-PRECOND', { need: 'selected-move-anchor' });
+      if (vector(to?.at, 2)) {
+        if (scope === 'exact' && entries.length === 1) {
+          const { d, rAt, parent } = moveTarget(entries, to);
+          to = add(parent.p, world(parent.f, mul(d, rAt(d))));
+        } else to = onScreenPlane(to.at, entry.p);
+      }
+      assert(vector(to, 3), 'E-RANGE', { slot: 'end' });
+      const { solved } = translateExact(draft ?? structuredClone(model), entries, sub(to, entry.p), scope);
+      return { entry, position: solved.get(entry.n.id).p, solved };
+    }
+    const { entry, d, rAt, parent } = moveTarget(entries, to), start = entry.localFrame[2];
     const positionOf = v => {
       const p = add(parent.p, world(parent.f, mul(v, rAt(v))));
       assert(vector(p, 3), 'E-RANGE', { slot: 'position' });
@@ -505,10 +634,11 @@ function createWorkbench() {
     }
     draft ??= structuredClone(model);
     const n = withDraft(draft, entry), continuity = { parent: n.parent, cache };
+    let blocker, warning;
     const solve = v => {
       writeMove(n, entry, v, rAt(v));
       try { return evaluate(draft, continuity); }
-      catch (error) { if (error.code !== 'E-CONFLICT') throw error; return null; }
+      catch (error) { if (error.code !== 'E-CONFLICT') throw error; blocker ??= error; return null; }
     };
     let solved = solve(d);
     if (!solved) {
@@ -531,14 +661,19 @@ function createWorkbench() {
         else hi = mid;
       }
       solved = solve(along(lo));
+      if (!solved) throw blocker;
+      if (reportLimit) warning = withConflict(draft, blocker);
     }
     for (const e of solved.values()) if (e.phase !== e.n.phase) e.n.phase = e.phase;
-    return { entry, position: solved.get(entry.n.id).p, solved };
+    return { entry, position: solved.get(entry.n.id).p, solved, warning };
   }
-  bind('edit.movePreview', 'query', (targets, to) => planMove(null, targets, to).position);
-  command('edit.move', (draft, targets, to) => {
-    const {entry, solved} = planMove(draft, targets, to);
-    return { data: entry.ref, solved };
+  bind('edit.movePreview', 'query', (targets, to, options) => {
+    try { return planMove(null, targets, to, options).position; }
+    catch (error) { throw withConflict(model, error); }
+  });
+  command('edit.move', (draft, targets, to, options) => {
+    const {entry, solved, warning} = planMove(draft, targets, to, options);
+    return { data: entry.ref, solved, warning };
   });
   command('label.rename', (draft, ref, label) => {
     const entry = get(ref);
@@ -595,15 +730,17 @@ function createWorkbench() {
     assert(new Set(keys).size === keys.length, 'E-PRECOND', { need: 'distinct-keys' });
     settings = next;
   });
-  session('select.set', ref => { selection = [refValue(ref)]; });
+  session('select.set', ref => { selection = [refValue(ref)]; selectionScope = 'exact'; });
   session('select.toggle', ref => {
     const valid = refValue(ref), i = selection.findIndex(item => serialize(item) === serialize(valid));
     if (i < 0) selection.push(valid); else selection.splice(i, 1);
+    selectionScope = 'exact';
   });
-  session('select.clear', () => { selection = []; });
+  session('select.clear', () => { selection = []; selectionScope = 'exact'; });
   session('select.subtree', ref => {
     const entry = get(ref);
     selection = [...cache.values()].filter(e => inside(e.ref, entry.ref)).map(e => point(e.ref));
+    selectionScope = 'follow';
   });
   session('select.box', rect => {
     const { x0, y0, x1, y1 } = rect ?? {};
@@ -612,6 +749,7 @@ function createWorkbench() {
       const [x, y] = project(e.p);
       return x >= Math.min(x0, x1) && x <= Math.max(x0, x1) && y >= Math.min(y0, y1) && y <= Math.max(y0, y1);
     }).map(e => point(e.ref));
+    selectionScope = 'exact';
   });
   for (const name of Object.keys(display)) session(`display.${name}`, on => {
     assert(typeof on === 'boolean', 'E-PRECOND', { need: 'boolean' });
@@ -679,23 +817,56 @@ function createWorkbench() {
   bind('history.undo', 'history', () => restore(undo, redo));
   bind('history.redo', 'history', () => restore(redo, undo));
 
+  function withConflict(document, error) {
+    if (!['E-CONFLICT', 'E-CYCLE', 'E-LOCKED'].includes(error?.code) || error.params?.attempts || error.params?.constraints) return error;
+    return { code: error.code, params: describeConflict(document, error) };
+  }
+  function prepareModel(name, action, args) {
+    const draft = structuredClone(model);
+    let next = draft;
+    try {
+      const change = action.run(draft, ...args);
+      next = change.document ?? draft;
+      const changed = serialize(next) !== serialize(model);
+      const solved = change.solved ?? (changed || change.reset ? evaluate(next) : cache);
+      return { change, next, changed, solved };
+    } catch (error) {
+      const result = withConflict(next, error);
+      if (['E-CONFLICT', 'E-CYCLE', 'E-LOCKED'].includes(result?.code)) {
+        const requested = name.startsWith('dim.') && name !== 'dim.removeAngle' && name !== 'dim.remove'
+          ? { kind: name, refs: args.slice(0, -1), value: args.at(-1) } : null;
+        throw { code: result.code, params: { ...(requested ? { requested } : {}), ...result.params, action: name } };
+      }
+      throw result;
+    }
+  }
+  bind('model.preview', 'query', (name, ...args) => {
+    const action = actions.get(name);
+    assert(action, 'E-NOTFOUND', { action: name });
+    assert(action.type !== 'unsupported', 'E-UNSUPPORTED', { action: name, reason: action.reason });
+    assert(action.type === 'model', 'E-PRECOND', { need: 'model-action', action: name });
+    const { change, next, changed, solved } = prepareModel(name, action, args);
+    const moved = [...solved.values()].flatMap(e => {
+      const old = cache.get(e.n.id);
+      return old && serialize(old.ref) === serialize(e.ref) && norm(sub(e.p, old.p)) > EPS ? [{ref:e.ref, from:old.p, to:e.p}] : [];
+    });
+    return { data: change.data ?? null, changed: changed || !!change.reset, moved, nodeCount: next.nodes.length,
+      ...(change.warning ? { warning: change.warning } : {}) };
+  });
   function run(name, ...args) {
     let result;
     try {
       const action = actions.get(name);
       assert(action, 'E-NOTFOUND', { action: name });
       assert(action.type !== 'unsupported', 'E-UNSUPPORTED', { action: name, reason: action.reason });
-      let data, info, effects = [action.type];
+      let data, info, warning, effects = [action.type];
       if (action.type === 'model') {
-        const draft = structuredClone(model), change = action.run(draft, ...args);
-        const next = change.document ?? draft;
-        data = change.data; info = change.info;
-        const changed = serialize(next) !== serialize(model);
+        const { change, next, changed, solved } = prepareModel(name, action, args);
+        ({ data, info, warning } = change);
         effects = [];
         if (changed || change.reset) {
-          const solved = change.solved ?? evaluate(next);
           if (changed) { undo.push(model); redo.length = 0; }
-          if (change.reset) { selection = []; view = front(); tool = 'draw'; }
+          if (change.reset) { selection = []; selectionScope = 'exact'; view = front(); tool = 'draw'; }
           install(next, solved);
           if (change.nextView) view = change.nextView;
           effects = ['model', 'cache'];
@@ -710,10 +881,14 @@ function createWorkbench() {
           pruneSelection(); effects.push('session');
         }
       }
-      result = { ok: true, data: structuredClone(data ?? null), effects, ...(info ? { info } : {}) };
+      result = { ok: true, data: structuredClone(data ?? null), effects, ...(info ? { info } : {}),
+        ...(warning ? { warning: structuredClone(warning) } : {}) };
     } catch (error) {
       if (!error?.code) console.error(error);
-      return { ok: false, code: error?.code ?? 'E-INTERNAL', params: error?.params ?? {} };
+      let params;
+      try { params = structuredClone({ action: name, ...error?.params }); }
+      catch { params = { reason: 'non-serializable-parameters' }; }
+      return { ok: false, code: error?.code ?? 'E-INTERNAL', params };
     }
     if (result.effects.length) for (const listener of listeners) listener(result.effects);
     return result;
@@ -727,7 +902,7 @@ function createWorkbench() {
       freedom: e.n.id ? { direction: e.dof, length: e.n.r.kind === 'free' } : null, fixed: e.fixed,
       marker: display.rightAngle && rightAngle(e.n) ? marker(e) : null }));
     return structuredClone({ points, baseLength: cache.get(1)?.n.r.kind === 'dim' ? cache.get(1).n.r.value : null,
-      view: { ...view, target: cache.get(view.target)?.ref ?? null }, display, selection, tool, settings,
+      view: { ...view, target: cache.get(view.target)?.ref ?? null }, display, selection, selectionScope, tool, settings,
       history: { undo: undo.length, redo: redo.length }, viewport });
   }
   const api = Object.freeze({ run, snapshot, actions: () => Object.fromEntries([...actions].map(([name, {type, reason}]) => [name, { type, ...(reason ? { reason } : {}) }])) });

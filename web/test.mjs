@@ -370,8 +370,7 @@ test('sibling relations coexist with direct dimensions in a non-root parent fram
 });
 
 
-test('linked sibling drag respects downstream bounds and keeps the current intersection side', () => {
-  const {api, ok, reject} = fixture();
+function openA4(ok) {
   const rad = d => d * Math.PI/180, dim = value => ({kind:'dim', value}), free = value => ({kind:'free', value});
   const parent = {path:['A4']}, refs = [1,2,3].map(i => ({path:['A4', `B${i}`]}));
   const seg = refs.map(ref => [parent, ref]), joint = (id, parent, name, data) => ({id, parent, name, label:name, issued:0, ...data});
@@ -382,6 +381,12 @@ test('linked sibling drag respects downstream bounds and keeps the current inter
     joint(3, 1, 'B2', {r:dim(30), a:dim(rad(110)), b:free(0), angles:[{base:2, angle:gamma}], phase:Math.PI}),
     joint(4, 1, 'B3', {r:dim(30), a:free(0), b:free(0), angles:[{base:2, angle:gamma},{base:3, angle:gamma}], phase:2.433164489100577}),
   ]});
+  return { rad, refs, seg, gamma };
+}
+
+test('linked sibling drag respects downstream bounds and keeps the current intersection side', () => {
+  const {api, ok, reject} = fixture();
+  const {rad, refs, seg, gamma} = openA4(ok);
   const state = () => api.snapshot().points;
   const [, anchor] = state();
   const target = a => anchor.position.map((x, i) => x + 30 * (Math.sin(rad(a))*anchor.frame[0][i] + Math.cos(rad(a))*anchor.frame[2][i]));
@@ -411,4 +416,86 @@ test('linked sibling drag respects downstream bounds and keeps the current inter
   ok('file.open', ok('file.save')); assert.deepEqual(state(), kept);
   move(180);
   assert.ok(Math.abs(state()[2].params.a.value - rad(170)) < 1e-7);
+});
+
+
+test('A4 re-dimension uses the free meridian, preserves the other dimensions, and previews atomically', () => {
+  const {api, ok} = fixture(), {rad, refs, seg, gamma} = openA4(ok);
+  const text = ok('file.save'), before = api.snapshot();
+  const args = [seg[0], seg[1], rad(20)];
+  const expected = ok('model.preview', 'dim.setAngle', ...args);
+  assert.equal(expected.changed, true);
+  assert.deepEqual(expected.data.adjusted.map(item => item.ref), [refs[0]]);
+  assert.deepEqual(expected.moved.map(item => item.ref), refs);
+  assert.deepEqual(api.snapshot(), before);
+  assert.equal(ok('file.save'), text);
+  assert.deepEqual(ok('dim.setAngle', ...args), expected.data);
+  const actual = api.snapshot();
+  assert.equal(actual.history.undo, before.history.undo + 1);
+  const angle = (i,j) => ok('dim.angleInfo', seg[i], seg[j]).value;
+  near([angle(0,1), angle(0,2), angle(1,2)], [rad(20), gamma, gamma]);
+  near(actual.points.slice(2).map(p => p.params.r.value), [30,30,30]);
+  near([actual.points[2].params.b.value, actual.points[3].params.a.value], [0, rad(110)]);
+  assert.equal(actual.points[2].params.a.kind, 'free');
+  ok('history.undo'); assert.equal(ok('file.save'), text);
+  ok('history.redo'); assert.deepEqual(api.snapshot().points, actual.points);
+  ok('file.open', ok('file.save')); assert.deepEqual(api.snapshot().points, actual.points);
+});
+
+test('exact point or group translation keeps non-target positions and reports fixed lengths', () => {
+  const {api, ok, draw} = fixture(); draw();
+  ok('dim.remove', [A,B], 'a');
+  const c = ok('draw.extend', O, [1, 7, 0]);
+  const before = api.snapshot(), delta = [2, 1, 0], target = [12, 1, 0], exact = { scope: 'exact' };
+  near(ok('edit.movePreview', [A], target, exact), target);
+  assert.deepEqual(api.snapshot(), before);
+  ok('edit.move', [A], target, exact);
+  near(api.snapshot().points[2].position, before.points[2].position);
+  ok('history.undo');
+  const plan = ok('model.preview', 'edit.translate', [A,c], delta);
+  assert.deepEqual(plan.moved.map(e => e.ref), [A,c]);
+  ok('edit.translate', [A,c], delta);
+  const moved = api.snapshot();
+  for (const [i, shift] of [[1,delta],[2,[0,0,0]],[3,delta]])
+    near(moved.points[i].position, before.points[i].position.map((x, j) => x + shift[j]));
+  ok('history.undo');
+  ok('edit.translate', [A,c], delta, 'subtree');
+  near(api.snapshot().points[2].position, before.points[2].position.map((x, j) => x + delta[j]));
+  ok('dim.setLength', [A,B], 3);
+  const locked = api.snapshot(), text = ok('file.save');
+  const args = [[A], [5,0,0]];
+  const result = api.run('edit.translate', ...args);
+  assert.equal(result.code, 'E-CONFLICT');
+  assert.deepEqual(result.params.ref, B);
+  assert.equal(result.params.reason, 'fixed-length');
+  assert.equal(result.params.constraints[0].value, 3);
+  assert.deepEqual(api.run('model.preview', 'edit.translate', ...args), result);
+  assert.deepEqual(api.snapshot(), locked);
+  assert.equal(ok('file.save'), text);
+});
+
+test('angle diagnostics expose both attempted dependency directions and retain the original state', () => {
+  const {api, ok} = fixture();
+  const a = [O, ok('draw.start', [10,0,0])], b = [O, ok('draw.extend', O, [0,0,10])];
+  const doc = JSON.parse(ok('file.save'));
+  for (const n of doc.nodes.slice(1)) for (const slot of ['a','b']) n[slot].kind = 'dim';
+  ok('file.open', doc);
+  const before = api.snapshot(), text = ok('file.save');
+  const args = [a, b, Math.PI/3];
+  const result = api.run('dim.setAngle', ...args);
+  assert.equal(result.code, 'E-CONFLICT');
+  const {action, requested, attempts} = result.params;
+  assert.equal(action, 'dim.setAngle');
+  assert.equal(requested.value, Math.PI/3);
+  assert.deepEqual(attempts.map(item => item.ref), [a[1],b[1]]);
+  assert.ok(attempts.every(item => item.reason && item.constraints.some(c => c.kind === 'fold') && item.constraints.some(c => c.kind === 'sibling')));
+  assert.deepEqual(api.run('model.preview', 'dim.setAngle', ...args), result);
+  assert.deepEqual(api.snapshot(), before);
+  assert.equal(ok('file.save'), text);
+  const cycle = JSON.parse(text);
+  for (const n of cycle.nodes.slice(1)) { n.phase = 0; n.angles = [{base:3-n.id,angle:Math.PI/2}]; }
+  const invalid = api.run('file.open', cycle);
+  assert.equal(invalid.code, 'E-CYCLE');
+  assert.deepEqual(invalid.params.cycle, [a[1],b[1]]);
+  assert.deepEqual(api.snapshot(), before);
 });

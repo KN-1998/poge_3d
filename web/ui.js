@@ -17,17 +17,47 @@ const errors = {
   'E-NOTFOUND': '找不到目标，或标记已隐藏。', 'E-PRECOND': '当前状态无法执行此操作。',
   'E-NO-PARENT': '请从已有点开始画线。', 'E-FORMAT': '无法读取此骨架 JSON 文件。',
   'E-LABEL-DUP': '同一母点下已使用该名称。', 'E-UNSUPPORTED': '本版尚未实现这个动作。',
-  'E-CONFLICT': '现有约束与这个方向或角度不相容。', 'E-CYCLE': '这会让算式互相依赖，无法闭合。',
+  'E-CONFLICT': '当前求解未找到满足这些约束的结果。', 'E-CYCLE': '这会让算式互相依赖，无法闭合。',
   'E-INTERNAL': '执行出错。'
 };
+const constraintNames = { length: '长度', fold: '母子折角', zero: '零位线角', sibling: '兄弟夹角' };
+const conflictReasons = {
+  'fixed-length': '目标距离与固定长度不同', 'fixed-direction': '目标方向不满足角度约束',
+  'coincident-parent': '目标会与母点重合', 'no-local-freedom': '目标没有可用自由度',
+  'inconsistent-equations': '已有方程对同一方向给出不同结果',
+  'direction-outside-domain': '要求的方向超出已有约束的可行范围',
+  'no-unit-direction': '现有方程无法同时得到单位方向',
+  'opposite-zero-ray': '解落在零位方向的反向半平面',
+  'direction-check-failed': '求得的方向未通过尺寸复核', 'dependency-cycle': '求值依赖成环',
+};
+function conflictText(result) {
+  const head = errors[result.code] ?? result.code, params = result.params ?? {};
+  const describe = p => {
+    const notes = [];
+    if (p.cycle?.length) notes.push([...p.cycle, p.cycle[0]].map(refPath).join(' → '));
+    else if (p.ref || conflictReasons[p.reason]) notes.push([p.ref && refPath(p.ref), conflictReasons[p.reason]].filter(Boolean).join('：'));
+    if (p.reason === 'fixed-length') notes.push(`目标距离 ${format(p.required)}，固定长度 ${format(p.available)}`);
+    const constraints = p.constraints?.filter(c => c.kind !== 'length' || ['fixed-length', 'no-local-freedom'].includes(p.reason));
+    if (constraints?.length) notes.push('相关尺寸：' + constraints.map(c => {
+      const refs = c.base ? `${refPath(c.ref)}–${refPath(c.base)}` : refPath(c.ref);
+      return `${refs} ${constraintNames[c.kind]} ${c.kind === 'length' ? format(c.value) : degrees(c.value)}`;
+    }).join('；'));
+    return notes.join('。');
+  };
+  if (params.attempts) return [head, ...params.attempts.map((a, i) => `尝试 ${i+1}（以 ${refPath(a.base[1])} 为基准）：${describe(a)}`)].join('\n');
+  return [head, describe(params)].filter(Boolean).join('\n');
+}
 function report(text, failed = false) {
   $('status').textContent = text;
+  $('status').title = text;
   $('status').classList.toggle('error', failed);
 }
 function act(name, ...args) {
   const result = app.api.run(name, ...args);
-  if (!result.ok) report(errors[result.code] ?? result.code, true);
+  if (!result.ok) report(conflictText(result), true);
   else if (result.info === 'I-NOOP-ROOT-SEGMENT') report('首层线段没有可双击切换的零位面视图。');
+  else if (result.warning) report('已停在可达边界：' + conflictText(result.warning));
+  else if (result.data?.adjusted?.length) report('已更新骨架；联动 ' + result.data.adjusted.map(a => `${refPath(a.ref)} 自由折角 → ${degrees(a.to)}`).join('；'));
   else if (result.effects.includes('model')) report('已更新骨架');
   else if ($('status').classList.contains('error')) report('就绪');
   return result;
@@ -67,7 +97,9 @@ function markerShape(a, b) {
 
 const degrees = v => format(v * 180 / PI) + '°';
 function drawDimensions(ordered) {
-  const ink = '#50626c';
+  let ink = '#50626c';
+  const relation = (a, b) => state.selectionScope === 'exact' && [a, b].every(ref => selected({ t: 'point', ref }));
+  const accents = (a, b) => relation(a, b) ? '#07677d' : '#50626c';
   const label = (text, [x, y]) => {
     ctx.font = '11px "Segoe UI", "Microsoft YaHei", sans-serif';
     ctx.textAlign = 'center'; ctx.lineWidth = 3; ctx.strokeStyle = '#f8fcfd';
@@ -83,6 +115,7 @@ function drawDimensions(ordered) {
   for (const p of ordered) {
     if (!p.parent) continue;
     const parent = getPoint(p.parent), {r, a, b} = p.params;
+    ink = accents(p.ref, parent.ref);
     if (r.kind === 'dim') {
       const from = project(parent.position), to = project(p.position), mid = mul(add(from, to), .5);
       const [x, y] = sub(to, from), length = Math.hypot(x, y);
@@ -94,7 +127,10 @@ function drawDimensions(ordered) {
       const at = project(add(parent.position, mul(add(mul(x, Math.cos(b.value/2)), mul(y, Math.sin(b.value/2))), 39/state.view.scale)));
       label(`零 ${degrees(b.value)}`, at);
     }
-    p.angles.forEach((rel, i) => arc(parent, getPoint(rel.ref[1]).frame[2], p.frame[2], rel.value, 31 + 13*i));
+    p.angles.forEach((rel, i) => {
+      ink = accents(p.ref, rel.ref[1]);
+      arc(parent, getPoint(rel.ref[1]).frame[2], p.frame[2], rel.value, 31 + 13*i);
+    });
   }
 }
 
@@ -108,17 +144,24 @@ function drawScene() {
   ctx.fillStyle = '#cbdde4';
   for (let x = grid; x < w; x += grid) for (let y = grid; y < h; y += grid) ctx.fillRect(x, y, 1, 1);
   picks = { points: [], segments: [], markers: [], labels: [], guide: null };
-  const current = getPoint(state.view.target);
+  const current = getPoint(state.view.target), hit = hover?.ref;
+  const hovered = hit?.t === 'point' ? getPoint(hit.ref) : hit?.t === 'segment' ? getPoint(hit.ref[1]) : null;
+  function plane(p, r) {
+    const [x, y] = p.frame;
+    const circle = Array.from({ length: 49 }, (_, i) => {
+      const a = i * TAU / 48;
+      return project(add(p.position, add(mul(x, r*Math.cos(a)), mul(y, r*Math.sin(a)))));
+    });
+    ctx.beginPath(); circle.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    ctx.fillStyle = '#79bece33'; ctx.fill(); stroke(circle, '#9ebcc5');
+  }
+  if (!gesture && hovered?.parent && (!current || !same(hovered.ref, current.ref) || state.view.mode !== '3d'))
+    plane(hovered, 75/state.view.scale);
   if (current && state.view.mode !== 'zero') {
-    const { position: p, frame: [x, y] } = current;
+    const { position: p, frame: [x] } = current;
     const r = 75 / state.view.scale;
     if (state.view.mode === '3d') {
-      const circle = Array.from({ length: 49 }, (_, i) => {
-        const a = i * TAU / 48;
-        return project(add(p, add(mul(x, r*Math.cos(a)), mul(y, r*Math.sin(a)))));
-      });
-      ctx.beginPath(); circle.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
-      ctx.fillStyle = '#79bece33'; ctx.fill(); stroke(circle, '#9ebcc5');
+      plane(current, r);
       const [px, py] = project(add(p, mul(x, r))); textAt('0 / 2π', [px+5, py-3], '#526a75', 11);
     }
     if (state.display.zeroLine) {
@@ -342,7 +385,10 @@ function context(hit, at) {
         v => act('dim.setDihedral', seg, v * PI / 180)));
       if (b.kind === 'dim') item('解除零位线角约束', () => act('dim.remove', seg, 'b'));
     }
-  } else if (!segments.length && ref?.t === 'point' && !multi) act('select.set', ref);
+  } else if (!segments.length && ref?.t === 'point' && (!multi || !state.selection.length)) {
+    multi = false;
+    act('select.set', ref);
+  }
   if (ref?.t === 'marker') item('解除直角约束', () => remove(ref));
   if (multi && state.selection.length === 1 && ['point', 'segment'].includes(state.selection[0].t)) {
     const chosen = state.selection[0];
@@ -404,13 +450,14 @@ canvas.onpointermove = e => {
       if (first && !selected({ t: 'point', ref: p.ref })) selectHit({ t: 'point', ref: p.ref }, false);
       if (first) {
         const targets = state.selection.filter(ref => ref.t === 'point');
-        const anchor = selectionRoots(targets).find(candidate => inside(p.ref, candidate.ref));
-        g.move = { refs: targets.map(p => p.ref), anchor: anchor && getPoint(anchor.ref) };
+        const scope = state.selectionScope;
+        const anchor = scope === 'exact' ? p : getPoint(selectionRoots(targets).find(candidate => inside(p.ref, candidate.ref))?.ref);
+        g.move = { refs: targets.map(p => p.ref), anchor, options: { scope, anchor: anchor?.ref } };
       }
       if (g.move?.anchor) {
         const start = project(g.move.anchor.position).slice(0, 2);
         g.end = add(start, sub(at, g.at));
-        const {data} = app.api.run('edit.movePreview', g.move.refs, { at: g.end });
+        const {data} = app.api.run('edit.movePreview', g.move.refs, { at: g.end }, g.move.options);
         g.preview = data ? [start, project(data)] : null;
       }
     }
@@ -433,7 +480,7 @@ canvas.onpointerup = e => {
       else if (g.target?.ref.t === 'point') act('draw.extend', g.target.ref.ref, { at });
       else if (!g.target) report(errors['E-NO-PARENT'], true);
     } else if (g.box) act('select.box', { x0: g.at[0], y0: g.at[1], x1: at[0], y1: at[1] });
-    else if (g.move?.anchor && g.end) act('edit.move', g.move.refs, { at: add(g.end, sub(at, g.last)) });
+    else if (g.move?.anchor && g.end) act('edit.move', g.move.refs, { at: add(g.end, sub(at, g.last)) }, g.move.options);
   }
   update();
 };
@@ -482,7 +529,7 @@ $('cancel').onclick = closePopups;
 editor.onsubmit = e => {
   e.preventDefault();
   const result = formAction(editValue.type === 'number' ? editValue.valueAsNumber : editValue.value);
-  if (result.ok) closePopups(); else $('editMessage').textContent = errors[result.code] ?? result.code;
+  if (result.ok) closePopups(); else $('editMessage').textContent = conflictText(result);
 };
 window.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
