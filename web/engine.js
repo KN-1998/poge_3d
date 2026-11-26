@@ -54,7 +54,7 @@ function depthName(depth, number) {
 function evaluate(model) {
   const cache = new Map();
   for (const n of model.nodes) {
-    if (n.id === 0) { cache.set(0, { n, p: O, f: I, ref: { path: [] } }); continue; }
+    if (n.id === 0) { cache.set(0, { n, p: O, f: model.seedFrame ?? I, ref: { path: [] } }); continue; }
     const parent = cache.get(n.parent);
     const f = relative(parent.f, n.a.value, n.b.value);
     const p = add(parent.p, mul(f[2], n.r.value));
@@ -94,12 +94,19 @@ function validateDocument(input) {
     }
     return clean;
   });
-  return { format: doc.format, nextId: doc.nextId, nodes };
+  const {seedFrame} = doc;
+  if (seedFrame !== undefined) {
+    assert(nodes.length && Array.isArray(seedFrame) && seedFrame.length === 3 && seedFrame.every(axis => vector(axis, 3)), 'E-FORMAT', { slot: 'seedFrame' });
+    const [x, y, z] = seedFrame;
+    assert(Math.abs(norm(x) - 1) < ANGLE && Math.abs(norm(y) - 1) < ANGLE && Math.abs(dot(x, y)) < ANGLE &&
+      norm(sub(z, cross(x, y))) < ANGLE, 'E-FORMAT', { slot: 'seedFrame' });
+  }
+  return { format: doc.format, nextId: doc.nextId, nodes, ...(seedFrame ? { seedFrame: structuredClone(seedFrame) } : {}) };
 }
 
 function createWorkbench() {
   let model = empty(), cache = evaluate(model), index = new Map(), view = front();
-  let tool = 'draw', plane = 'base', selection = [], viewport = [1, 1], display = { zeroLine: true, rightAngle: true };
+  let tool = 'draw', selection = [], viewport = [1, 1], display = { zeroLine: true, rightAngle: true };
   let settings = controls();
   const undo = [], redo = [], listeners = new Set(), actions = new Map();
   const bind = (name, type, run) => actions.set(name, { type, run });
@@ -146,19 +153,6 @@ function createWorkbench() {
     const [x, y] = cameraState.frame, [px, py] = project(p, cameraState);
     return add(p, add(mul(x, (at[0]-px)/cameraState.scale), mul(y, (py-at[1])/cameraState.scale)));
   };
-  function rootPlaneEnd(end) {
-    const firstChild = model.nodes.find(n => n.parent === 0);
-    const normal = firstChild ? cache.get(firstChild.id).f[1] : Y;
-    if (vector(end?.at, 2)) {
-      const depth = view.frame[2], alignment = dot(normal, depth);
-      assert(Math.abs(alignment) > ANGLE, 'E-PRECOND', { need: 'root-plane-visible' });
-      const p = onScreenPlane(end.at, O);
-      return sub(p, mul(depth, dot(normal, p) / alignment));
-    }
-    assert(vector(end, 3), 'E-RANGE', { slot: 'end' });
-    assert(Math.abs(dot(normal, end)) <= norm(end) * ANGLE, 'E-PRECOND', { need: 'point-on-root-plane' });
-    return end;
-  }
   function base(entry) {
     assert(entry.n.id !== 0, 'E-NO-BASEPLANE');
     return { ...view, mode: 'base', frame: entry.f, center: entry.p, target: entry.n.id };
@@ -167,7 +161,6 @@ function createWorkbench() {
     const [x, y, z] = entry.f;
     return { ...view, mode: 'zero', frame: [z, x, y], center: entry.p, target: entry.n.id };
   }
-  const drawPlane = (parent, mode) => parent.n.id ? (mode === 'zero' ? zero(parent) : base(parent)) : view;
   function addPoint(draft, parent, values) {
     const storedParent = draft.nodes.find(n => n.id === parent.n.id);
     const taken = new Set(draft.nodes.filter(n => n.parent === storedParent.id).flatMap(n => [n.name, n.label]));
@@ -184,35 +177,38 @@ function createWorkbench() {
     assert(!draft.nodes.length, 'E-PRECOND', { need: 'empty-model' });
     let nextView;
     if (vector(end?.from, 2) && vector(end?.at, 2)) {
-      // Re-express the empty drawing plane as canonical XZ. No pose enters the file.
-      nextView = { ...front(), scale: view.scale };
-      nextView.center = mul(onScreenPlane(end.from, O, nextView), -1);
+      // Anchor the origin at the cursor without rotating the view. Seed the first zero plane from the screen.
+      nextView = { ...view, center: sub(view.center, onScreenPlane(end.from, O)) };
+      if (serialize(view.frame) !== serialize(front().frame)) {
+        const [right, up, normal] = view.frame;
+        draft.seedFrame = [right, mul(normal, -1), up];
+      }
       end = onScreenPlane(end.at, O, nextView);
     }
-    const parent = { n: root(), p: O, f: I, ref: { path: [] } };
+    const parent = { n: root(), p: O, f: draft.seedFrame ?? I, ref: { path: [] } };
     draft.nodes.push(parent.n);
     return { data: addPoint(draft, parent, inverse(parent, end)), nextView };
   }
   command('draw.start', drawStart);
-  command('draw.extend', (draft, parentRef, end, mode = plane) => {
+  command('draw.extend', (draft, parentRef, end, mode = 'screen') => {
     requireDraw();
-    assert(['base', 'zero'].includes(mode), 'E-PRECOND', { need: 'draw-plane' });
-    const parent = get(parentRef), nextView = drawPlane(parent, mode);
-    if (!parent.n.id) end = rootPlaneEnd(end);
-    else if (vector(end?.at, 2)) end = onScreenPlane(end.at, parent.p, nextView);
+    assert(['screen', 'base', 'zero'].includes(mode), 'E-PRECOND', { need: 'draw-plane' });
+    const parent = get(parentRef), pixels = vector(end?.at, 2);
+    if (pixels) end = onScreenPlane(end.at, parent.p);
     const values = inverse(parent, end);
-    const inBase = parent.n.id && mode === 'base';
+    const inBase = parent.n.id !== 0 && (mode === 'base' ||
+      (mode === 'screen' && pixels && view.mode === 'base' && view.target === parent.n.id));
     if (inBase) {
       assert(Math.abs(values[1] - PI/2) <= ANGLE, 'E-PRECOND', { need: 'point-on-parent-base-plane' });
       values[1] = PI/2;
-    } else if (parent.n.id) {
+    } else if (parent.n.id && mode === 'zero') {
       const delta = sub(end, parent.p);
       assert(Math.abs(dot(parent.f[1], delta)) <= values[0] * ANGLE, 'E-PRECOND', { need: 'point-on-parent-zero-plane' });
       values[2] = dot(parent.f[0], delta) < -EPS ? PI : 0;
     }
     const data = addPoint(draft, parent, values);
     if (inBase) draft.nodes.at(-1).a = param(PI/2, 'dim');
-    return { data, nextView };
+    return { data };
   });
   function dimension(draft, entry, slot, value) {
     assert(finite(value) && (slot === 'r' ? value >= EPS : slot === 'a' ? value >= 0 && value <= PI : true), 'E-RANGE', { slot, got: value });
@@ -263,8 +259,7 @@ function createWorkbench() {
     const roots = selectionRoots(entries);
     assert(roots.length === 1, 'E-UNSUPPORTED', { reason: 'multiple-selection-roots' });
     const entry = roots[0], n = withDraft(draft, entry);
-    if (n.parent === 0) to = rootPlaneEnd(to);
-    else if (vector(to?.at, 2)) to = onScreenPlane(to.at, entry.p);
+    if (vector(to?.at, 2)) to = onScreenPlane(to.at, entry.p);
     const values = inverse(cache.get(n.parent), to, n.b.value);
     slots.forEach((slot, i) => {
       const old = n[slot].value;
@@ -315,10 +310,6 @@ function createWorkbench() {
     assert(['draw', 'select'].includes(value), 'E-PRECOND', { need: 'tool' });
     tool = value;
   });
-  session('draw.setPlane', mode => {
-    assert(['base', 'zero'].includes(mode), 'E-PRECOND', { need: 'draw-plane' });
-    plane = mode;
-  });
   session('settings.set', patch => {
     assert(patch && typeof patch === 'object', 'E-PRECOND', { need: 'settings' });
     const next = structuredClone(settings);
@@ -359,7 +350,6 @@ function createWorkbench() {
     if (!on) selection = selection.filter(ref => ref.t !== (name === 'rightAngle' ? 'marker' : 'guide'));
   });
   camera('view.toBase', ref => { view = base(get(ref)); });
-  camera('view.toDrawPlane', ref => { requireDraw(); view = drawPlane(get(ref), plane); });
   camera('view.toZero', ref => {
     const entry = segment(ref);
     if (!entry.n.parent) return { info: 'I-NOOP-ROOT-SEGMENT' };
@@ -436,7 +426,7 @@ function createWorkbench() {
         if (changed || change.reset) {
           const solved = evaluate(next);
           if (changed) { undo.push(model); redo.length = 0; }
-          if (change.reset) { selection = []; view = front(); tool = 'draw'; plane = 'base'; }
+          if (change.reset) { selection = []; view = front(); tool = 'draw'; }
           install(next, solved);
           if (change.nextView) view = change.nextView;
           effects = ['model', 'cache'];
@@ -465,7 +455,7 @@ function createWorkbench() {
       params: e.n.id ? Object.fromEntries(slots.map(slot => [slot, e.n[slot]])) : null,
       marker: display.rightAngle && rightAngle(e.n) ? marker(e) : null }));
     return structuredClone({ points, baseLength: cache.get(1)?.n.r.kind === 'dim' ? cache.get(1).n.r.value : null,
-      view: { ...view, target: cache.get(view.target)?.ref ?? null }, display, selection, tool, plane, settings,
+      view: { ...view, target: cache.get(view.target)?.ref ?? null }, display, selection, tool, settings,
       history: { undo: undo.length, redo: redo.length }, viewport });
   }
   const api = Object.freeze({ run, snapshot, actions: () => Object.fromEntries([...actions].map(([name, {type, reason}]) => [name, { type, ...(reason ? { reason } : {}) }])) });

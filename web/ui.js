@@ -25,7 +25,7 @@ function report(text, failed = false) {
 }
 function act(name, ...args) {
   const result = app.api.run(name, ...args);
-  if (!result.ok) report(result.params.need === 'root-plane-visible' ? '首层绘图平面侧对视线，请先旋转视图。' : errors[result.code] ?? result.code, true);
+  if (!result.ok) report(errors[result.code] ?? result.code, true);
   else if (result.info === 'I-NOOP-ROOT-SEGMENT') report('首层线段没有可双击切换的零位面视图。');
   else if (result.effects.includes('model')) report('已更新骨架');
   else if ($('status').classList.contains('error')) report('就绪');
@@ -194,7 +194,6 @@ function renderPanels() {
   $('draw').setAttribute('aria-pressed', state.tool === 'draw');
   $('select').setAttribute('aria-pressed', state.tool === 'select');
   canvas.dataset.tool = state.tool;
-  $('plane').value = state.plane; $('plane').disabled = state.tool !== 'draw';
   for (const [id, label] of [['draw', '画线'], ['select', '选择'], ['fit', '适合窗口'], ['undo', '撤销'], ['redo', '重做']]) {
     $(id).title = `${label} (${state.settings.keys[id].toUpperCase()})`;
   }
@@ -361,11 +360,7 @@ canvas.onpointermove = e => {
     const p = g.target?.ref.t === 'point' ? g.target.point : null;
     if (state.tool === 'draw') {
       if (!state.points.length) g.preview = [g.at, at];
-      if (p) {
-        if (first && p.parent) act('view.toDrawPlane', p.ref);
-        const start = project(getPoint(p.ref).position).slice(0, 2);
-        g.end = add(start, sub(at, g.at)); g.preview = [start, g.end];
-      }
+      else if (p) g.preview = [project(p.position), at];
     } else if (!g.target) g.box = [g.at, at];
     else if (p) {
       if (first && !selected({ t: 'point', ref: p.ref })) selectHit({ t: 'point', ref: p.ref }, false);
@@ -395,7 +390,7 @@ canvas.onpointerup = e => {
       selectHit(ref, g.ctrl);
     } else if (!g.ctrl && state.tool === 'draw') {
       if (!state.points.length) act('draw.start', { from: g.at, at });
-      else if (g.end) act('draw.extend', g.target.point.ref, { at: add(g.end, sub(at, g.last)) });
+      else if (g.target?.ref.t === 'point') act('draw.extend', g.target.ref.ref, { at });
       else if (!g.target) report(errors['E-NO-PARENT'], true);
     } else if (g.box) act('select.box', { x0: g.at[0], y0: g.at[1], x1: at[0], y1: at[1] });
     else if (g.move?.anchor && g.end) act('edit.move', g.move.refs, { at: add(g.end, sub(at, g.last)) });
@@ -423,7 +418,6 @@ canvas.addEventListener('wheel', e => {
 }, { passive: false });
 
 $('draw').onclick = () => act('tool.set', 'draw');
-$('plane').onchange = e => act('draw.setPlane', e.target.value);
 $('select').onclick = () => act('tool.set', 'select');
 $('undo').onclick = () => act('history.undo'); $('redo').onclick = () => act('history.redo');
 $('fit').onclick = () => act('view.fit');

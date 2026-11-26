@@ -20,8 +20,10 @@ try {
   await page.waitForFunction(() => Poge3D.snapshot().viewport[0] > 300);
   const box = await stage.boundingBox(), at = ([x, y]) => [box.x+x, box.y+y];
   const mouse = page.mouse;
-  const drag = async (start, end, button = 'left') => {
-    await mouse.move(...at(start)); await mouse.down({button}); await mouse.move(...at(end), {steps: 6}); await mouse.up({button});
+  const drag = async (start, end, button = 'left', during) => {
+    await mouse.move(...at(start)); await mouse.down({button}); await mouse.move(...at(end), {steps: 6});
+    if (during) await during();
+    await mouse.up({button});
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
   };
   const pointScreen = async name => page.evaluate(name => {
@@ -39,11 +41,13 @@ try {
   await page.getByRole('button', { name: '应用', exact: true }).click();
   assert.equal((await snapshot()).baseLength, 55);
   assert.deepEqual((await pointScreen('A1')).map(Math.round), [365, 258]);
-  const a = await pointScreen('A1');
+  await mouse.dblclick(...at(await pointScreen('A1')));
+  const a = await pointScreen('A1'), baseView = (await snapshot()).view;
+  assert.equal(baseView.mode, 'base');
   await drag(a, [a[0]+90, a[1]-60]);
   let s = await snapshot();
   assert.equal(s.points.length, 3);
-  assert.equal(s.view.mode, 'base');
+  assert.deepEqual(s.view, baseView);
   assert.ok(s.points[2].marker);
   assert.equal(s.history.undo, 3);
   const marker = await page.evaluate(() => picks.markers[0].line[1]);
@@ -167,13 +171,25 @@ try {
   await page.locator('#file').setInputFiles({name: 'skeleton.json', mimeType: 'application/json', buffer: (await import('node:fs')).readFileSync(file)});
   await page.waitForFunction(() => Poge3D.snapshot().points.length === 3);
   assert.equal((await snapshot()).baseLength, 55);
-  await page.locator('#plane').selectOption('zero');
-  const b = await pointScreen('B1');
-  await drag(b, [b[0]-80, b[1]-45]);
-  s = await snapshot();
-  assert.equal(s.points.length, 4);
-  assert.equal(s.points[3].params.a.kind, 'free');
-  assert.equal(s.view.mode, 'zero');
+  await drag([270, 270], [327, 299], 'middle');
+  const checkRounded = (actual, expected) => assert.deepEqual(actual.map(Math.round), expected.map(Math.round));
+  const screenDrag = async (parentName, endpoint, delta) => {
+    const before = await snapshot(), start = await pointScreen(parentName), end = start.map((v, i) => v + delta[i]);
+    // Start slightly off the parent dot: the free end must still land at the cursor.
+    await drag([start[0]+2, start[1]], end, 'left', async () => {
+      assert.deepEqual((await snapshot()).view, before.view, 'no camera jump during the drag');
+    });
+    const after = await snapshot(), child = after.points.at(-1);
+    assert.deepEqual(after.view, before.view, 'no camera jump on release');
+    assert.equal(after.points.length, before.points.length + 1);
+    assert.equal(child.marker, null, 'free drawing does not add a right angle');
+    const parent = before.points.find(p => (p.ref.path.at(-1) ?? 'O') === parentName);
+    const depth = child.position.reduce((sum, v, i) => sum + (v - parent.position[i]) * before.view.frame[2][i], 0);
+    assert.ok(Math.abs(depth) < 1e-9, 'new line is parallel to the screen at its parent depth');
+    checkRounded(await pointScreen(endpoint), end);
+  };
+  await screenDrag('B1', 'C1', [-80, -45]);
+  await screenDrag('O', 'A2', [65, -80]);
   const c = await pointScreen('C1');
   await page.locator('#select').click();
   const beforeMove = (await snapshot()).history.undo;
@@ -209,6 +225,15 @@ try {
   await mouse.click(...at(await midpoint('O', 'A2')), {button: 'right'});
   assert.ok(await page.locator('#menu').isHidden(), 'siblings cannot be edited as a parent-child fold angle');
   assert.ok(await page.locator('#editor').isHidden());
+
+  await page.locator('#new').click();
+  await drag([260, 250], [327, 282], 'middle');
+  const emptyView = (await snapshot()).view;
+  await drag([190, 280], [340, 130], 'left', async () => assert.deepEqual((await snapshot()).view, emptyView));
+  assert.deepEqual((await snapshot()).view.frame, emptyView.frame);
+  assert.equal((await snapshot()).view.scale, emptyView.scale);
+  checkRounded(await pointScreen('O'), [190, 280]);
+  checkRounded(await pointScreen('A1'), [340, 130]);
 
   const mobile = await browser.newPage({ viewport: {width: 375, height: 650}, isMobile: true, hasTouch: true, offline: true });
   watch(mobile);
