@@ -14,8 +14,6 @@ Poge3D · AI 调用规范 / Agent API
 5. 成功：{ok:true,data,effects,info?,warning?}；失败：{ok:false,code,params}，模型和撤销历史不变。
    E-CONFLICT/E-CYCLE 读 params.action、reason、ref、constraints、cycle 和 attempts（按情形提供）。
    constraints 是相关尺寸，不等于每条都冲突；attempts 列出实际尝试过的基准/让位方与失败原因。
-   沿母链失败读 params.chain（候选槽、限制与复核）；重排失败读 reorder（试算数、上限及末次失败）。
-   成功时 data.adjusted 是实际改动的参数，data.reordered 是转挂的已有尺寸（from/to 为旧/新让位线段）。
    E-CONFLICT 可能仅表示当前求解策略不足；不要删除约束或盲目重试。成功的 warning 表示拖动被限制到可达边界。
 
 典型调用（P = window.Poge3D）：
@@ -30,7 +28,6 @@ Poge3D · AI 调用规范 / Agent API
   P.run("edit.move", [A], [12,0,0], {scope:"exact"}); // 只移已选点，保持未选点位置；冲突就不提交
   P.run("edit.translate", [A,B], [1,0,0], "exact"); // 整组选中点同位移；"subtree" 包含所有后代
   P.run("edit.move", [A], {at:[400,300]}, {scope:"follow"}); // 常规拖点，子树随动，服从已有约束
-  P.run("model.preview", "edit.move", [B], [12,3,0], {scope:"chain"}); // 单点沿母链，允许祖先子树联动
   P.run("file.save"); // 返回 JSON 文本；file.open 接收 JSON 文本或对象
 -->
 <!doctype html>

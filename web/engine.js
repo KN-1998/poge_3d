@@ -152,7 +152,7 @@ function evaluate(model, continuity, targets) {
       const space = angularSpace(n, sources.map(e => e.localFrame));
       let phase = n.phase;
       let hint = basis ? phaseDirection(basis, phase) : direction(n.a.value, n.b.value);
-      const previous = n.parent === continuity?.parent && !continuity.reseed?.has(n.id) ? continuity.cache.get(n.id) : null, axis = space.branch;
+      const previous = n.parent === continuity?.parent ? continuity.cache.get(n.id) : null, axis = space.branch;
       if (basis && axis && previous?.branch) {
         // A two-point intersection has two sides. Stay on the previous side
         // as its planes move; at tangency the saved phase carries the side.
@@ -411,7 +411,7 @@ function createWorkbench() {
   command('dim.setDihedral', (draft, ref, v) => {
     const entry = segment(ref);
     assert(entry.n.parent !== 0, 'E-PRECOND', { need: 'parent-segment' });
-    return solveDirectionDimension(draft, entry, 'b', v);
+    return dimension(draft, entry, 'b', v);
   });
   function anglePair(first, second) {
     if (first?.t === 'guide' || second?.t === 'guide') {
@@ -440,70 +440,8 @@ function createWorkbench() {
       for (const [i, slot] of [[1, 'a'], [2, 'b']]) if (n[slot].kind === 'free') n[slot] = param(entry.values[i]);
     }
   }
-  function attachAngle(draft, dependent, base, angle) {
-    const n = withDraft(draft, dependent), relations = n.angles ??= [];
-    const previous = relations.find(rel => rel.base === base.n.id);
-    if (previous) previous.angle = angle;
-    else {
-      if (!relations.length) n.phase = phaseOf(base.localFrame, dependent.localFrame[2]);
-      relations.push({ base: base.n.id, angle });
-    }
-  }
-  function reverseAngle(draft, dependent, base) {
-    const n = withDraft(draft, dependent);
-    const {angle} = n.angles.find(rel => rel.base === base.n.id);
-    releaseAngles(n, dependent, rel => rel.base === base.n.id);
-    attachAngle(draft, base, dependent, angle);
-    return { from: segRef(dependent), to: segRef(base), value: angle };
-  }
-  function angleComponent(draft, seed, exclude = []) {
-    const edges = draft.nodes.flatMap(n => (n.angles ?? []).map(rel => [n.id, rel.base]));
-    const adjacent = new Map(), ids = new Set(seed);
-    for (const [a, b] of edges) for (const [x, y] of [[a, b], [b, a]]) {
-      if (!adjacent.has(x)) adjacent.set(x, []);
-      adjacent.get(x).push(y);
-    }
-    for (const id of ids) for (const other of adjacent.get(id) ?? []) ids.add(other);
-    return edges.filter(([a, b]) => ids.has(a) && !(exclude.includes(a) && exclude.includes(b)));
-  }
-  // Discrete changes of equation ownership, not iterations on geometry.
-  // Prefer the smallest number of existing edges changed. Keep the new edge's role.
-  function reorderAngles(draft, seed, exclude, parent) {
-    const edges = angleComponent(draft, seed, exclude), queue = [[]], limit = 64;
-    let tried = 0, last, limited = false, cycleOnly = true;
-    for (let i = 0; i < queue.length; i++) {
-      const flips = queue[i];
-      if (flips.length) {
-        const next = structuredClone(draft);
-        const reseed = new Set(flips.flatMap(k => edges[k]));
-        const reordered = flips.map(k => reverseAngle(next, ...edges[k].map(id => cache.get(id))));
-        tried++;
-        try { return { document: next, solved: solveAngles(next, parent, reseed), reordered }; }
-        catch (error) {
-          if (!['E-CYCLE', 'E-CONFLICT'].includes(error.code)) throw error;
-          cycleOnly &&= error.code === 'E-CYCLE';
-          last = { code: error.code, ...describeConflict(next, error), reordered };
-        }
-      }
-      for (let k = (flips.at(-1) ?? -1) + 1; k < edges.length; k++) {
-        if (queue.length > limit) { limited = true; break; }
-        queue.push([...flips, k]);
-      }
-    }
-    return { tried, edges: edges.length, limited, cycleOnly, ...(last ? { last } : {}) };
-  }
-  function solveDirectionDimension(draft, child, slot, value) {
-    const change = dimension(draft, child, slot, value);
-    try { return { ...change, solved: solveAngles(draft, child.n.parent) }; }
-    catch (error) {
-      if (error.code !== 'E-CONFLICT') throw error;
-      const plan = reorderAngles(draft, [child.n.id], [], child.n.parent);
-      if (plan.solved) return { ...plan, data: { ...change.data, reordered: plan.reordered } };
-      throw { code: error.code, params: { ...error.params, reorder: plan } };
-    }
-  }
-  function solveAngles(draft, parent, reseed) {
-    const solved = evaluate(draft, { parent, cache, reseed });
+  function solveAngles(draft, parent) {
+    const solved = evaluate(draft, { parent, cache });
     for (const e of solved.values()) if (e.phase !== e.n.phase) e.n.phase = e.phase;
     return solved;
   }
@@ -531,7 +469,7 @@ function createWorkbench() {
   command('dim.setAngle', (draft, first, second, v) => {
     const {kind, child, slot, a, b, owner} = anglePair(first, second);
     assert(finite(v) && (kind === 'zero' || v >= 0 && v <= PI), 'E-RANGE', { slot: 'angle' });
-    if (child) return solveDirectionDimension(draft, child, slot, kind === 'fold' ? PI - v : v);
+    if (child) return dimension(draft, child, slot, kind === 'fold' ? PI - v : v);
     const preferred = owner ?? (a.dof < b.dof ? b : a);
     const attempts = [];
     for (const move of [preferred, preferred === a ? b : a]) {
@@ -539,26 +477,27 @@ function createWorkbench() {
       const next = structuredClone(draft);
       next.format = FORMAT;
       if (owner && owner !== move) releaseAngles(withDraft(next, owner), owner, rel => rel.base === move.n.id);
-      attachAngle(next, move, base, v);
-      const parent = move.n.parent, data = { kind, base: segRef(base), dependent: segRef(move), adjusted: [] };
-      try { return { document: next, solved: solveAngles(next, parent), data }; }
+      const n = withDraft(next, move), relations = n.angles ??= [];
+      const previous = relations.find(rel => rel.base === base.n.id);
+      if (previous) previous.angle = v;
+      else {
+        if (!relations.length) n.phase = phaseOf(base.localFrame, move.localFrame[2]);
+        relations.push({ base: base.n.id, angle: v });
+      }
+      let solved, adjusted = [];
+      try { solved = solveAngles(next, n.parent); }
       catch (error) {
         if (!['E-CYCLE', 'E-CONFLICT'].includes(error.code)) throw error;
         const repair = adjustMeridian(next, move, base, error);
-        if (repair) return { document: next, solved: repair.solved, data: { ...data, adjusted: repair.adjusted } };
-        attempts.push({ code: error.code, ...data, ...describeConflict(next, error), next });
+        if (!repair) {
+          attempts.push({ code: error.code, base: segRef(base), dependent: segRef(move), ...describeConflict(next, error) });
+          continue;
+        }
+        ({ solved, adjusted } = repair);
       }
+      return { document: next, solved, data: { kind, base: segRef(base), dependent: segRef(move), adjusted } };
     }
-    for (const attempt of attempts) {
-      const {next, base, dependent} = attempt;
-      const ids = [segment(dependent).n.id, segment(base).n.id];
-      const plan = reorderAngles(next, ids, ids, a.n.parent);
-      if (plan.solved) return { ...plan, data: { kind, base, dependent, adjusted: [], reordered: plan.reordered } };
-      delete attempt.next;
-      attempt.reorder = plan;
-    }
-    const cycleOnly = attempts.every(a => a.code === 'E-CYCLE' && (!a.reorder.tried || a.reorder.cycleOnly));
-    throw { code: cycleOnly ? 'E-CYCLE' : 'E-CONFLICT', params: {
+    throw { code: attempts.every(a => a.code === 'E-CYCLE') ? 'E-CYCLE' : 'E-CONFLICT', params: {
       reason: 'no-supported-angle-solution', requested: { kind, first: segRef(a), second: segRef(b), value: v }, attempts,
     } };
   });
@@ -658,89 +597,6 @@ function createWorkbench() {
     const solved = evaluate(draft, null, targets);
     return { solved, data: { targets: [...ids].map(id => solved.get(id).ref), delta } };
   }
-  // Relative(I,a,b) = Rz(b) Ry(a). Solve its z component first,
-  // then the planar rotation. Finite branches only; verify the full vector.
-  function aimSuffix(joint, offset, target) {
-    const [x, y, z] = offset, [tx, ty, tz] = target, [, a0, b0] = joint.values;
-    const radius = Math.hypot(x, z), az = Math.atan2(ty, tx);
-    let polar = [a0];
-    if (radius > EPS) {
-      if (Math.abs(tz) > radius + TOL) return [];
-      const angle = Math.acos(clamp(tz / radius, -1, 1)), phase = Math.atan2(x, z);
-      polar = [...new Set([a0, wrap(angle-phase), wrap(-angle-phase)])].filter(a => a <= PI + EPS).map(a => Math.min(a, PI));
-    }
-    return polar.map(a => {
-      const width = x * Math.cos(a) + z * Math.sin(a);
-      const b = Math.hypot(width, y) <= EPS ? b0 : wrap(az - Math.atan2(y, width));
-      return [a, joint.n.b.kind === 'dim' ? b0 : b];
-    }).sort((u, v) => {
-      const score = ([a, b]) => Math.abs(a-a0) + Math.abs(Math.atan2(Math.sin(b-b0), Math.cos(b-b0)));
-      return score(u) - score(v);
-    });
-  }
-  function placeAlongChain(draft, entry, target) {
-    assert(entry.n.id, 'E-ROOT');
-    assert(vector(target, 3), 'E-RANGE', { slot: 'end' });
-    if (norm(sub(target, entry.p)) <= EPS) return { entry, position: entry.p, adjusted: [] };
-    const attempts = [];
-    for (let joint = entry; joint.n.id; joint = cache.get(joint.n.parent)) {
-      const parent = cache.get(joint.n.parent), [r0, a0, b0] = joint.values;
-      const suffix = local(joint.f, sub(entry.p, joint.p)), wanted = local(parent.f, sub(target, parent.p));
-      const at = (r, a, b) => world(relative(I, a, b), add(suffix, [0, 0, r]));
-      const residual = (r, a, b) => norm(sub(at(r, a, b), wanted));
-      const delta = sub(wanted, at(r0, a0, b0)), r = r0 + dot(delta, joint.localFrame[2]);
-      const verify = (slot, candidates) => {
-        let nearest = Infinity, blocker;
-        for (const [r, a, b] of candidates) {
-          const gap = residual(r, a, b);
-          nearest = Math.min(nearest, gap);
-          if (gap > TOL) continue;
-          const next = structuredClone(draft), n = withDraft(next, joint);
-          if (n.r.kind === 'free' && Math.abs(r-r0) > EPS) n.r = param(r);
-          if (n.a.kind === 'free' && Math.abs(a-a0) > EPS) n.a = param(a);
-          if (n.b.kind === 'free' && Math.abs(b-b0) > EPS) n.b = param(b);
-          try {
-            const solved = solveAngles(next, joint.n.parent), end = solved.get(entry.n.id).p;
-            const error = norm(sub(end, target));
-            if (error <= TOL) {
-              const values = solved.get(joint.n.id).values;
-              const adjusted = slots.flatMap((key, i) => Math.abs(values[i]-joint.values[i]) <= EPS ? [] :
-                [{ ref: joint.ref, kind: ['length', 'fold', 'zero'][i], from: i === 1 ? PI - a0 : joint.values[i], to: i === 1 ? PI - values[i] : values[i] }]);
-              return { document: next, entry, position: end, solved, adjusted };
-            }
-            blocker = { reason: 'chain-endpoint-mismatch', residual: error };
-          } catch (error) {
-            if (error.code !== 'E-CONFLICT') throw error;
-            blocker = describeConflict(next, error);
-          }
-        }
-        attempts.push({ ref: joint.ref, slot, reason: candidates.length ? 'chain-target-outside-domain' : 'chain-no-candidate',
-          ...(finite(nearest) ? { residual: nearest } : {}), ...(blocker ? { blocker } : {}) });
-      };
-      if (joint.n.r.kind === 'free' && r >= EPS) {
-        const result = verify('r', [[r, a0, b0]]);
-        if (result) return result;
-      } else attempts.push({ ref: joint.ref, slot: 'r', reason: joint.n.r.kind === 'dim' ? 'fixed-length' : 'chain-nonpositive-length', required: r, available: r0 });
-      if (!joint.dof || joint.basis) {
-        attempts.push({ ref: joint.ref, slot: 'a/b', reason: joint.basis && joint.dof ? 'chain-linked-joint' : 'no-local-freedom' });
-        continue;
-      }
-      const choices = r => aimSuffix(joint, add(suffix, [0, 0, r]), wanted)
-        .filter(([a]) => joint.n.a.kind === 'free' || Math.abs(a-a0) <= ANGLE)
-        .map(([a, b]) => [r, joint.n.a.kind === 'dim' ? a0 : a, b]);
-      const result = verify('a/b', choices(r0));
-      if (result) return result;
-      if (joint.n.r.kind === 'free') {
-        const [x, y, z] = suffix, radial = Math.hypot(x, y), distance = norm(wanted);
-        const height = Math.sqrt(Math.max(0, (distance-radial)*(distance+radial)));
-        const lengths = distance + TOL < radial ? [] : [...new Set([height-z, -height-z])]
-          .filter(r => r >= EPS && Math.abs(r-r0) > EPS).sort((a, b) => Math.abs(a-r0)-Math.abs(b-r0));
-        const coupled = verify('r+a/b', lengths.flatMap(choices));
-        if (coupled) return coupled;
-      }
-    }
-    throw { code: 'E-CONFLICT', params: { reason: 'chain-no-supported-solution', ref: entry.ref, target, chain: attempts } };
-  }
   function moveEntries(targets) {
     assert(Array.isArray(targets) && targets.length, 'E-PRECOND', { need: 'move-targets' });
     return [...new Set(targets.map(get))];
@@ -751,11 +607,7 @@ function createWorkbench() {
     const entries = moveEntries(targets);
     assert(options && typeof options === 'object', 'E-PRECOND', { need: 'movement-options' });
     const scope = options.scope ?? (selectionRoots(entries).length > 1 ? 'exact' : 'follow');
-    assert(['follow', 'exact', 'subtree', 'chain'].includes(scope), 'E-PRECOND', { need: 'movement-scope' });
-    if (scope === 'chain') {
-      assert(entries.length === 1 && !options.anchor, 'E-PRECOND', { need: 'single-chain-target' });
-      return placeAlongChain(draft ?? model, entries[0], vector(to?.at, 2) ? onScreenPlane(to.at, entries[0].p) : to);
-    }
+    assert(['follow', 'exact', 'subtree'].includes(scope), 'E-PRECOND', { need: 'movement-scope' });
     if (scope !== 'follow') {
       const entry = options.anchor ? get(options.anchor) : entries[0];
       assert(entries.includes(entry), 'E-PRECOND', { need: 'selected-move-anchor' });
@@ -820,8 +672,8 @@ function createWorkbench() {
     catch (error) { throw withConflict(model, error); }
   });
   command('edit.move', (draft, targets, to, options) => {
-    const {entry, document, solved, warning, adjusted} = planMove(draft, targets, to, options);
-    return { document, data: adjusted ? { ref: entry.ref, adjusted } : entry.ref, solved, warning };
+    const {entry, solved, warning} = planMove(draft, targets, to, options);
+    return { data: entry.ref, solved, warning };
   });
   command('label.rename', (draft, ref, label) => {
     const entry = get(ref);
@@ -878,12 +730,7 @@ function createWorkbench() {
     assert(new Set(keys).size === keys.length, 'E-PRECOND', { need: 'distinct-keys' });
     settings = next;
   });
-  session('select.set', (ref, scope = 'exact') => {
-    const target = refValue(ref);
-    assert(scope === 'exact' || scope === 'chain' && target.t === 'point' && target.ref.path.length,
-      'E-PRECOND', { need: 'selectable-scope' });
-    selection = [target]; selectionScope = scope;
-  });
+  session('select.set', ref => { selection = [refValue(ref)]; selectionScope = 'exact'; });
   session('select.toggle', ref => {
     const valid = refValue(ref), i = selection.findIndex(item => serialize(item) === serialize(valid));
     if (i < 0) selection.push(valid); else selection.splice(i, 1);
@@ -971,7 +818,7 @@ function createWorkbench() {
   bind('history.redo', 'history', () => restore(redo, undo));
 
   function withConflict(document, error) {
-    if (!['E-CONFLICT', 'E-CYCLE', 'E-LOCKED'].includes(error?.code) || error.params?.attempts || error.params?.chain || error.params?.constraints) return error;
+    if (!['E-CONFLICT', 'E-CYCLE', 'E-LOCKED'].includes(error?.code) || error.params?.attempts || error.params?.constraints) return error;
     return { code: error.code, params: describeConflict(document, error) };
   }
   function prepareModel(name, action, args) {

@@ -329,38 +329,6 @@ try {
   assert.notDeepEqual(exactEnd.points[1].position, selective.points[1].position);
   assert.ok(Math.hypot(...exactEnd.points[2].position.map((x,i) => x-selective.points[2].position[i])) < 1e-9);
 
-  await page.evaluate(() => {
-    const P = Poge3D, A = {path:['A1']}, run = (name, ...args) => {
-      const result = P.run(name, ...args);
-      if (!result.ok) throw Error(JSON.stringify(result));
-      return result.data;
-    };
-    run('file.new');
-    run('draw.start', [10,0,0]);
-    const b = run('draw.extend', A, [13,0,5]);
-    run('draw.extend', b, [19,0,8]);
-    const doc = JSON.parse(run('file.save'));
-    for (const n of doc.nodes.slice(1)) for (const slot of ['r','a','b']) n[slot].kind = 'dim';
-    doc.nodes[1].r.kind = 'free';
-    run('file.open', doc);
-    run('view.fit'); run('tool.set', 'select');
-  });
-  const chainStart = await pointScreen('C1');
-  await mouse.click(...at(chainStart), {button:'right'});
-  await page.getByRole('button', {name:'沿母链移动', exact:true}).click();
-  const chainBefore = await snapshot();
-  assert.equal(chainBefore.selectionScope, 'chain');
-  await drag(chainStart, [chainStart[0]+24, chainStart[1]], 'left', async () => {
-    assert.deepEqual(await snapshot(), chainBefore);
-  });
-  const chainAfter = await snapshot();
-  assert.equal(chainAfter.history.undo, chainBefore.history.undo+1);
-  assert.ok(chainAfter.points[1].position[0] > chainBefore.points[1].position[0]);
-  assert.equal(chainAfter.points[3].params.r.value, chainBefore.points[3].params.r.value);
-  await drag([chainStart[0]+24, chainStart[1]], [chainStart[0]+24, chainStart[1]-25]);
-  assert.match(await page.locator('#status').getAttribute('title'), /A1\.B1\.C1 r.*固定长度/s);
-  assert.deepEqual(await snapshot(), chainAfter);
-
   await page.locator('#new').click();
   await drag([260, 250], [327, 282], 'middle');
   const emptyView = (await snapshot()).view;
