@@ -66,7 +66,7 @@ if (result.ok) {
 - **读法**：用户界面、`model.definition`、快照和预演共用同一结果，不多存一套状态。`state=over` 且 `mobility=under` 表示已有冗余，但骨架还能动；`dof=null` 表示数量未定。冲突请求的 `candidateState=over` 只指本次候选，原骨架和撤销栈不变。求解器缺反解是 `E-SOLVE`，不是冲突。两次输入同一夹角（包括垂直与 90°）仍是同一条关系，不算两次。
 - **边界**：只判当前已接入的方程；一般奇异联立、多解支间的全局冗余，以及靠位置抵消固定端点的情形，没有通用证明。这类结果不作为自动删约束依据。`points[].fixed` 是整段已证固定，`frameFixed` 单指标架方向。
 
-显示参考：[SOLIDWORKS 官方的草图状态约定](https://help.solidworks.com/2021/English/SolidWorks/sldworks/c_Sketch_Status_Conventions.htm)。区分整体、实体、冗余和求解失败；骨架本身仍按本项目的相对算式判定。
+显示沿用原要求的全约束线纯黑。数值方法参考 [SolveSpace 技术说明](https://solvespace.com/tech.pl) 对雅可比矩阵与自由度的讨论；本项目仍按自己的相对算式判定，不引入外部求解器。
 
 ## A4 分支现场复测
 

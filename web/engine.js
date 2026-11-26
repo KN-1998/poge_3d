@@ -509,7 +509,12 @@ function analyzeDefinition(doc, cache) {
     }
     const free=cols.length-basis.length;
     if (!free) { cols.forEach(k=>locked.add(k)); continue; }
-    const boundary=cols.some(k=>{const [id,s]=k.split(':'); return s==='a' && Math.sin(cache.get(+id).values[1])<=ANGLE;});
+    // Full row rank at a pole is sufficient only if a feasible tangent enters the
+    // chart interior. Project the inward normals' sum; failure is not a contradiction.
+    const inward=cols.map(k=>{ const [id,s]=k.split(':'), a=cache.get(+id).values[1];
+      return s==='a' && Math.sin(a)<=ANGLE ? (a<PI/2?1:-1) : 0; });
+    const tangent=basis.reduce((v,q)=>sub(v,mul(q,dot(v,q))),inward);
+    const boundary=inward.some((sign,i)=>sign && sign*tangent[i]<=threshold);
     if (boundary || dependent && !group.every(row=>row.affine)) {
       exact=false;
       if (boundary) issues.push({reason:'polar-boundary',refs:refs(group[0].lines)});

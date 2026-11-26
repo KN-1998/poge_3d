@@ -292,6 +292,7 @@ test('undirected triangle closes without a dependency cycle; invalid repeated ro
   ok('dim.setAngle', b, c, h);
   ok('dim.setAngle', c, a, h);
   for (const pair of [[a,b],[b,c],[a,c]]) near([ok('dim.angleInfo', ...pair).value], [h]);
+  assert.equal(ok('model.definition').dof,6); // three free lengths and three frame rotations, including a polar axis
   const model=JSON.parse(ok('file.save'));
   assert.deepEqual(model.pairs.map(r=>r.lines),[[1,2],[1,3],[2,3]]);
   model.pairs.push(model.pairs[0]);
@@ -627,7 +628,7 @@ test('fixed latitudes have one phase difference even at a tangent; near singular
   const doc=JSON.parse(ok('file.save')); doc.nodes[1].a.kind=doc.nodes[2].a.kind='free';
   doc.nodes[1].a.value=doc.nodes[2].a.value=0; ok('file.open',doc);
   const info=ok('model.definition'); assert.equal(info.state,'undetermined'); assert.equal(info.dof,null);
-  assert.deepEqual(info.redundant,[]); assert.ok(info.issues.some(i=>i.reason==='polar-boundary'));
+  assert.deepEqual(info.redundant,[]); assert.ok(info.issues.some(i=>i.reason==='singular-or-dependent'));
 });
 test('independent fixed reference planes isolate a tangent without inventing a redundant constraint',()=>{
   const {ok,api}=fixture(); const a=[O,ok('draw.start',[1,0,0])], b=[O,ok('draw.extend',O,[0,1,0])];
