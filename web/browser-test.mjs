@@ -26,7 +26,7 @@ try {
   };
   const pointScreen = async name => page.evaluate(name => {
     const {points, view, viewport} = Poge3D.snapshot();
-    const p = points.find(p => p.ref.path.at(-1) === name);
+    const p = points.find(p => (p.ref.path.at(-1) ?? 'O') === name);
     const delta = p.position.map((v, i) => v - view.center[i]);
     const dot = axis => axis.reduce((s, v, i) => s + v * delta[i], 0);
     return [viewport[0]/2 + dot(view.frame[0])*view.scale, viewport[1]/2 - dot(view.frame[1])*view.scale];
@@ -50,6 +50,11 @@ try {
   assert.ok(marker.every(Number.isFinite));
   await mouse.click(...at(marker));
   assert.equal((await snapshot()).selection[0].t, 'marker');
+  const [parent, child] = await Promise.all([pointScreen('A1'), pointScreen('B1')]);
+  const length = Math.hypot(child[0]-parent[0], child[1]-parent[1]);
+  const edge = await page.evaluate(() => picks.markers[0].line[0]);
+  await mouse.click(...at(edge.map((v, i) => v + (child[i]-parent[i])*3/length)));
+  assert.equal((await snapshot()).selection[0].t, 'segment', 'a nearby angle marker does not steal a click on the segment');
   const painted = await stage.evaluate(canvas => canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data.some((v, i) => i % 4 === 3 && v > 200));
   assert.ok(painted);
   await mouse.click(...at(await pointScreen('B1')));
@@ -74,6 +79,85 @@ try {
   await mouse.click(...at(await pointScreen('B1')), {button: 'right'});
   await page.getByRole('button', { name: '恢复直角标记' }).click();
   assert.ok((await snapshot()).points[2].marker);
+  const editLabel = page.locator('#editLabel');
+  const escape = () => page.keyboard.press('Escape');
+  const midpoint = async (a, b) => {
+    const [p, q] = await Promise.all([pointScreen(a), pointScreen(b)]);
+    return p.map((v, i) => (v + q[i]) / 2);
+  };
+  const point = await pointScreen('B1');
+  const beforeClick = (await snapshot()).view;
+  await mouse.click(...at(point));
+  assert.deepEqual((await snapshot()).view, beforeClick, 'point single click leaves view unchanged');
+  assert.deepEqual((await snapshot()).selection[0].ref.path, ['A1', 'B1']);
+  await mouse.down();
+  await mouse.move(...at([point[0]+2, point[1]]));
+  await mouse.up();
+  assert.deepEqual((await snapshot()).view, beforeClick, 'movement below the draw threshold is still a click');
+  await mouse.dblclick(...at(point));
+  let view = (await snapshot()).view;
+  assert.equal(view.mode, 'base', 'double-click point faces its base plane');
+  assert.deepEqual(view.target.path, ['A1', 'B1']);
+  assert.deepEqual(view.center, (await snapshot()).points[2].position);
+
+  // In a base view one of the two segments may project to a point. Rotate to expose both.
+  await drag([270, 270], [370, 305], 'middle');
+  const line = await midpoint('A1', 'B1');
+  const beforeLine = (await snapshot()).view;
+  await mouse.click(...at(line));
+  assert.deepEqual((await snapshot()).view, beforeLine, 'line single click leaves view unchanged');
+  await mouse.dblclick(...at(line));
+  view = (await snapshot()).view;
+  assert.equal(view.mode, 'zero', 'double-click child segment faces its zero plane');
+  assert.deepEqual(view.target.path, ['A1', 'B1']);
+  assert.deepEqual(view.frame[2], (await snapshot()).points[2].frame[1]);
+  assert.equal(await editLabel.textContent(), '\u7ebf\u6bb5\u957f\u5ea6');
+  await escape();
+
+  const firstLine = await midpoint('O', 'A1'), childLine = await midpoint('A1', 'B1');
+  await mouse.dblclick(...at(firstLine));
+  assert.deepEqual((await snapshot()).view, view, 'double-click root segment does not reorient');
+  assert.equal(await editLabel.textContent(), '\u7ebf\u6bb5\u957f\u5ea6');
+  await escape();
+  // A point selection must not mask the angle action, in either selection order.
+  for (const order of [[childLine, firstLine], [firstLine, childLine]]) {
+    const childPoint = await pointScreen('B1');
+    await mouse.click(...at(childPoint));
+    await page.keyboard.down('Control');
+    for (const target of order) await mouse.click(...at(target));
+    await page.keyboard.up('Control');
+    const chosen = (await snapshot()).selection;
+    assert.equal(chosen.filter(item => item.t === 'segment').length, 2);
+    assert.equal(chosen.filter(item => item.t === 'point').length, 1);
+    assert.ok(await page.locator('#menu').isHidden());
+    assert.ok(await page.locator('#editor').isHidden());
+    await mouse.click(...at(childPoint), {button: 'right'});
+    assert.deepEqual((await snapshot()).selection, chosen);
+    await page.getByRole('button', {name:'\u6807\u6ce8\u6298\u89d2'}).click({timeout:3000});
+    assert.equal(await editLabel.textContent(), '\u6298\u89d2\uff08\u5ea6\uff09');
+    await page.locator('#editValue').fill('120');
+    await page.locator('#editor button[type=submit]').click();
+    assert.ok(Math.abs((await snapshot()).points[2].params.a.value - Math.PI/3) < 1e-10);
+    await page.keyboard.press('Control+z');
+    assert.equal((await snapshot()).points[2].params.a.value, Math.PI/2);
+  }
+
+  // The canvas is one DOM target: native click counts alone cannot identify a double-click on geometry.
+  await drag([270, 270], [330, 300], 'middle');
+  const beforeMixed = (await snapshot()).view;
+  await mouse.click(...at(await midpoint('A1', 'B1')));
+  await mouse.move(...at(await pointScreen('B1')));
+  await mouse.down({clickCount:2});
+  await mouse.up({clickCount:2});
+  assert.deepEqual((await snapshot()).view, beforeMixed, 'two different objects are not a point double-click');
+
+  const treePoint = page.locator('#tree button[title="A1.B1"]');
+  await treePoint.click();
+  assert.deepEqual((await snapshot()).view, beforeMixed, 'tree single click leaves view unchanged');
+  await treePoint.dblclick();
+  assert.equal((await snapshot()).view.mode, 'base', 'both clicks reach the same tree row');
+  assert.deepEqual((await snapshot()).view.target.path, ['A1', 'B1']);
+
   const downloadPromise = page.waitForEvent('download');
   await page.locator('#save').click();
   const download = await downloadPromise;
@@ -99,6 +183,32 @@ try {
   await page.keyboard.press('d');
   assert.equal((await snapshot()).tool, 'draw');
   if (process.env.POGE_SCREENSHOT) await page.screenshot({ path: process.env.POGE_SCREENSHOT });
+
+  await page.locator('#new').click();
+  await drag([170, 295], [340, 125]);
+  // This part of the first segment passes through the label box for O.
+  await mouse.dblclick(...at([183, 282]));
+  assert.equal((await snapshot()).selection[0].t, 'segment');
+  assert.ok(await page.locator('#editor').isVisible());
+  await escape();
+  await mouse.click(...at(await pointScreen('A1')));
+  const name = await page.evaluate(() => {
+    const [x0, y0, x1, y1] = picks.labels.find(p => p.point.ref.path[0] === 'A1').box;
+    return [(x0+x1)/2, (y0+y1)/2];
+  });
+  await mouse.click(...at(name), {button: 'right'});
+  assert.equal(await editLabel.textContent(), '\u70b9\u540d');
+
+  await escape();
+  await drag(await pointScreen('O'), [90, 160]);
+  await mouse.click(...at(await midpoint('O', 'A1')));
+  await page.keyboard.down('Control');
+  await mouse.click(...at(await midpoint('O', 'A2')));
+  await page.keyboard.up('Control');
+  assert.equal((await snapshot()).selection.filter(item => item.t === 'segment').length, 2);
+  await mouse.click(...at(await midpoint('O', 'A2')), {button: 'right'});
+  assert.ok(await page.locator('#menu').isHidden(), 'siblings cannot be edited as a parent-child fold angle');
+  assert.ok(await page.locator('#editor').isHidden());
 
   const mobile = await browser.newPage({ viewport: {width: 375, height: 650}, isMobile: true, hasTouch: true, offline: true });
   watch(mobile);

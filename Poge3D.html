@@ -532,7 +532,7 @@ const key = ref => serialize(ref?.path ?? null);
 const same = (a, b) => key(a) === key(b);
 const refPath = ref => ref.path.join('.') || 'O';
 let state, byPath, selectionKeys, picks, gesture, hover, formAction, multi = false, dpr = 1;
-let scheduled = false;
+let scheduled = false, treeKey, lastClick;
 
 const errors = {
   'E-LOCKED': '目标受约束，拖动须保持现有尺寸。', 'E-ROOT': '原点不能删除。',
@@ -548,7 +548,7 @@ function report(text, failed = false) {
 }
 function act(name, ...args) {
   const result = app.api.run(name, ...args);
-  if (!result.ok) report(result.params.need === 'root-plane-visible' ? '????????????????' : errors[result.code] ?? result.code, true);
+  if (!result.ok) report(result.params.need === 'root-plane-visible' ? '首层绘图平面侧对视线，请先旋转视图。' : errors[result.code] ?? result.code, true);
   else if (result.info === 'I-NOOP-ROOT-SEGMENT') report('首层线段没有可双击切换的零位面视图。');
   else if (result.effects.includes('model')) report('已更新骨架');
   else if ($('status').classList.contains('error')) report('就绪');
@@ -671,29 +671,32 @@ function nearLine(at, a, b) {
   const v = sub(b, a), length = dot(v, v);
   return length < EPS ? Infinity : norm(sub(at, add(a, mul(v, clamp(dot(sub(at, a), v)/length, 0, 1)))));
 }
-function hit(at, tolerance) {
+function hit(at, tolerance, forContext) {
   if (scheduled && state) drawScene();
   if (!picks) return null;
   const [x, y] = at;
   const label = picks.labels.findLast(({box: [x0, y0, x1, y1]}) => x >= x0 && x <= x1 && y >= y0 && y <= y1);
-  if (label) return label.active ? { ref: { t: 'label', ref: label.point.ref }, point: label.point } : { ref: { t: 'passive-label' } };
-  let best = tolerance, hit = null;
+  const labelHit = label && (label.active ? { ref: { t: 'label', ref: label.point.ref }, point: label.point } : { ref: { t: 'passive-label' } });
+  if (forContext && label?.active) return labelHit;
+  let best = tolerance, found = null;
   for (const p of picks.points) {
     const distance = norm(sub(at, p.at));
-    if (distance <= best) { best = distance; hit = p; }
+    if (distance <= best) { best = distance; found = p; }
   }
-  if (hit) return hit;
+  if (found) return found;
+  best = Infinity;
   const find = (items, limit) => {
-    let best = limit, found = null;
     for (const p of items) for (let i = 1; i < p.line.length; i++) {
       const distance = nearLine(at, p.line[i-1], p.line[i]);
-      if (distance <= best) { best = distance; found = p; }
+      if (distance <= limit && distance <= best) { best = distance; found = p; }
     }
-    return found;
   };
   const {marker, segment} = state.settings.hit;
-  return (state.display.rightAngle ? find(picks.markers, marker) : null) ?? find(picks.segments, segment) ??
-    (state.display.zeroLine && picks.guide ? find([picks.guide], segment) : null);
+  if (state.display.rightAngle) find(picks.markers, marker);
+  find(picks.segments, segment);
+  if (found || labelHit) return found || labelHit;
+  if (picks.guide) find([picks.guide], segment);
+  return found;
 }
 
 function button(label, click, title) {
@@ -725,26 +728,31 @@ function renderPanels() {
   $('viewName').textContent = ({ '3d': '三维视图', base: '基面视图', zero: '零位面视图' })[state.view.mode];
   for (const [name, on] of Object.entries(state.display)) $(name).checked = on;
   $('measurement').textContent = state.baseLength === null ? '未设基准长度' : `基准长度  ${format(state.baseLength)}`;
-  tree.replaceChildren();
-  if (!state.points.length) {
-    const empty = document.createElement('p'); empty.className = 'empty'; empty.textContent = '尚无点'; tree.append(empty);
+  // Keep rows attached across selection, so both clicks reach the same DOM target.
+  const nextTreeKey = serialize(state.points.map(p => [p.ref, p.label]));
+  if (treeKey !== nextTreeKey) {
+    treeKey = nextTreeKey;
+    tree.replaceChildren();
+    if (!state.points.length) {
+      const empty = document.createElement('p'); empty.className = 'empty'; empty.textContent = '尚无点'; tree.append(empty);
+    }
+    for (const p of state.points) {
+      const ref = { t: 'point', ref: p.ref };
+      const level = p.ref.path.length;
+      const row = button(`${level ? '∙' : '⊙'}  ${p.label}`, e => selectHit(ref, e.ctrlKey), refPath(p.ref));
+      row.className = 'tree-row'; row.style.paddingLeft = `${8 + Math.min(level, 8) * 11}px`;
+      const auto = p.ref.path.at(-1);
+      if (auto && p.label !== auto) { const id = document.createElement('small'); id.textContent = auto; row.append(id); }
+      row.ondblclick = e => { if (level && !e.ctrlKey) act('view.toBase', p.ref); };
+      row.oncontextmenu = e => {
+        e.preventDefault();
+        const rect = stage.getBoundingClientRect();
+        context({ ref, point: getPoint(ref.ref) }, [Math.max(12, e.clientX-rect.left), Math.max(12, e.clientY-rect.top)]);
+      };
+      tree.append(row);
+    }
   }
-  for (const p of state.points) {
-    const ref = { t: 'point', ref: p.ref };
-    const level = p.ref.path.length;
-    const row = button(`${level ? '∙' : '⊙'}  ${p.label}`, e => selectHit(ref, e.ctrlKey), refPath(p.ref));
-    row.className = 'tree-row'; row.style.paddingLeft = `${8 + Math.min(level, 8) * 11}px`;
-    row.setAttribute('aria-pressed', selected(ref));
-    const auto = p.ref.path.at(-1);
-    if (auto && p.label !== auto) { const id = document.createElement('small'); id.textContent = auto; row.append(id); }
-    row.ondblclick = () => act('view.toBase', p.ref);
-    row.oncontextmenu = e => {
-      e.preventDefault();
-      const rect = stage.getBoundingClientRect();
-      context({ ref, point: p }, [Math.max(12, e.clientX-rect.left), Math.max(12, e.clientY-rect.top)]);
-    };
-    tree.append(row);
-  }
+  state.points.forEach((p, i) => tree.children[i].setAttribute('aria-pressed', selected({ t: 'point', ref: p.ref })));
   dims.replaceChildren();
   if (!seg) { dims.textContent = '选择线段以编辑'; return; }
   const p = getPoint(seg.ref[1]), details = document.createElement('div');
@@ -767,7 +775,10 @@ function update(panels = true) {
   }
   scheduleDraw();
 }
-app.subscribe(effects => update(!gesture && effects.some(effect => effect === 'model' || effect === 'session')));
+app.subscribe(effects => {
+  if (effects.includes('model')) lastClick = null;
+  update(!gesture && effects.some(effect => effect === 'model' || effect === 'session'));
+});
 new ResizeObserver(() => {
   const { clientWidth: w, clientHeight: h } = canvas;
   dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -801,12 +812,19 @@ function remove(ref) {
 function context(hit, at) {
   closePopups();
   const ref = hit?.ref;
-  if (ref?.t === 'label') {
+  const segments = state.selection.filter(r => r.t === 'segment');
+  let angleChild;
+  if (segments.length === 2) {
+    const [first, second] = segments.map(r => getPoint(r.ref[1]));
+    if (same(second.parent, first.ref)) angleChild = second;
+    else if (same(first.parent, second.ref)) angleChild = first;
+  }
+  if (!angleChild && ref?.t === 'label') {
     if (ref.ref.path.length) editForm('点名', hit.point.label, false, at, v => act('label.rename', ref.ref, v));
     return;
   }
-  if (ref?.t === 'segment' && !multi && state.display.rightAngle && state.display.zeroLine) { editDimension(hit.point, 'r', at); return; }
-  if (ref?.t === 'point' && !multi) {
+  if (!angleChild && ref?.t === 'segment' && !multi && state.display.rightAngle && state.display.zeroLine) { editDimension(hit.point, 'r', at); return; }
+  if (!angleChild && ref?.t === 'point' && !multi) {
     act('select.set', ref);
     if (state.display.rightAngle && state.display.zeroLine) return;
   }
@@ -814,11 +832,7 @@ function context(hit, at) {
   const item = (label, fn) => menu.append(button(label, () => { closePopups(); fn(); }));
   if (!multi && ref?.t === 'segment') item('编辑长度', () => editDimension(hit.point, 'r', at));
   if (ref?.t === 'marker') item('解除直角约束', () => remove(ref));
-  if (multi && state.selection.length === 2 && state.selection.every(r => r.t === 'segment')) {
-    const [first, second] = state.selection.map(r => getPoint(r.ref[1]));
-    if (same(second.parent, first.ref)) item('标注折角', () => editDimension(second, 'a', at));
-    else if (same(first.parent, second.ref)) item('标注折角', () => editDimension(first, 'a', at));
-  }
+  if (angleChild) item('标注折角', () => editDimension(angleChild, 'a', at));
   if (multi && state.selection.length === 1 && ['point', 'segment'].includes(state.selection[0].t)) {
     const chosen = state.selection[0];
     if (chosen.t !== 'point' || chosen.ref.path.length) item('删除所选分支', () => remove(chosen));
@@ -839,14 +853,16 @@ const locationInCanvas = e => {
   const r = canvas.getBoundingClientRect();
   return [e.clientX-r.left, e.clientY-r.top];
 };
-const pointerHit = (e, at) => hit(at, state.settings.hit[e.pointerType === 'touch' ? 'touch' : 'point']);
+const pointerHit = (e, at) => hit(at, state.settings.hit[e.pointerType === 'touch' ? 'touch' : 'point'], e.type === 'contextmenu');
 canvas.onpointerdown = e => {
+  const previous = lastClick;
+  lastClick = null;
   if (e.button !== 0 && e.button !== 1) return;
   e.preventDefault(); closePopups();
   const at = locationInCanvas(e);
   if (gesture) return;
   const target = pointerHit(e, at);
-  gesture = { id: e.pointerId, button: e.button, at, last: at, target, ctrl: e.ctrlKey };
+  gesture = { id: e.pointerId, button: e.button, at, last: at, target, ctrl: e.ctrlKey, previous };
   canvas.setPointerCapture(e.pointerId);
   canvas.dataset.navigation = e.button === 1;
 };
@@ -896,8 +912,11 @@ canvas.onpointerup = e => {
   gesture = null; canvas.dataset.navigation = false;
   if (!g.button) {
     const at = locationInCanvas(e);
-    if (!g.moved) selectHit(g.target?.ref, g.ctrl);
-    else if (!g.ctrl && state.tool === 'draw') {
+    if (!g.moved) {
+      const ref = g.target?.ref;
+      if (ref && !g.ctrl && !e.ctrlKey) lastClick = { ref, repeated: serialize(ref) === serialize(g.previous?.ref) };
+      selectHit(ref, g.ctrl);
+    } else if (!g.ctrl && state.tool === 'draw') {
       if (!state.points.length) act('draw.start', { from: g.at, at });
       else if (g.end) act('draw.extend', g.target.point.ref, { at: add(g.end, sub(at, g.last)) });
       else if (!g.target) report(errors['E-NO-PARENT'], true);
@@ -913,12 +932,15 @@ canvas.onpointercancel = canvas.onlostpointercapture = () => {
 canvas.onpointerleave = () => { if (!gesture) { hover = null; scheduleDraw(); } };
 canvas.oncontextmenu = e => { e.preventDefault(); const at = locationInCanvas(e); context(pointerHit(e, at), at); };
 canvas.ondblclick = e => {
-  const at = locationInCanvas(e), target = pointerHit(e, at);
-  if (target?.ref.t === 'point') act('view.toBase', target.ref.ref);
-  if (target?.ref.t === 'segment') { act('view.toZero', target.ref.ref); editDimension(target.point, 'r', at); }
+  const click = lastClick;
+  lastClick = null;
+  if (!click?.repeated || e.ctrlKey) return;
+  const {t, ref} = click.ref;
+  if (t === 'point' && ref.path.length) act('view.toBase', ref);
+  if (t === 'segment') { act('view.toZero', ref); editDimension(getPoint(ref[1]), 'r', locationInCanvas(e)); }
 };
 canvas.addEventListener('wheel', e => {
-  e.preventDefault();
+  e.preventDefault(); lastClick = null;
   const delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? state.viewport[1] : 1);
   act('view.zoom', Math.exp(clamp(-delta*.0013, -2, 2)), locationInCanvas(e));
 }, { passive: false });
@@ -953,6 +975,7 @@ editor.onsubmit = e => {
 };
 window.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
+    lastClick = null;
     if (gesture) {
       const id = gesture.id;
       gesture = null; canvas.dataset.navigation = false;
