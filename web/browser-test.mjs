@@ -38,6 +38,7 @@ try {
   await page.locator('#editValue').fill('55');
   await page.getByRole('button', { name: '应用', exact: true }).click();
   assert.equal((await snapshot()).baseLength, 55);
+  assert.deepEqual((await pointScreen('A1')).map(Math.round), [365, 258]);
   const a = await pointScreen('A1');
   await drag(a, [a[0]+90, a[1]-60]);
   let s = await snapshot();
@@ -45,6 +46,10 @@ try {
   assert.equal(s.view.mode, 'base');
   assert.ok(s.points[2].marker);
   assert.equal(s.history.undo, 3);
+  const marker = await page.evaluate(() => picks.markers[0].line[1]);
+  assert.ok(marker.every(Number.isFinite));
+  await mouse.click(...at(marker));
+  assert.equal((await snapshot()).selection[0].t, 'marker');
   const painted = await stage.evaluate(canvas => canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data.some((v, i) => i % 4 === 3 && v > 200));
   assert.ok(painted);
   await mouse.click(...at(await pointScreen('B1')));
@@ -78,6 +83,21 @@ try {
   await page.locator('#file').setInputFiles({name: 'skeleton.json', mimeType: 'application/json', buffer: (await import('node:fs')).readFileSync(file)});
   await page.waitForFunction(() => Poge3D.snapshot().points.length === 3);
   assert.equal((await snapshot()).baseLength, 55);
+  await page.locator('#plane').selectOption('zero');
+  const b = await pointScreen('B1');
+  await drag(b, [b[0]-80, b[1]-45]);
+  s = await snapshot();
+  assert.equal(s.points.length, 4);
+  assert.equal(s.points[3].params.a.kind, 'free');
+  assert.equal(s.view.mode, 'zero');
+  const c = await pointScreen('C1');
+  await page.locator('#select').click();
+  const beforeMove = (await snapshot()).history.undo;
+  await drag(c, [c[0]-25, c[1]-33]);
+  assert.equal((await snapshot()).history.undo, beforeMove + 1);
+  await page.evaluate(() => Poge3D.run('settings.set', {keys: {draw:'d'}}));
+  await page.keyboard.press('d');
+  assert.equal((await snapshot()).tool, 'draw');
   if (process.env.POGE_SCREENSHOT) await page.screenshot({ path: process.env.POGE_SCREENSHOT });
 
   const mobile = await browser.newPage({ viewport: {width: 375, height: 650}, isMobile: true, hasTouch: true, offline: true });

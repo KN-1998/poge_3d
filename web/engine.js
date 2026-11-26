@@ -18,6 +18,11 @@ const vector = (v, size) => Array.isArray(v) && v.length === size && v.every(fin
 const assert = (condition, code, params = {}) => { if (!condition) throw { code, params }; };
 const serialize = JSON.stringify;
 const point = ref => ({ t: 'point', ref });
+const inside = (ref, branch) => branch.path.every((part, i) => ref.path[i] === part);
+const selectionRoots = items => items.filter(item => !items.some(other => other !== item && inside(item.ref, other.ref)));
+const guide = ref => ({ t: 'guide', ref });
+const controls = () => ({ keys: { draw: 'l', select: 'v', fit: 'f', remove: 'delete', undo: 'ctrl+z', redo: 'ctrl+y' },
+  hit: { point: 7, touch: 14, segment: 6, marker: 5, drag: 4 } });
 const root = () => ({ id: 0, parent: null, name: 'O', label: 'O', issued: 0 });
 const empty = () => ({ format: 'Poge3D.skeleton/1', nextId: 1, nodes: [] });
 const front = () => ({ mode: '3d', frame: [X, Z, mul(Y, -1)], center: O, scale: 4, target: null });
@@ -94,7 +99,8 @@ function validateDocument(input) {
 
 function createWorkbench() {
   let model = empty(), cache = evaluate(model), index = new Map(), view = front();
-  let tool = 'draw', selection = [], viewport = [1, 1], display = { zeroLine: true, rightAngle: true };
+  let tool = 'draw', plane = 'base', selection = [], viewport = [1, 1], display = { zeroLine: true, rightAngle: true };
+  let settings = controls();
   const undo = [], redo = [], listeners = new Set(), actions = new Map();
   const bind = (name, type, run) => actions.set(name, { type, run });
   const command = (name, run) => bind(name, 'model', run);
@@ -119,6 +125,11 @@ function createWorkbench() {
   const refValue = object => {
     if (object?.t === 'point') return point(get(object.ref).ref);
     if (object?.t === 'segment') return { t: 'segment', ref: segRef(segment(object.ref)) };
+    if (object?.t === 'guide') {
+      const entry = get(object.ref);
+      assert(display.zeroLine && view.mode !== 'zero' && view.target === entry.n.id, 'E-NOTFOUND', { ref: object });
+      return guide(entry.ref);
+    }
     if (object?.t === 'marker') {
       const entry = [...cache.values()].find(e => rightAngle(e.n) && marker(e).id === object.id);
       assert(entry && display.rightAngle, 'E-NOTFOUND', { ref: object });
@@ -126,7 +137,6 @@ function createWorkbench() {
     }
     assert(false, 'E-PRECOND', { need: 'selectable-reference' });
   };
-  const isChild = (entry, parent) => parent.ref.path.every((part, i) => entry.ref.path[i] === part);
   const project = (p, cameraState = view) => {
     const delta = sub(p, cameraState.center), [x, y, z] = cameraState.frame;
     const [w, h] = viewport;
@@ -136,10 +146,28 @@ function createWorkbench() {
     const [x, y] = cameraState.frame, [px, py] = project(p, cameraState);
     return add(p, add(mul(x, (at[0]-px)/cameraState.scale), mul(y, (py-at[1])/cameraState.scale)));
   };
+  function rootPlaneEnd(end) {
+    const firstChild = model.nodes.find(n => n.parent === 0);
+    const normal = firstChild ? cache.get(firstChild.id).f[1] : Y;
+    if (vector(end?.at, 2)) {
+      const depth = view.frame[2], alignment = dot(normal, depth);
+      assert(Math.abs(alignment) > ANGLE, 'E-PRECOND', { need: 'root-plane-visible' });
+      const p = onScreenPlane(end.at, O);
+      return sub(p, mul(depth, dot(normal, p) / alignment));
+    }
+    assert(vector(end, 3), 'E-RANGE', { slot: 'end' });
+    assert(Math.abs(dot(normal, end)) <= norm(end) * ANGLE, 'E-PRECOND', { need: 'point-on-root-plane' });
+    return end;
+  }
   function base(entry) {
     assert(entry.n.id !== 0, 'E-NO-BASEPLANE');
     return { ...view, mode: 'base', frame: entry.f, center: entry.p, target: entry.n.id };
   }
+  function zero(entry) {
+    const [x, y, z] = entry.f;
+    return { ...view, mode: 'zero', frame: [z, x, y], center: entry.p, target: entry.n.id };
+  }
+  const drawPlane = (parent, mode) => parent.n.id ? (mode === 'zero' ? zero(parent) : base(parent)) : view;
   function addPoint(draft, parent, values) {
     const storedParent = draft.nodes.find(n => n.id === parent.n.id);
     const taken = new Set(draft.nodes.filter(n => n.parent === storedParent.id).flatMap(n => [n.name, n.label]));
@@ -166,17 +194,24 @@ function createWorkbench() {
     return { data: addPoint(draft, parent, inverse(parent, end)), nextView };
   }
   command('draw.start', drawStart);
-  command('draw.extend', (draft, parentRef, end) => {
+  command('draw.extend', (draft, parentRef, end, mode = plane) => {
     requireDraw();
-    const parent = get(parentRef), nextView = parent.n.id ? base(parent) : view;
-    if (vector(end?.at, 2)) end = onScreenPlane(end.at, parent.p, nextView);
+    assert(['base', 'zero'].includes(mode), 'E-PRECOND', { need: 'draw-plane' });
+    const parent = get(parentRef), nextView = drawPlane(parent, mode);
+    if (!parent.n.id) end = rootPlaneEnd(end);
+    else if (vector(end?.at, 2)) end = onScreenPlane(end.at, parent.p, nextView);
     const values = inverse(parent, end);
-    if (parent.n.id) {
+    const inBase = parent.n.id && mode === 'base';
+    if (inBase) {
       assert(Math.abs(values[1] - PI/2) <= ANGLE, 'E-PRECOND', { need: 'point-on-parent-base-plane' });
       values[1] = PI/2;
+    } else if (parent.n.id) {
+      const delta = sub(end, parent.p);
+      assert(Math.abs(dot(parent.f[1], delta)) <= values[0] * ANGLE, 'E-PRECOND', { need: 'point-on-parent-zero-plane' });
+      values[2] = dot(parent.f[0], delta) < -EPS ? PI : 0;
     }
     const data = addPoint(draft, parent, values);
-    if (parent.n.id) draft.nodes.at(-1).a = param(PI/2, 'dim');
+    if (inBase) draft.nodes.at(-1).a = param(PI/2, 'dim');
     return { data, nextView };
   });
   function dimension(draft, entry, slot, value) {
@@ -184,7 +219,16 @@ function createWorkbench() {
     withDraft(draft, entry)[slot] = param(slot === 'b' ? wrap(value) : value, 'dim');
     return { data: { ref: segRef(entry), slot } };
   }
-  command('dim.setLength', (draft, ref, v) => dimension(draft, segment(ref), 'r', v));
+  command('dim.setLength', (draft, ref, v) => {
+    const entry = segment(ref), change = dimension(draft, entry, 'r', v);
+    if (entry.n.id === 1 && entry.n.r.kind === 'free') {
+      // Calibrate the first segment without shifting its screen endpoints.
+      const ratio = v / entry.n.r.value;
+      const scale = view.scale / ratio, center = mul(view.center, ratio);
+      if (finite(scale) && scale > 0 && vector(center, 3)) change.nextView = { ...view, scale, center };
+    }
+    return change;
+  });
   command('dim.setDihedral', (draft, ref, v) => {
     const entry = segment(ref);
     assert(entry.n.parent !== 0, 'E-PRECOND', { need: 'parent-segment' });
@@ -206,19 +250,21 @@ function createWorkbench() {
   });
   command('edit.delete', (draft, object) => {
     const ref = refValue(object);
-    assert(ref.t !== 'marker', 'E-PRECOND', { need: 'point-or-segment' });
+    assert(ref.t === 'point' || ref.t === 'segment', 'E-PRECOND', { need: 'point-or-segment' });
     const target = ref.t === 'point' ? get(ref.ref) : segment(ref.ref);
     assert(target.n.id !== 0, 'E-ROOT');
-    draft.nodes = draft.nodes.filter(n => !isChild(cache.get(n.id), target));
+    draft.nodes = draft.nodes.filter(n => !inside(cache.get(n.id).ref, target.ref));
     return { data: target.ref };
   });
   command('edit.move', (draft, targets, to) => {
     assert(Array.isArray(targets) && targets.length, 'E-PRECOND', { need: 'move-targets' });
     const entries = [...new Set(targets.map(get))];
     assert(entries.every(e => e.n.id !== 0), 'E-LOCKED', { reason: 'root' });
-    const roots = entries.filter(entry => !entries.some(other => other !== entry && isChild(entry, other)));
+    const roots = selectionRoots(entries);
     assert(roots.length === 1, 'E-UNSUPPORTED', { reason: 'multiple-selection-roots' });
     const entry = roots[0], n = withDraft(draft, entry);
+    if (n.parent === 0) to = rootPlaneEnd(to);
+    else if (vector(to?.at, 2)) to = onScreenPlane(to.at, entry.p);
     const values = inverse(cache.get(n.parent), to, n.b.value);
     slots.forEach((slot, i) => {
       const old = n[slot].value;
@@ -241,9 +287,53 @@ function createWorkbench() {
   command('file.open', (_, input) => ({ document: validateDocument(input), reset: true }));
   command('file.new', () => ({ document: empty(), reset: true }));
   bind('file.save', 'query', () => serialize(model, null, 2));
+  bind('model.rootFrame', 'query', () => {
+    function triad(first, second) {
+      if (norm(first) < EPS || norm(second) < EPS) return null;
+      const x = unit(first), normal = cross(x, unit(second));
+      if (norm(normal) <= EPS) return null;
+      const z = unit(normal);
+      return [x, cross(z, x), z];
+    }
+    const entries = [...cache.values()];
+    const firstLevel = entries.filter(entry => entry.n.parent === 0);
+    for (let i = 0; i < firstLevel.length; i++) {
+      for (let j = i + 1; j < firstLevel.length; j++) {
+        const frame = triad(firstLevel[i].p, firstLevel[j].p);
+        if (frame) return frame;
+      }
+    }
+    const deeper = entries.filter(entry => entry.ref.path.length > 1).sort((a, b) => a.ref.path.length - b.ref.path.length);
+    for (const entry of deeper) {
+      const parent = cache.get(entry.n.parent), grandparent = cache.get(parent.n.parent);
+      const frame = triad(sub(parent.p, grandparent.p), sub(entry.p, parent.p));
+      if (frame) return frame;
+    }
+    assert(false, 'E-DEGENERATE', { kind: 'root-pose' });
+  });
   session('tool.set', value => {
     assert(['draw', 'select'].includes(value), 'E-PRECOND', { need: 'tool' });
     tool = value;
+  });
+  session('draw.setPlane', mode => {
+    assert(['base', 'zero'].includes(mode), 'E-PRECOND', { need: 'draw-plane' });
+    plane = mode;
+  });
+  session('settings.set', patch => {
+    assert(patch && typeof patch === 'object', 'E-PRECOND', { need: 'settings' });
+    const next = structuredClone(settings);
+    for (const [group, values] of Object.entries(patch)) {
+      assert(Object.hasOwn(next, group) && values && typeof values === 'object', 'E-PRECOND', { group });
+      for (const [name, value] of Object.entries(values)) {
+        assert(Object.hasOwn(next[group], name), 'E-PRECOND', { group, name });
+        if (group === 'keys') assert(typeof value === 'string' && /^(?:ctrl\+)?(?:alt\+)?(?:shift\+)?(?:meta\+)?(?:[a-z0-9]|delete|f(?:[1-9]|1[0-2]))$/.test(value), 'E-RANGE', { name });
+        else assert(finite(value) && value >= 1 && value <= 100, 'E-RANGE', { name });
+        next[group][name] = value;
+      }
+    }
+    const keys = Object.values(next.keys);
+    assert(new Set(keys).size === keys.length, 'E-PRECOND', { need: 'distinct-keys' });
+    settings = next;
   });
   session('select.set', ref => { selection = [refValue(ref)]; });
   session('select.toggle', ref => {
@@ -253,7 +343,7 @@ function createWorkbench() {
   session('select.clear', () => { selection = []; });
   session('select.subtree', ref => {
     const entry = get(ref);
-    selection = [...cache.values()].filter(e => isChild(e, entry)).map(e => point(e.ref));
+    selection = [...cache.values()].filter(e => inside(e.ref, entry.ref)).map(e => point(e.ref));
   });
   session('select.box', rect => {
     const { x0, y0, x1, y1 } = rect ?? {};
@@ -266,14 +356,14 @@ function createWorkbench() {
   for (const name of Object.keys(display)) session(`display.${name}`, on => {
     assert(typeof on === 'boolean', 'E-PRECOND', { need: 'boolean' });
     display[name] = on;
-    if (name === 'rightAngle' && !on) selection = selection.filter(ref => ref.t !== 'marker');
+    if (!on) selection = selection.filter(ref => ref.t !== (name === 'rightAngle' ? 'marker' : 'guide'));
   });
   camera('view.toBase', ref => { view = base(get(ref)); });
+  camera('view.toDrawPlane', ref => { requireDraw(); view = drawPlane(get(ref), plane); });
   camera('view.toZero', ref => {
     const entry = segment(ref);
     if (!entry.n.parent) return { info: 'I-NOOP-ROOT-SEGMENT' };
-    const [x, y, z] = entry.f;
-    view = { ...view, mode: 'zero', frame: [z, x, y], center: entry.p, target: entry.n.id };
+    view = zero(entry);
   });
   camera('view.orbit', d => {
     assert(finite(d?.dyaw) && finite(d?.dpitch), 'E-RANGE', { slot: 'orbit' });
@@ -306,20 +396,26 @@ function createWorkbench() {
   unsupported('prompt.accept prompt.dismiss', 'suggestions-not-implemented');
   unsupported('draw.arc face.create face.auto face.select edge.split point.materialize file.export', 'future-block');
 
+  function pruneSelection() {
+    selection = selection.filter(ref => { try { refValue(ref); return true; } catch { return false; } });
+  }
   function install(next, solved) {
+    const previousTarget = cache.get(view.target);
     model = next; cache = solved;
     index = new Map([...cache.values()].map(e => [serialize(e.ref.path), e]));
-    selection = selection.filter(ref => { try { refValue(ref); return true; } catch { return false; } });
     const target = cache.get(view.target);
     if (view.target !== null && !target) view = { ...view, mode: '3d', target: null };
-    if (target && view.mode === 'base') view = { ...view, frame: target.f };
-    if (target && view.mode === 'zero') view = { ...view, frame: [target.f[2], target.f[0], target.f[1]] };
+    if (target && view.mode !== '3d') {
+      const center = previousTarget ? add(view.center, sub(target.p, previousTarget.p)) : target.p;
+      view = { ...(view.mode === 'base' ? base(target) : zero(target)), center };
+    }
+    pruneSelection();
   }
   function restore(from, into) {
     assert(from.length, 'E-PRECOND', { need: 'history' });
     const next = from.pop();
-    into.push({ model, cache });
-    install(next.model, next.cache);
+    into.push(model);
+    install(next, evaluate(next));
   }
   bind('history.undo', 'history', () => restore(undo, redo));
   bind('history.redo', 'history', () => restore(redo, undo));
@@ -339,21 +435,28 @@ function createWorkbench() {
         effects = [];
         if (changed || change.reset) {
           const solved = evaluate(next);
-          if (changed) { undo.push({ model, cache }); redo.length = 0; }
-          if (change.nextView) view = change.nextView;
-          if (change.reset) { selection = []; view = front(); tool = 'draw'; }
+          if (changed) { undo.push(model); redo.length = 0; }
+          if (change.reset) { selection = []; view = front(); tool = 'draw'; plane = 'base'; }
           install(next, solved);
+          if (change.nextView) view = change.nextView;
           effects = ['model', 'cache'];
           if (change.reset && cache.size) actions.get('view.fit').run();
         }
       } else if (action.type === 'query') { data = action.run(...args); effects = []; }
-      else { const outcome = action.run(...args); info = outcome?.info; if (action.type === 'history') effects = ['model', 'cache']; }
-      result = { ok: true, data: data ?? null, effects, ...(info ? { info } : {}) };
+      else {
+        const outcome = action.run(...args);
+        info = outcome?.info;
+        if (action.type === 'history') effects = ['model', 'cache'];
+        if (action.type === 'view' && selection.some(ref => ref.t === 'guide')) {
+          pruneSelection(); effects.push('session');
+        }
+      }
+      result = { ok: true, data: structuredClone(data ?? null), effects, ...(info ? { info } : {}) };
     } catch (error) {
       if (!error?.code) console.error(error);
       return { ok: false, code: error?.code ?? 'E-INTERNAL', params: error?.params ?? {} };
     }
-    if (result.effects.length) for (const listener of listeners) listener();
+    if (result.effects.length) for (const listener of listeners) listener(result.effects);
     return result;
   }
   function snapshot() {
@@ -362,9 +465,9 @@ function createWorkbench() {
       params: e.n.id ? Object.fromEntries(slots.map(slot => [slot, e.n[slot]])) : null,
       marker: display.rightAngle && rightAngle(e.n) ? marker(e) : null }));
     return structuredClone({ points, baseLength: cache.get(1)?.n.r.kind === 'dim' ? cache.get(1).n.r.value : null,
-      view: { ...view, target: cache.get(view.target)?.ref ?? null }, display, selection, tool,
+      view: { ...view, target: cache.get(view.target)?.ref ?? null }, display, selection, tool, plane, settings,
       history: { undo: undo.length, redo: redo.length }, viewport });
   }
   const api = Object.freeze({ run, snapshot, actions: () => Object.fromEntries([...actions].map(([name, {type, reason}]) => [name, { type, ...(reason ? { reason } : {}) }])) });
-  return { api, subscribe: listener => listeners.add(listener), resize: size => { viewport = size; }, project, onScreenPlane };
+  return { api, subscribe: listener => listeners.add(listener), resize: size => { viewport = size; }, project };
 }

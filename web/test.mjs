@@ -44,6 +44,36 @@ test('blank drawing, first screen plane and cursor-anchored zoom', () => {
   assert.equal(api.snapshot().history.undo, 1);
 });
 
+test('first dimension preserves the first segment on screen and detaches action data', () => {
+  const {api, ok, project} = fixture();
+  ok('draw.start', {from: [123, 184], at: [290, 320]});
+  ok('view.toBase', A);
+  ok('view.orbit', {dyaw: .4, dpitch: .3});
+  const positions = () => api.snapshot().points.map(p => project(p.position).slice(0, 2));
+  const before = positions();
+  const data = ok('dim.setLength', [O, A], 50);
+  positions().forEach((p, i) => near(p, before[i]));
+  data.ref[1].path[0] = 'changed';
+  assert.deepEqual(api.snapshot().points[1].ref, A);
+  ok('dim.setLength', [O, A], 55);
+  assert.notDeepEqual(positions(), before);
+});
+
+test('root extensions and moves stay on the first plane after orbiting', () => {
+  const {api, ok, reject, project} = fixture();
+  ok('draw.start', [10, 0, 0]);
+  reject('E-PRECOND', 'draw.extend', O, [0, 10, 0]);
+  ok('view.toBase', A);
+  reject('E-PRECOND', 'draw.extend', O, {at: [250, 210]});
+  ok('view.orbit', {dyaw: .4, dpitch: .3});
+  const a2 = ok('draw.extend', O, {at: [250, 210]});
+  near(api.snapshot().points[2].frame[1].map(Math.abs), [0, 1, 0]);
+  near(project(api.snapshot().points[2].position).slice(0, 2), [250, 210]);
+  reject('E-PRECOND', 'edit.move', [a2], [1, 2, 3]);
+  ok('edit.move', [a2], {at: [260, 240]});
+  near(project(api.snapshot().points[2].position).slice(0, 2), [260, 240]);
+});
+
 test('P2 base plane, relative dimensions and atomic one-step undo', () => {
   const {api, ok, reject, draw} = fixture();
   draw();
@@ -133,4 +163,46 @@ test('versioned file roundtrip, structural validation and no session fields', ()
   reject('E-UNSUPPORTED', 'draw.connect', O, B);
   reject('E-UNSUPPORTED', 'face.create', [O, A, B]);
   reject('E-UNSUPPORTED', 'draw.arc');
+});
+
+test('explicit zero plane, collinear inheritance and derived root orientation', () => {
+  const {api, ok, reject} = fixture();
+  ok('draw.start', [10, 0, 0]);
+  reject('E-DEGENERATE', 'model.rootFrame');
+  ok('draw.setPlane', 'zero');
+  ok('view.toDrawPlane', A);
+  assert.equal(api.snapshot().view.mode, 'zero');
+  reject('E-PRECOND', 'draw.extend', A, [13, 3, -2]);
+  ok('draw.extend', A, [13, 0, -2]);
+  const folded = api.snapshot().points[2];
+  assert.equal(folded.params.a.kind, 'free');
+  assert.equal(folded.params.b.value, 0);
+  assert.equal(folded.marker, null);
+  near(folded.frame[1], api.snapshot().points[1].frame[1]);
+  near(ok('model.rootFrame')[0], [1, 0, 0]);
+  const next = ok('draw.extend', B, folded.position.map((v, i) => v + 2 * folded.frame[2][i]));
+  assert.deepEqual(next.path, ['A1','B1','C1']);
+  assert.equal(api.snapshot().points[3].params.b.value, 0);
+  const saved = ok('file.save');
+  ok('file.open', saved);
+  near(api.snapshot().points[3].frame[1], folded.frame[1]);
+});
+
+test('zero guide visibility and changeable controls', () => {
+  const {api, ok, reject, draw} = fixture();
+  draw();
+  const guide = {t: 'guide', ref: A};
+  ok('select.set', guide);
+  ok('display.zeroLine', false);
+  assert.deepEqual(api.snapshot().selection, []);
+  reject('E-NOTFOUND', 'select.set', guide);
+  ok('display.zeroLine', true);
+  ok('select.set', guide);
+  ok('view.toZero', [A, B]);
+  assert.deepEqual(api.snapshot().selection, []);
+  ok('settings.set', { keys: {draw:'d'}, hit: {point: 9} });
+  assert.equal(api.snapshot().settings.keys.draw, 'd');
+  assert.equal(api.snapshot().settings.hit.point, 9);
+  reject('E-PRECOND', 'settings.set', {keys: {draw: 'v'}});
+  reject('E-RANGE', 'settings.set', {hit: {point: -1}});
 });

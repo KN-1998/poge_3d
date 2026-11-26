@@ -8,7 +8,7 @@ const format = value => number.format(value);
 const key = ref => serialize(ref?.path ?? null);
 const same = (a, b) => key(a) === key(b);
 const refPath = ref => ref.path.join('.') || 'O';
-let state, byPath, picks, gesture, hover, formAction, multi = false, dpr = 1;
+let state, byPath, selectionKeys, picks, gesture, hover, formAction, multi = false, dpr = 1;
 let scheduled = false;
 
 const errors = {
@@ -25,13 +25,13 @@ function report(text, failed = false) {
 }
 function act(name, ...args) {
   const result = app.api.run(name, ...args);
-  if (!result.ok) report(errors[result.code] ?? result.code, true);
+  if (!result.ok) report(result.params.need === 'root-plane-visible' ? '????????????????' : errors[result.code] ?? result.code, true);
   else if (result.info === 'I-NOOP-ROOT-SEGMENT') report('首层线段没有可双击切换的零位面视图。');
   else if (result.effects.includes('model')) report('已更新骨架');
   else if ($('status').classList.contains('error')) report('就绪');
   return result;
 }
-const selected = ref => state.selection.some(item => serialize(item) === serialize(ref));
+const selected = ref => selectionKeys.has(serialize(ref));
 const project = p => app.project(p);
 const stroke = (points, color, width = 1, dash = []) => {
   ctx.beginPath();
@@ -55,7 +55,7 @@ function safeSegment(pointData) {
 }
 function markerShape(a, b) {
   const origin = project(a.position), incoming = a.frame[2], outgoing = b.frame[2];
-  const size = Math.min(14, a.params.r * state.view.scale * .28, b.params.r * state.view.scale * .35);
+  const size = Math.min(14, a.params.r.value * state.view.scale * .28, b.params.r.value * state.view.scale * .35);
   const projected = axis => sub(project(add(a.position, axis)), origin).slice(0, 2);
   const edge = projected(outgoing), back = projected(mul(incoming, -1));
   if (norm(edge) < EPS || size < 2) return null;
@@ -73,6 +73,7 @@ function drawScene() {
   const grid = 24;
   ctx.fillStyle = '#cbdde4';
   for (let x = grid; x < w; x += grid) for (let y = grid; y < h; y += grid) ctx.fillRect(x, y, 1, 1);
+  picks = { points: [], segments: [], markers: [], labels: [], guide: null };
   const current = getPoint(state.view.target);
   if (current && state.view.mode !== 'zero') {
     const { position: p, frame: [x, y] } = current;
@@ -86,9 +87,12 @@ function drawScene() {
       ctx.fillStyle = '#79bece33'; ctx.fill(); stroke(circle, '#9ebcc5');
       const [px, py] = project(add(p, mul(x, r))); textAt('0 / 2π', [px+5, py-3], '#526a75', 11);
     }
-    if (state.display.zeroLine) stroke([project(add(p, mul(x, -r))), project(add(p, mul(x, r)))], '#669ca9', 1, [4, 4]);
+    if (state.display.zeroLine) {
+      const ref = guide(current.ref), line = [project(add(p, mul(x, -r))), project(add(p, mul(x, r)))];
+      stroke(line, selected(ref) ? '#07677d' : '#669ca9', selected(ref) ? 2 : 1, [4, 4]);
+      picks.guide = { ref, line };
+    }
   }
-  picks = { points: [], segments: [], markers: [], labels: [] };
   const ordered = [...state.points].sort((a, b) => project(a.position)[2] - project(b.position)[2]);
   for (const p of ordered) {
     if (!p.parent) continue;
@@ -134,14 +138,18 @@ function drawScene() {
   }
 }
 const scheduleDraw = () => {
-  if (!scheduled) { scheduled = true; requestAnimationFrame(drawScene); }
+  if (!scheduled) {
+    scheduled = true;
+    requestAnimationFrame(() => { if (scheduled) drawScene(); });
+  }
 };
 function nearLine(at, a, b) {
   a = a.slice(0, 2); b = b.slice(0, 2);
   const v = sub(b, a), length = dot(v, v);
   return length < EPS ? Infinity : norm(sub(at, add(a, mul(v, clamp(dot(sub(at, a), v)/length, 0, 1)))));
 }
-function hit(at, tolerance = 7) {
+function hit(at, tolerance) {
+  if (scheduled && state) drawScene();
   if (!picks) return null;
   const [x, y] = at;
   const label = picks.labels.findLast(({box: [x0, y0, x1, y1]}) => x >= x0 && x <= x1 && y >= y0 && y <= y1);
@@ -160,7 +168,9 @@ function hit(at, tolerance = 7) {
     }
     return found;
   };
-  return find(picks.markers, 5) ?? find(picks.segments, 6);
+  const {marker, segment} = state.settings.hit;
+  return (state.display.rightAngle ? find(picks.markers, marker) : null) ?? find(picks.segments, segment) ??
+    (state.display.zeroLine && picks.guide ? find([picks.guide], segment) : null);
 }
 
 function button(label, click, title) {
@@ -178,10 +188,13 @@ function chosenSegment() {
 function renderPanels() {
   const tree = $('tree'), dims = $('dimensions');
   $('count').textContent = `${state.points.length} 点`;
-  $('intro').hidden = !!state.points.length || !!gesture?.moved;
   $('draw').setAttribute('aria-pressed', state.tool === 'draw');
   $('select').setAttribute('aria-pressed', state.tool === 'select');
   canvas.dataset.tool = state.tool;
+  $('plane').value = state.plane; $('plane').disabled = state.tool !== 'draw';
+  for (const [id, label] of [['draw', '画线'], ['select', '选择'], ['fit', '适合窗口'], ['undo', '撤销'], ['redo', '重做']]) {
+    $(id).title = `${label} (${state.settings.keys[id].toUpperCase()})`;
+  }
   $('undo').disabled = !state.history.undo; $('redo').disabled = !state.history.redo;
   const first = state.selection.find(ref => ref.t === 'point' && ref.ref.path.length);
   const seg = chosenSegment();
@@ -223,6 +236,7 @@ function renderPanels() {
 function update(panels = true) {
   state = app.api.snapshot();
   byPath = new Map(state.points.map(p => [key(p.ref), p]));
+  selectionKeys = new Set(state.selection.map(serialize));
   if (panels) renderPanels();
   else {
     $('viewName').textContent = ({ '3d': '三维视图', base: '基面视图', zero: '零位面视图' })[state.view.mode];
@@ -230,7 +244,7 @@ function update(panels = true) {
   }
   scheduleDraw();
 }
-app.subscribe(() => update(!gesture));
+app.subscribe(effects => update(!gesture && effects.some(effect => effect === 'model' || effect === 'session')));
 new ResizeObserver(() => {
   const { clientWidth: w, clientHeight: h } = canvas;
   dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -259,7 +273,7 @@ function editDimension(p, slot, at) {
   if (slot === 'b') editForm('二面角（度）', p.params.b.value*180/PI, true, at, v => act('dim.setDihedral', ref, v*PI/180));
 }
 function remove(ref) {
-  if (ref) act(ref.t === 'marker' ? 'rel.remove' : 'edit.delete', ref);
+  if (ref && ref.t !== 'guide') act(ref.t === 'marker' ? 'rel.remove' : 'edit.delete', ref);
 }
 function context(hit, at) {
   closePopups();
@@ -282,7 +296,7 @@ function context(hit, at) {
     if (same(second.parent, first.ref)) item('标注折角', () => editDimension(second, 'a', at));
     else if (same(first.parent, second.ref)) item('标注折角', () => editDimension(first, 'a', at));
   }
-  if (multi && state.selection.length === 1 && state.selection[0].t !== 'marker') {
+  if (multi && state.selection.length === 1 && ['point', 'segment'].includes(state.selection[0].t)) {
     const chosen = state.selection[0];
     if (chosen.t !== 'point' || chosen.ref.path.length) item('删除所选分支', () => remove(chosen));
   }
@@ -302,7 +316,7 @@ const locationInCanvas = e => {
   const r = canvas.getBoundingClientRect();
   return [e.clientX-r.left, e.clientY-r.top];
 };
-const pointerHit = (e, at) => hit(at, e.pointerType === 'touch' ? 14 : 7);
+const pointerHit = (e, at) => hit(at, state.settings.hit[e.pointerType === 'touch' ? 'touch' : 'point']);
 canvas.onpointerdown = e => {
   if (e.button !== 0 && e.button !== 1) return;
   e.preventDefault(); closePopups();
@@ -320,7 +334,7 @@ canvas.onpointermove = e => {
     if (serialize(target?.ref) !== serialize(hover?.ref)) { hover = target; scheduleDraw(); }
     return;
   }
-  if (g.id !== e.pointerId || (!g.moved && norm(sub(at, g.at)) < 4)) return;
+  if (g.id !== e.pointerId || (!g.moved && norm(sub(at, g.at)) < state.settings.hit.drag)) return;
   const first = !g.moved;
   g.moved = true;
   if (g.button === 1) {
@@ -332,17 +346,19 @@ canvas.onpointermove = e => {
     if (state.tool === 'draw') {
       if (!state.points.length) g.preview = [g.at, at];
       if (p) {
-        if (first && p.parent) act('view.toBase', p.ref);
+        if (first && p.parent) act('view.toDrawPlane', p.ref);
         const start = project(getPoint(p.ref).position).slice(0, 2);
         g.end = add(start, sub(at, g.at)); g.preview = [start, g.end];
       }
     } else if (!g.target) g.box = [g.at, at];
     else if (p) {
       if (first && !selected({ t: 'point', ref: p.ref })) selectHit({ t: 'point', ref: p.ref }, false);
-      const targets = state.selection.filter(ref => ref.t === 'point').map(ref => getPoint(ref.ref));
-      const top = targets.filter(a => !targets.some(b => b !== a && b.ref.path.every((v, i) => v === a.ref.path[i])));
-      g.move = { refs: targets.map(p => p.ref), anchor: top.find(p => p.ref.path.every((v, i) => v === g.target.point.ref.path[i])) };
-      if (g.move.anchor) {
+      if (first) {
+        const targets = state.selection.filter(ref => ref.t === 'point');
+        const anchor = selectionRoots(targets).find(candidate => inside(p.ref, candidate.ref));
+        g.move = { refs: targets.map(p => p.ref), anchor: anchor && getPoint(anchor.ref) };
+      }
+      if (g.move?.anchor) {
         const start = project(g.move.anchor.position).slice(0, 2);
         g.end = add(start, sub(at, g.at)); g.preview = [start, g.end];
       }
@@ -363,7 +379,7 @@ canvas.onpointerup = e => {
       else if (g.end) act('draw.extend', g.target.point.ref, { at: add(g.end, sub(at, g.last)) });
       else if (!g.target) report(errors['E-NO-PARENT'], true);
     } else if (g.box) act('select.box', { x0: g.at[0], y0: g.at[1], x1: at[0], y1: at[1] });
-    else if (g.move?.anchor && g.end) act('edit.move', g.move.refs, app.onScreenPlane(add(g.end, sub(at, g.last)), g.move.anchor.position));
+    else if (g.move?.anchor && g.end) act('edit.move', g.move.refs, { at: add(g.end, sub(at, g.last)) });
   }
   update();
 };
@@ -385,6 +401,7 @@ canvas.addEventListener('wheel', e => {
 }, { passive: false });
 
 $('draw').onclick = () => act('tool.set', 'draw');
+$('plane').onchange = e => act('draw.setPlane', e.target.value);
 $('select').onclick = () => act('tool.set', 'select');
 $('undo').onclick = () => act('history.undo'); $('redo').onclick = () => act('history.redo');
 $('fit').onclick = () => act('view.fit');
@@ -412,14 +429,23 @@ editor.onsubmit = e => {
   if (result.ok) closePopups(); else $('editMessage').textContent = errors[result.code] ?? result.code;
 };
 window.addEventListener('keydown', e => {
-  if (e.key === 'Escape') { closePopups(); multi = false; act('select.clear'); return; }
-  if (e.target.matches?.('input,textarea,[contenteditable]')) return;
-  const k = e.key.toLowerCase();
-  let fn;
-  if (e.ctrlKey && k === 'z') fn = () => act(e.shiftKey ? 'history.redo' : 'history.undo');
-  else if (e.ctrlKey && k === 'y') fn = () => act('history.redo');
-  else if (!e.ctrlKey && !e.altKey && !e.metaKey) fn = ({ l: $('draw').onclick, v: $('select').onclick, f: $('fit').onclick,
-    delete: () => { if (state.selection.length === 1) remove(state.selection[0]); } })[k];
-  if (fn) { e.preventDefault(); fn(); }
+  if (e.key === 'Escape') {
+    if (gesture) {
+      const id = gesture.id;
+      gesture = null; canvas.dataset.navigation = false;
+      if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+      update();
+    } else if (!menu.hidden || !editor.hidden) closePopups();
+    else if (state.tool === 'draw') act('tool.set', 'select');
+    else { multi = false; act('select.clear'); }
+    return;
+  }
+  if (e.target.matches?.('input,textarea,select,[contenteditable]')) return;
+  const combo = [e.ctrlKey && 'ctrl', e.altKey && 'alt', e.shiftKey && 'shift', e.metaKey && 'meta', e.key.toLowerCase()].filter(Boolean).join('+');
+  const shortcut = Object.keys(state.settings.keys).find(name => state.settings.keys[name] === combo);
+  if (!shortcut) return;
+  e.preventDefault();
+  if (shortcut === 'remove') { if (state.selection.length === 1) remove(state.selection[0]); }
+  else $(shortcut).onclick();
 });
 update();

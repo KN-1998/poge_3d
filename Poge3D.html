@@ -5,13 +5,14 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Poge3D · 骨架工作台</title>
 <style>:root{color-scheme:light;font:14px/1.4 "Segoe UI","Microsoft YaHei",system-ui,sans-serif;color:#243743;background:#f7f9fa;--accent:#166879;--border:#d6e0e4;--muted:#536875}
-*{box-sizing:border-box}body{margin:0;height:100dvh;display:grid;grid-template-rows:auto auto minmax(0,1fr) auto;overflow:hidden}button,input{font:inherit}button{border:1px solid transparent;background:transparent;color:inherit;border-radius:5px;padding:6px 9px;cursor:pointer;white-space:nowrap}button:hover:not(:disabled){background:#e8f0f3}button:focus-visible,input:focus-visible{outline:2px solid #297e92;outline-offset:1px}button:disabled{opacity:.42;cursor:default}button[aria-pressed=true]{color:#12566a;border-color:#9dc4cd;background:#dbedf1;font-weight:600}
+*{box-sizing:border-box}body{margin:0;height:100dvh;display:grid;grid-template-rows:auto auto minmax(0,1fr) auto;overflow:hidden}button,input,select{font:inherit}button{border:1px solid transparent;background:transparent;color:inherit;border-radius:5px;padding:6px 9px;cursor:pointer;white-space:nowrap}button:hover:not(:disabled){background:#e8f0f3}button:focus-visible,input:focus-visible{outline:2px solid #297e92;outline-offset:1px}button:disabled{opacity:.42;cursor:default}button[aria-pressed=true]{color:#12566a;border-color:#9dc4cd;background:#dbedf1;font-weight:600}
 header,.toolbar,footer{display:flex;align-items:center;gap:10px;min-width:0;padding:7px 13px;border-bottom:1px solid var(--border)}header{justify-content:space-between;background:#fff}header nav,.brand{display:flex;align-items:center;gap:6px}.brand strong{font-size:17px;letter-spacing:.02em}.product{color:var(--muted);border-left:1px solid var(--border);padding-left:8px;margin-left:3px}.logo{color:white;background:#164758;border-radius:6px;width:25px;height:25px;display:grid;place-items:center;font-size:20px}.toolbar{flex-wrap:wrap;gap:5px}.toolbar>div{display:flex;gap:2px}.toolbar>div+div{border-left:1px solid var(--border);padding-left:5px}
 main{display:grid;grid-template-columns:218px minmax(0,1fr);min-height:0}aside{background:#fff;border-right:1px solid var(--border);display:grid;grid-template-rows:auto minmax(0,1fr) auto;min-height:0;min-width:0}.side-title,.properties{padding:10px 12px}.side-title{display:flex;justify-content:space-between;border-bottom:1px solid #e5ecef}.side-title span,.empty,.checks,.details small{font-size:12px;color:var(--muted)}#tree{overflow:auto;padding:6px}.tree-row{display:block;width:100%;text-align:left;overflow:hidden;text-overflow:ellipsis}.tree-row small{color:var(--muted);margin-left:6px}.empty{margin:6px}.properties{border-top:1px solid var(--border)}#dimensions{min-height:37px;padding:3px 0;color:var(--muted);overflow-wrap:anywhere}.details{display:flex;gap:2px;flex-wrap:wrap}.details button{border-color:var(--border);padding:3px 6px;color:#204b58}.checks{display:flex;flex-wrap:wrap;align-items:center;gap:7px}.checks input{accent-color:var(--accent);vertical-align:middle}
 #stage{position:relative;overflow:hidden;background:#f2f7f9;min-width:0;min-height:0}canvas{width:100%;height:100%;display:block;touch-action:none;cursor:crosshair}canvas[data-tool=select]{cursor:default}canvas[data-navigation=true]{cursor:grabbing}.view,.controls{position:absolute;color:#4a646f;pointer-events:none;border:1px solid #d7e4e9;border-radius:5px;background:#faffffed;padding:5px 8px;font-size:12px}.view{top:11px;left:11px}.view i{display:inline-block;width:6px;height:6px;border-radius:50%;background:#2d8292;margin-right:6px;vertical-align:1px}.controls{right:10px;bottom:10px}#intro{position:absolute;top:50%;left:50%;transform:translate(-50%,-52%);text-align:center;width:min(92%,330px);pointer-events:none;color:#3b535d}#intro strong{display:block;font-size:20px;margin-bottom:7px}#intro span{font-size:13px;color:#4a636f}
 .menu{position:absolute;background:white;border:1px solid #b8ccd4;border-radius:7px;padding:6px;box-shadow:0 10px 26px #1d34442b;max-width:calc(100% - 12px);max-height:calc(100% - 12px);overflow:auto;z-index:1}.menu[hidden],#intro[hidden]{display:none}#menu button{display:block;width:100%;text-align:left}.menu label{display:block;font-weight:600;margin:2px 2px 5px}.menu input{border:1px solid #9eb6bf;border-radius:4px;width:100%;padding:4px 6px}.menu div{text-align:right;margin-top:3px}.menu button[type=submit]{background:#176475;color:white}#editor{width:220px}#editMessage{display:block;color:#a32b28;overflow-wrap:anywhere}
 footer{justify-content:space-between;border-bottom:0;border-top:1px solid var(--border);font-size:12px;color:var(--muted);overflow:hidden}#status{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#status.error{color:#9d2825}#measurement{white-space:nowrap}
-@media(max-width:650px){main{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}aside{grid-row:2;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);height:120px;border:0;border-top:1px solid var(--border)}.side-title{grid-column:1;padding:4px 8px}#tree{grid-column:1;grid-row:2}.properties{grid-area:1/2/3/3;border:0;border-left:1px solid var(--border);padding:5px 8px;overflow:auto}header,.toolbar,footer{padding-inline:6px}.brand .product{display:none}.controls{display:none}.toolbar button{padding:4px 6px}}</style>
+@media(max-width:650px){main{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}aside{grid-row:2;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);height:120px;border:0;border-top:1px solid var(--border)}.side-title{grid-column:1;padding:4px 8px}#tree{grid-column:1;grid-row:2}.properties{grid-area:1/2/3/3;border:0;border-left:1px solid var(--border);padding:5px 8px;overflow:auto}header,.toolbar,footer{padding-inline:6px}.brand .product{display:none}.controls{display:none}.toolbar button{padding:4px 6px}}
+.plane{color:var(--muted);font-size:12px;white-space:nowrap;padding:3px 5px}.plane select{color:#243743;background:white;border:1px solid var(--border);border-radius:4px;padding:3px 4px}</style>
 </head>
 <body>
 <header>
@@ -22,7 +23,8 @@ footer{justify-content:space-between;border-bottom:0;border-top:1px solid var(--
 <div class="toolbar" aria-label="工具">
   <div><button id="draw" aria-pressed="true" title="画线 (L)">╱　画线</button><button id="select" aria-pressed="false" title="选择 (V)">↖　选择</button></div>
   <div><button id="undo" title="撤销 (Ctrl+Z)">↶　撤销</button><button id="redo" title="重做 (Ctrl+Y)">↷　重做</button></div>
-  <div><button id="fit" title="适合窗口 (F)">⌗　适合窗口</button><button id="base">基面</button><button id="zero">零位面</button></div>
+  <div><button id="fit" title="适合窗口 (F)">⌗　适合窗口</button><button id="base">查看基面</button><button id="zero">查看零位面</button></div>
+  <label class="plane">延伸平面 <select id="plane"><option value="base">基面</option><option value="zero">零位面</option></select></label>
 </div>
 <main>
   <aside aria-label="骨架结构">
@@ -65,6 +67,11 @@ const vector = (v, size) => Array.isArray(v) && v.length === size && v.every(fin
 const assert = (condition, code, params = {}) => { if (!condition) throw { code, params }; };
 const serialize = JSON.stringify;
 const point = ref => ({ t: 'point', ref });
+const inside = (ref, branch) => branch.path.every((part, i) => ref.path[i] === part);
+const selectionRoots = items => items.filter(item => !items.some(other => other !== item && inside(item.ref, other.ref)));
+const guide = ref => ({ t: 'guide', ref });
+const controls = () => ({ keys: { draw: 'l', select: 'v', fit: 'f', remove: 'delete', undo: 'ctrl+z', redo: 'ctrl+y' },
+  hit: { point: 7, touch: 14, segment: 6, marker: 5, drag: 4 } });
 const root = () => ({ id: 0, parent: null, name: 'O', label: 'O', issued: 0 });
 const empty = () => ({ format: 'Poge3D.skeleton/1', nextId: 1, nodes: [] });
 const front = () => ({ mode: '3d', frame: [X, Z, mul(Y, -1)], center: O, scale: 4, target: null });
@@ -141,7 +148,8 @@ function validateDocument(input) {
 
 function createWorkbench() {
   let model = empty(), cache = evaluate(model), index = new Map(), view = front();
-  let tool = 'draw', selection = [], viewport = [1, 1], display = { zeroLine: true, rightAngle: true };
+  let tool = 'draw', plane = 'base', selection = [], viewport = [1, 1], display = { zeroLine: true, rightAngle: true };
+  let settings = controls();
   const undo = [], redo = [], listeners = new Set(), actions = new Map();
   const bind = (name, type, run) => actions.set(name, { type, run });
   const command = (name, run) => bind(name, 'model', run);
@@ -166,6 +174,11 @@ function createWorkbench() {
   const refValue = object => {
     if (object?.t === 'point') return point(get(object.ref).ref);
     if (object?.t === 'segment') return { t: 'segment', ref: segRef(segment(object.ref)) };
+    if (object?.t === 'guide') {
+      const entry = get(object.ref);
+      assert(display.zeroLine && view.mode !== 'zero' && view.target === entry.n.id, 'E-NOTFOUND', { ref: object });
+      return guide(entry.ref);
+    }
     if (object?.t === 'marker') {
       const entry = [...cache.values()].find(e => rightAngle(e.n) && marker(e).id === object.id);
       assert(entry && display.rightAngle, 'E-NOTFOUND', { ref: object });
@@ -173,7 +186,6 @@ function createWorkbench() {
     }
     assert(false, 'E-PRECOND', { need: 'selectable-reference' });
   };
-  const isChild = (entry, parent) => parent.ref.path.every((part, i) => entry.ref.path[i] === part);
   const project = (p, cameraState = view) => {
     const delta = sub(p, cameraState.center), [x, y, z] = cameraState.frame;
     const [w, h] = viewport;
@@ -183,10 +195,28 @@ function createWorkbench() {
     const [x, y] = cameraState.frame, [px, py] = project(p, cameraState);
     return add(p, add(mul(x, (at[0]-px)/cameraState.scale), mul(y, (py-at[1])/cameraState.scale)));
   };
+  function rootPlaneEnd(end) {
+    const firstChild = model.nodes.find(n => n.parent === 0);
+    const normal = firstChild ? cache.get(firstChild.id).f[1] : Y;
+    if (vector(end?.at, 2)) {
+      const depth = view.frame[2], alignment = dot(normal, depth);
+      assert(Math.abs(alignment) > ANGLE, 'E-PRECOND', { need: 'root-plane-visible' });
+      const p = onScreenPlane(end.at, O);
+      return sub(p, mul(depth, dot(normal, p) / alignment));
+    }
+    assert(vector(end, 3), 'E-RANGE', { slot: 'end' });
+    assert(Math.abs(dot(normal, end)) <= norm(end) * ANGLE, 'E-PRECOND', { need: 'point-on-root-plane' });
+    return end;
+  }
   function base(entry) {
     assert(entry.n.id !== 0, 'E-NO-BASEPLANE');
     return { ...view, mode: 'base', frame: entry.f, center: entry.p, target: entry.n.id };
   }
+  function zero(entry) {
+    const [x, y, z] = entry.f;
+    return { ...view, mode: 'zero', frame: [z, x, y], center: entry.p, target: entry.n.id };
+  }
+  const drawPlane = (parent, mode) => parent.n.id ? (mode === 'zero' ? zero(parent) : base(parent)) : view;
   function addPoint(draft, parent, values) {
     const storedParent = draft.nodes.find(n => n.id === parent.n.id);
     const taken = new Set(draft.nodes.filter(n => n.parent === storedParent.id).flatMap(n => [n.name, n.label]));
@@ -213,17 +243,24 @@ function createWorkbench() {
     return { data: addPoint(draft, parent, inverse(parent, end)), nextView };
   }
   command('draw.start', drawStart);
-  command('draw.extend', (draft, parentRef, end) => {
+  command('draw.extend', (draft, parentRef, end, mode = plane) => {
     requireDraw();
-    const parent = get(parentRef), nextView = parent.n.id ? base(parent) : view;
-    if (vector(end?.at, 2)) end = onScreenPlane(end.at, parent.p, nextView);
+    assert(['base', 'zero'].includes(mode), 'E-PRECOND', { need: 'draw-plane' });
+    const parent = get(parentRef), nextView = drawPlane(parent, mode);
+    if (!parent.n.id) end = rootPlaneEnd(end);
+    else if (vector(end?.at, 2)) end = onScreenPlane(end.at, parent.p, nextView);
     const values = inverse(parent, end);
-    if (parent.n.id) {
+    const inBase = parent.n.id && mode === 'base';
+    if (inBase) {
       assert(Math.abs(values[1] - PI/2) <= ANGLE, 'E-PRECOND', { need: 'point-on-parent-base-plane' });
       values[1] = PI/2;
+    } else if (parent.n.id) {
+      const delta = sub(end, parent.p);
+      assert(Math.abs(dot(parent.f[1], delta)) <= values[0] * ANGLE, 'E-PRECOND', { need: 'point-on-parent-zero-plane' });
+      values[2] = dot(parent.f[0], delta) < -EPS ? PI : 0;
     }
     const data = addPoint(draft, parent, values);
-    if (parent.n.id) draft.nodes.at(-1).a = param(PI/2, 'dim');
+    if (inBase) draft.nodes.at(-1).a = param(PI/2, 'dim');
     return { data, nextView };
   });
   function dimension(draft, entry, slot, value) {
@@ -231,7 +268,16 @@ function createWorkbench() {
     withDraft(draft, entry)[slot] = param(slot === 'b' ? wrap(value) : value, 'dim');
     return { data: { ref: segRef(entry), slot } };
   }
-  command('dim.setLength', (draft, ref, v) => dimension(draft, segment(ref), 'r', v));
+  command('dim.setLength', (draft, ref, v) => {
+    const entry = segment(ref), change = dimension(draft, entry, 'r', v);
+    if (entry.n.id === 1 && entry.n.r.kind === 'free') {
+      // Calibrate the first segment without shifting its screen endpoints.
+      const ratio = v / entry.n.r.value;
+      const scale = view.scale / ratio, center = mul(view.center, ratio);
+      if (finite(scale) && scale > 0 && vector(center, 3)) change.nextView = { ...view, scale, center };
+    }
+    return change;
+  });
   command('dim.setDihedral', (draft, ref, v) => {
     const entry = segment(ref);
     assert(entry.n.parent !== 0, 'E-PRECOND', { need: 'parent-segment' });
@@ -253,19 +299,21 @@ function createWorkbench() {
   });
   command('edit.delete', (draft, object) => {
     const ref = refValue(object);
-    assert(ref.t !== 'marker', 'E-PRECOND', { need: 'point-or-segment' });
+    assert(ref.t === 'point' || ref.t === 'segment', 'E-PRECOND', { need: 'point-or-segment' });
     const target = ref.t === 'point' ? get(ref.ref) : segment(ref.ref);
     assert(target.n.id !== 0, 'E-ROOT');
-    draft.nodes = draft.nodes.filter(n => !isChild(cache.get(n.id), target));
+    draft.nodes = draft.nodes.filter(n => !inside(cache.get(n.id).ref, target.ref));
     return { data: target.ref };
   });
   command('edit.move', (draft, targets, to) => {
     assert(Array.isArray(targets) && targets.length, 'E-PRECOND', { need: 'move-targets' });
     const entries = [...new Set(targets.map(get))];
     assert(entries.every(e => e.n.id !== 0), 'E-LOCKED', { reason: 'root' });
-    const roots = entries.filter(entry => !entries.some(other => other !== entry && isChild(entry, other)));
+    const roots = selectionRoots(entries);
     assert(roots.length === 1, 'E-UNSUPPORTED', { reason: 'multiple-selection-roots' });
     const entry = roots[0], n = withDraft(draft, entry);
+    if (n.parent === 0) to = rootPlaneEnd(to);
+    else if (vector(to?.at, 2)) to = onScreenPlane(to.at, entry.p);
     const values = inverse(cache.get(n.parent), to, n.b.value);
     slots.forEach((slot, i) => {
       const old = n[slot].value;
@@ -288,9 +336,53 @@ function createWorkbench() {
   command('file.open', (_, input) => ({ document: validateDocument(input), reset: true }));
   command('file.new', () => ({ document: empty(), reset: true }));
   bind('file.save', 'query', () => serialize(model, null, 2));
+  bind('model.rootFrame', 'query', () => {
+    function triad(first, second) {
+      if (norm(first) < EPS || norm(second) < EPS) return null;
+      const x = unit(first), normal = cross(x, unit(second));
+      if (norm(normal) <= EPS) return null;
+      const z = unit(normal);
+      return [x, cross(z, x), z];
+    }
+    const entries = [...cache.values()];
+    const firstLevel = entries.filter(entry => entry.n.parent === 0);
+    for (let i = 0; i < firstLevel.length; i++) {
+      for (let j = i + 1; j < firstLevel.length; j++) {
+        const frame = triad(firstLevel[i].p, firstLevel[j].p);
+        if (frame) return frame;
+      }
+    }
+    const deeper = entries.filter(entry => entry.ref.path.length > 1).sort((a, b) => a.ref.path.length - b.ref.path.length);
+    for (const entry of deeper) {
+      const parent = cache.get(entry.n.parent), grandparent = cache.get(parent.n.parent);
+      const frame = triad(sub(parent.p, grandparent.p), sub(entry.p, parent.p));
+      if (frame) return frame;
+    }
+    assert(false, 'E-DEGENERATE', { kind: 'root-pose' });
+  });
   session('tool.set', value => {
     assert(['draw', 'select'].includes(value), 'E-PRECOND', { need: 'tool' });
     tool = value;
+  });
+  session('draw.setPlane', mode => {
+    assert(['base', 'zero'].includes(mode), 'E-PRECOND', { need: 'draw-plane' });
+    plane = mode;
+  });
+  session('settings.set', patch => {
+    assert(patch && typeof patch === 'object', 'E-PRECOND', { need: 'settings' });
+    const next = structuredClone(settings);
+    for (const [group, values] of Object.entries(patch)) {
+      assert(Object.hasOwn(next, group) && values && typeof values === 'object', 'E-PRECOND', { group });
+      for (const [name, value] of Object.entries(values)) {
+        assert(Object.hasOwn(next[group], name), 'E-PRECOND', { group, name });
+        if (group === 'keys') assert(typeof value === 'string' && /^(?:ctrl\+)?(?:alt\+)?(?:shift\+)?(?:meta\+)?(?:[a-z0-9]|delete|f(?:[1-9]|1[0-2]))$/.test(value), 'E-RANGE', { name });
+        else assert(finite(value) && value >= 1 && value <= 100, 'E-RANGE', { name });
+        next[group][name] = value;
+      }
+    }
+    const keys = Object.values(next.keys);
+    assert(new Set(keys).size === keys.length, 'E-PRECOND', { need: 'distinct-keys' });
+    settings = next;
   });
   session('select.set', ref => { selection = [refValue(ref)]; });
   session('select.toggle', ref => {
@@ -300,7 +392,7 @@ function createWorkbench() {
   session('select.clear', () => { selection = []; });
   session('select.subtree', ref => {
     const entry = get(ref);
-    selection = [...cache.values()].filter(e => isChild(e, entry)).map(e => point(e.ref));
+    selection = [...cache.values()].filter(e => inside(e.ref, entry.ref)).map(e => point(e.ref));
   });
   session('select.box', rect => {
     const { x0, y0, x1, y1 } = rect ?? {};
@@ -313,14 +405,14 @@ function createWorkbench() {
   for (const name of Object.keys(display)) session(`display.${name}`, on => {
     assert(typeof on === 'boolean', 'E-PRECOND', { need: 'boolean' });
     display[name] = on;
-    if (name === 'rightAngle' && !on) selection = selection.filter(ref => ref.t !== 'marker');
+    if (!on) selection = selection.filter(ref => ref.t !== (name === 'rightAngle' ? 'marker' : 'guide'));
   });
   camera('view.toBase', ref => { view = base(get(ref)); });
+  camera('view.toDrawPlane', ref => { requireDraw(); view = drawPlane(get(ref), plane); });
   camera('view.toZero', ref => {
     const entry = segment(ref);
     if (!entry.n.parent) return { info: 'I-NOOP-ROOT-SEGMENT' };
-    const [x, y, z] = entry.f;
-    view = { ...view, mode: 'zero', frame: [z, x, y], center: entry.p, target: entry.n.id };
+    view = zero(entry);
   });
   camera('view.orbit', d => {
     assert(finite(d?.dyaw) && finite(d?.dpitch), 'E-RANGE', { slot: 'orbit' });
@@ -353,20 +445,26 @@ function createWorkbench() {
   unsupported('prompt.accept prompt.dismiss', 'suggestions-not-implemented');
   unsupported('draw.arc face.create face.auto face.select edge.split point.materialize file.export', 'future-block');
 
+  function pruneSelection() {
+    selection = selection.filter(ref => { try { refValue(ref); return true; } catch { return false; } });
+  }
   function install(next, solved) {
+    const previousTarget = cache.get(view.target);
     model = next; cache = solved;
     index = new Map([...cache.values()].map(e => [serialize(e.ref.path), e]));
-    selection = selection.filter(ref => { try { refValue(ref); return true; } catch { return false; } });
     const target = cache.get(view.target);
     if (view.target !== null && !target) view = { ...view, mode: '3d', target: null };
-    if (target && view.mode === 'base') view = { ...view, frame: target.f };
-    if (target && view.mode === 'zero') view = { ...view, frame: [target.f[2], target.f[0], target.f[1]] };
+    if (target && view.mode !== '3d') {
+      const center = previousTarget ? add(view.center, sub(target.p, previousTarget.p)) : target.p;
+      view = { ...(view.mode === 'base' ? base(target) : zero(target)), center };
+    }
+    pruneSelection();
   }
   function restore(from, into) {
     assert(from.length, 'E-PRECOND', { need: 'history' });
     const next = from.pop();
-    into.push({ model, cache });
-    install(next.model, next.cache);
+    into.push(model);
+    install(next, evaluate(next));
   }
   bind('history.undo', 'history', () => restore(undo, redo));
   bind('history.redo', 'history', () => restore(redo, undo));
@@ -386,21 +484,28 @@ function createWorkbench() {
         effects = [];
         if (changed || change.reset) {
           const solved = evaluate(next);
-          if (changed) { undo.push({ model, cache }); redo.length = 0; }
-          if (change.nextView) view = change.nextView;
-          if (change.reset) { selection = []; view = front(); tool = 'draw'; }
+          if (changed) { undo.push(model); redo.length = 0; }
+          if (change.reset) { selection = []; view = front(); tool = 'draw'; plane = 'base'; }
           install(next, solved);
+          if (change.nextView) view = change.nextView;
           effects = ['model', 'cache'];
           if (change.reset && cache.size) actions.get('view.fit').run();
         }
       } else if (action.type === 'query') { data = action.run(...args); effects = []; }
-      else { const outcome = action.run(...args); info = outcome?.info; if (action.type === 'history') effects = ['model', 'cache']; }
-      result = { ok: true, data: data ?? null, effects, ...(info ? { info } : {}) };
+      else {
+        const outcome = action.run(...args);
+        info = outcome?.info;
+        if (action.type === 'history') effects = ['model', 'cache'];
+        if (action.type === 'view' && selection.some(ref => ref.t === 'guide')) {
+          pruneSelection(); effects.push('session');
+        }
+      }
+      result = { ok: true, data: structuredClone(data ?? null), effects, ...(info ? { info } : {}) };
     } catch (error) {
       if (!error?.code) console.error(error);
       return { ok: false, code: error?.code ?? 'E-INTERNAL', params: error?.params ?? {} };
     }
-    if (result.effects.length) for (const listener of listeners) listener();
+    if (result.effects.length) for (const listener of listeners) listener(result.effects);
     return result;
   }
   function snapshot() {
@@ -409,11 +514,11 @@ function createWorkbench() {
       params: e.n.id ? Object.fromEntries(slots.map(slot => [slot, e.n[slot]])) : null,
       marker: display.rightAngle && rightAngle(e.n) ? marker(e) : null }));
     return structuredClone({ points, baseLength: cache.get(1)?.n.r.kind === 'dim' ? cache.get(1).n.r.value : null,
-      view: { ...view, target: cache.get(view.target)?.ref ?? null }, display, selection, tool,
+      view: { ...view, target: cache.get(view.target)?.ref ?? null }, display, selection, tool, plane, settings,
       history: { undo: undo.length, redo: redo.length }, viewport });
   }
   const api = Object.freeze({ run, snapshot, actions: () => Object.fromEntries([...actions].map(([name, {type, reason}]) => [name, { type, ...(reason ? { reason } : {}) }])) });
-  return { api, subscribe: listener => listeners.add(listener), resize: size => { viewport = size; }, project, onScreenPlane };
+  return { api, subscribe: listener => listeners.add(listener), resize: size => { viewport = size; }, project };
 }
 
 const app = createWorkbench();
@@ -426,7 +531,7 @@ const format = value => number.format(value);
 const key = ref => serialize(ref?.path ?? null);
 const same = (a, b) => key(a) === key(b);
 const refPath = ref => ref.path.join('.') || 'O';
-let state, byPath, picks, gesture, hover, formAction, multi = false, dpr = 1;
+let state, byPath, selectionKeys, picks, gesture, hover, formAction, multi = false, dpr = 1;
 let scheduled = false;
 
 const errors = {
@@ -443,13 +548,13 @@ function report(text, failed = false) {
 }
 function act(name, ...args) {
   const result = app.api.run(name, ...args);
-  if (!result.ok) report(errors[result.code] ?? result.code, true);
+  if (!result.ok) report(result.params.need === 'root-plane-visible' ? '????????????????' : errors[result.code] ?? result.code, true);
   else if (result.info === 'I-NOOP-ROOT-SEGMENT') report('首层线段没有可双击切换的零位面视图。');
   else if (result.effects.includes('model')) report('已更新骨架');
   else if ($('status').classList.contains('error')) report('就绪');
   return result;
 }
-const selected = ref => state.selection.some(item => serialize(item) === serialize(ref));
+const selected = ref => selectionKeys.has(serialize(ref));
 const project = p => app.project(p);
 const stroke = (points, color, width = 1, dash = []) => {
   ctx.beginPath();
@@ -473,7 +578,7 @@ function safeSegment(pointData) {
 }
 function markerShape(a, b) {
   const origin = project(a.position), incoming = a.frame[2], outgoing = b.frame[2];
-  const size = Math.min(14, a.params.r * state.view.scale * .28, b.params.r * state.view.scale * .35);
+  const size = Math.min(14, a.params.r.value * state.view.scale * .28, b.params.r.value * state.view.scale * .35);
   const projected = axis => sub(project(add(a.position, axis)), origin).slice(0, 2);
   const edge = projected(outgoing), back = projected(mul(incoming, -1));
   if (norm(edge) < EPS || size < 2) return null;
@@ -491,6 +596,7 @@ function drawScene() {
   const grid = 24;
   ctx.fillStyle = '#cbdde4';
   for (let x = grid; x < w; x += grid) for (let y = grid; y < h; y += grid) ctx.fillRect(x, y, 1, 1);
+  picks = { points: [], segments: [], markers: [], labels: [], guide: null };
   const current = getPoint(state.view.target);
   if (current && state.view.mode !== 'zero') {
     const { position: p, frame: [x, y] } = current;
@@ -504,9 +610,12 @@ function drawScene() {
       ctx.fillStyle = '#79bece33'; ctx.fill(); stroke(circle, '#9ebcc5');
       const [px, py] = project(add(p, mul(x, r))); textAt('0 / 2π', [px+5, py-3], '#526a75', 11);
     }
-    if (state.display.zeroLine) stroke([project(add(p, mul(x, -r))), project(add(p, mul(x, r)))], '#669ca9', 1, [4, 4]);
+    if (state.display.zeroLine) {
+      const ref = guide(current.ref), line = [project(add(p, mul(x, -r))), project(add(p, mul(x, r)))];
+      stroke(line, selected(ref) ? '#07677d' : '#669ca9', selected(ref) ? 2 : 1, [4, 4]);
+      picks.guide = { ref, line };
+    }
   }
-  picks = { points: [], segments: [], markers: [], labels: [] };
   const ordered = [...state.points].sort((a, b) => project(a.position)[2] - project(b.position)[2]);
   for (const p of ordered) {
     if (!p.parent) continue;
@@ -552,14 +661,18 @@ function drawScene() {
   }
 }
 const scheduleDraw = () => {
-  if (!scheduled) { scheduled = true; requestAnimationFrame(drawScene); }
+  if (!scheduled) {
+    scheduled = true;
+    requestAnimationFrame(() => { if (scheduled) drawScene(); });
+  }
 };
 function nearLine(at, a, b) {
   a = a.slice(0, 2); b = b.slice(0, 2);
   const v = sub(b, a), length = dot(v, v);
   return length < EPS ? Infinity : norm(sub(at, add(a, mul(v, clamp(dot(sub(at, a), v)/length, 0, 1)))));
 }
-function hit(at, tolerance = 7) {
+function hit(at, tolerance) {
+  if (scheduled && state) drawScene();
   if (!picks) return null;
   const [x, y] = at;
   const label = picks.labels.findLast(({box: [x0, y0, x1, y1]}) => x >= x0 && x <= x1 && y >= y0 && y <= y1);
@@ -578,7 +691,9 @@ function hit(at, tolerance = 7) {
     }
     return found;
   };
-  return find(picks.markers, 5) ?? find(picks.segments, 6);
+  const {marker, segment} = state.settings.hit;
+  return (state.display.rightAngle ? find(picks.markers, marker) : null) ?? find(picks.segments, segment) ??
+    (state.display.zeroLine && picks.guide ? find([picks.guide], segment) : null);
 }
 
 function button(label, click, title) {
@@ -596,10 +711,13 @@ function chosenSegment() {
 function renderPanels() {
   const tree = $('tree'), dims = $('dimensions');
   $('count').textContent = `${state.points.length} 点`;
-  $('intro').hidden = !!state.points.length || !!gesture?.moved;
   $('draw').setAttribute('aria-pressed', state.tool === 'draw');
   $('select').setAttribute('aria-pressed', state.tool === 'select');
   canvas.dataset.tool = state.tool;
+  $('plane').value = state.plane; $('plane').disabled = state.tool !== 'draw';
+  for (const [id, label] of [['draw', '画线'], ['select', '选择'], ['fit', '适合窗口'], ['undo', '撤销'], ['redo', '重做']]) {
+    $(id).title = `${label} (${state.settings.keys[id].toUpperCase()})`;
+  }
   $('undo').disabled = !state.history.undo; $('redo').disabled = !state.history.redo;
   const first = state.selection.find(ref => ref.t === 'point' && ref.ref.path.length);
   const seg = chosenSegment();
@@ -641,6 +759,7 @@ function renderPanels() {
 function update(panels = true) {
   state = app.api.snapshot();
   byPath = new Map(state.points.map(p => [key(p.ref), p]));
+  selectionKeys = new Set(state.selection.map(serialize));
   if (panels) renderPanels();
   else {
     $('viewName').textContent = ({ '3d': '三维视图', base: '基面视图', zero: '零位面视图' })[state.view.mode];
@@ -648,7 +767,7 @@ function update(panels = true) {
   }
   scheduleDraw();
 }
-app.subscribe(() => update(!gesture));
+app.subscribe(effects => update(!gesture && effects.some(effect => effect === 'model' || effect === 'session')));
 new ResizeObserver(() => {
   const { clientWidth: w, clientHeight: h } = canvas;
   dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -677,7 +796,7 @@ function editDimension(p, slot, at) {
   if (slot === 'b') editForm('二面角（度）', p.params.b.value*180/PI, true, at, v => act('dim.setDihedral', ref, v*PI/180));
 }
 function remove(ref) {
-  if (ref) act(ref.t === 'marker' ? 'rel.remove' : 'edit.delete', ref);
+  if (ref && ref.t !== 'guide') act(ref.t === 'marker' ? 'rel.remove' : 'edit.delete', ref);
 }
 function context(hit, at) {
   closePopups();
@@ -700,7 +819,7 @@ function context(hit, at) {
     if (same(second.parent, first.ref)) item('标注折角', () => editDimension(second, 'a', at));
     else if (same(first.parent, second.ref)) item('标注折角', () => editDimension(first, 'a', at));
   }
-  if (multi && state.selection.length === 1 && state.selection[0].t !== 'marker') {
+  if (multi && state.selection.length === 1 && ['point', 'segment'].includes(state.selection[0].t)) {
     const chosen = state.selection[0];
     if (chosen.t !== 'point' || chosen.ref.path.length) item('删除所选分支', () => remove(chosen));
   }
@@ -720,7 +839,7 @@ const locationInCanvas = e => {
   const r = canvas.getBoundingClientRect();
   return [e.clientX-r.left, e.clientY-r.top];
 };
-const pointerHit = (e, at) => hit(at, e.pointerType === 'touch' ? 14 : 7);
+const pointerHit = (e, at) => hit(at, state.settings.hit[e.pointerType === 'touch' ? 'touch' : 'point']);
 canvas.onpointerdown = e => {
   if (e.button !== 0 && e.button !== 1) return;
   e.preventDefault(); closePopups();
@@ -738,7 +857,7 @@ canvas.onpointermove = e => {
     if (serialize(target?.ref) !== serialize(hover?.ref)) { hover = target; scheduleDraw(); }
     return;
   }
-  if (g.id !== e.pointerId || (!g.moved && norm(sub(at, g.at)) < 4)) return;
+  if (g.id !== e.pointerId || (!g.moved && norm(sub(at, g.at)) < state.settings.hit.drag)) return;
   const first = !g.moved;
   g.moved = true;
   if (g.button === 1) {
@@ -750,17 +869,19 @@ canvas.onpointermove = e => {
     if (state.tool === 'draw') {
       if (!state.points.length) g.preview = [g.at, at];
       if (p) {
-        if (first && p.parent) act('view.toBase', p.ref);
+        if (first && p.parent) act('view.toDrawPlane', p.ref);
         const start = project(getPoint(p.ref).position).slice(0, 2);
         g.end = add(start, sub(at, g.at)); g.preview = [start, g.end];
       }
     } else if (!g.target) g.box = [g.at, at];
     else if (p) {
       if (first && !selected({ t: 'point', ref: p.ref })) selectHit({ t: 'point', ref: p.ref }, false);
-      const targets = state.selection.filter(ref => ref.t === 'point').map(ref => getPoint(ref.ref));
-      const top = targets.filter(a => !targets.some(b => b !== a && b.ref.path.every((v, i) => v === a.ref.path[i])));
-      g.move = { refs: targets.map(p => p.ref), anchor: top.find(p => p.ref.path.every((v, i) => v === g.target.point.ref.path[i])) };
-      if (g.move.anchor) {
+      if (first) {
+        const targets = state.selection.filter(ref => ref.t === 'point');
+        const anchor = selectionRoots(targets).find(candidate => inside(p.ref, candidate.ref));
+        g.move = { refs: targets.map(p => p.ref), anchor: anchor && getPoint(anchor.ref) };
+      }
+      if (g.move?.anchor) {
         const start = project(g.move.anchor.position).slice(0, 2);
         g.end = add(start, sub(at, g.at)); g.preview = [start, g.end];
       }
@@ -781,7 +902,7 @@ canvas.onpointerup = e => {
       else if (g.end) act('draw.extend', g.target.point.ref, { at: add(g.end, sub(at, g.last)) });
       else if (!g.target) report(errors['E-NO-PARENT'], true);
     } else if (g.box) act('select.box', { x0: g.at[0], y0: g.at[1], x1: at[0], y1: at[1] });
-    else if (g.move?.anchor && g.end) act('edit.move', g.move.refs, app.onScreenPlane(add(g.end, sub(at, g.last)), g.move.anchor.position));
+    else if (g.move?.anchor && g.end) act('edit.move', g.move.refs, { at: add(g.end, sub(at, g.last)) });
   }
   update();
 };
@@ -803,6 +924,7 @@ canvas.addEventListener('wheel', e => {
 }, { passive: false });
 
 $('draw').onclick = () => act('tool.set', 'draw');
+$('plane').onchange = e => act('draw.setPlane', e.target.value);
 $('select').onclick = () => act('tool.set', 'select');
 $('undo').onclick = () => act('history.undo'); $('redo').onclick = () => act('history.redo');
 $('fit').onclick = () => act('view.fit');
@@ -830,15 +952,24 @@ editor.onsubmit = e => {
   if (result.ok) closePopups(); else $('editMessage').textContent = errors[result.code] ?? result.code;
 };
 window.addEventListener('keydown', e => {
-  if (e.key === 'Escape') { closePopups(); multi = false; act('select.clear'); return; }
-  if (e.target.matches?.('input,textarea,[contenteditable]')) return;
-  const k = e.key.toLowerCase();
-  let fn;
-  if (e.ctrlKey && k === 'z') fn = () => act(e.shiftKey ? 'history.redo' : 'history.undo');
-  else if (e.ctrlKey && k === 'y') fn = () => act('history.redo');
-  else if (!e.ctrlKey && !e.altKey && !e.metaKey) fn = ({ l: $('draw').onclick, v: $('select').onclick, f: $('fit').onclick,
-    delete: () => { if (state.selection.length === 1) remove(state.selection[0]); } })[k];
-  if (fn) { e.preventDefault(); fn(); }
+  if (e.key === 'Escape') {
+    if (gesture) {
+      const id = gesture.id;
+      gesture = null; canvas.dataset.navigation = false;
+      if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+      update();
+    } else if (!menu.hidden || !editor.hidden) closePopups();
+    else if (state.tool === 'draw') act('tool.set', 'select');
+    else { multi = false; act('select.clear'); }
+    return;
+  }
+  if (e.target.matches?.('input,textarea,select,[contenteditable]')) return;
+  const combo = [e.ctrlKey && 'ctrl', e.altKey && 'alt', e.shiftKey && 'shift', e.metaKey && 'meta', e.key.toLowerCase()].filter(Boolean).join('+');
+  const shortcut = Object.keys(state.settings.keys).find(name => state.settings.keys[name] === combo);
+  if (!shortcut) return;
+  e.preventDefault();
+  if (shortcut === 'remove') { if (state.selection.length === 1) remove(state.selection[0]); }
+  else $(shortcut).onclick();
 });
 update();
 </script>
