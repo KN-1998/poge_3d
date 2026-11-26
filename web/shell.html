@@ -12,9 +12,12 @@ Poge3D · AI 调用规范 / Agent API
 4. 建议先 run("model.preview", 动作名, ...参数)。它走与执行相同的求解，返回 data、changed、moved、nodeCount，
    不更新模型、视图、选取或撤销历史。状态若变，重新查询/预演后再执行；不要缓存引用到已删除点。
 5. 成功：{ok:true,data,effects,info?,warning?}；失败：{ok:false,code,params}，模型和撤销历史不变。
-   E-CONFLICT/E-CYCLE 读 params.action、reason、ref、constraints、cycle 和 attempts（按情形提供）。
-   constraints 是相关尺寸，不等于每条都冲突；attempts 列出实际尝试过的基准/让位方与失败原因。
-   E-CONFLICT 可能仅表示当前求解策略不足；不要删除约束或盲目重试。成功的 warning 表示拖动被限制到可达边界。
+   E-CONFLICT 是尺寸/目标不相容，E-SOLVE 是现有闭式求解不足，两者均不提交。读 params.action、reason、
+   requested、constraints 和实际数值（按情形提供）。constraints 是相关尺寸，不是最小矛盾集。
+   E-CYCLE 仅用于旧档中的有向依赖环。不要删约束或翻换选序重试。
+6. 两线用 rel.perpendicular(s,t)、rel.parallel(s,t,"same"|"opposite")、rel.equalLength(s,t)。
+   平行需指定同向/反向分支。垂直和对应角度标注走同一算式；加关系不覆盖不相容的已有标注。
+   dim.removeAngle(s,t) 解除两线角；rel.detachLength(s) 让这一条线退出等长组。等角尚未支持。
 
 典型调用（P = window.Poge3D）：
   P.run("tool.set", "draw"); P.run("draw.start", [10,0,0]);

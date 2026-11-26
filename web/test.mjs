@@ -246,10 +246,10 @@ test('sibling angle is a directional equation; the driven end retains phase and 
   ok('dim.setAngle', a, b, gamma);
   measure(gamma);
   const doc = JSON.parse(ok('file.save'));
-  assert.equal(doc.format, 'Poge3D.skeleton/2');
+  assert.equal(doc.format, 'Poge3D.skeleton/3');
   assert.equal(doc.nodes[1].a.kind, 'free');
   assert.equal(doc.nodes[1].b.kind, 'free');
-  assert.deepEqual(doc.nodes[1].angles, [{base:2, angle:gamma}]);
+  assert.deepEqual(doc.pairs, [{lines:[1,2], angle:gamma}]);
   assert.deepEqual(at(first).freedom, {direction:1, length:true});
   assert.equal(at(first).params.a.kind, 'derived');
   const before = at(first).position, childBefore = at(tip).position;
@@ -268,7 +268,7 @@ test('sibling angle is a directional equation; the driven end retains phase and 
   const previous = at(first).position;
   ok('dim.setAngle', b, a, Math.PI/4);
   measure(Math.PI/4);
-  assert.equal(JSON.parse(ok('file.save')).nodes[1].angles.length, 1);
+  assert.equal(JSON.parse(ok('file.save')).pairs.length, 1);
   ok('history.undo'); near(at(first).position, previous); measure(gamma);
   ok('history.redo'); measure(Math.PI/4);
   const text = ok('file.save');
@@ -282,7 +282,7 @@ test('sibling angle is a directional equation; the driven end retains phase and 
   assert.equal(at(first).angles.length, 0);
 });
 
-test('closed-form angle chains accept several pairs, swap roles, and reject cycles or conflicts atomically', () => {
+test('undirected triangle closes without a dependency cycle; invalid repeated rows are atomic', () => {
   const {api, ok, reject} = fixture();
   const a = [O, ok('draw.start', [10, 0, 0])];
   const b = [O, ok('draw.extend', O, [0, 10, 0])];
@@ -290,14 +290,12 @@ test('closed-form angle chains accept several pairs, swap roles, and reject cycl
   const h = Math.PI/2;
   ok('dim.setAngle', a, b, h);
   ok('dim.setAngle', b, c, h);
-  const result = ok('dim.setAngle', c, a, h);
-  assert.deepEqual(result.dependent, a, 'cycle or harder side gives way to the solvable side');
-  [ [a,b], [b,c], [a,c] ].forEach(pair => near([ok('dim.angleInfo', ...pair).value], [h]));
-  const model = JSON.parse(ok('file.save'));
-  model.nodes[3].angles = [{base:1, angle:h}]; model.nodes[3].phase = 0;
-  reject('E-CYCLE', 'file.open', model);
-  model.nodes[3].angles[0].base = 0;
-  reject('E-FORMAT', 'file.open', model);
+  ok('dim.setAngle', c, a, h);
+  for (const pair of [[a,b],[b,c],[a,c]]) near([ok('dim.angleInfo', ...pair).value], [h]);
+  const model=JSON.parse(ok('file.save'));
+  assert.deepEqual(model.pairs.map(r=>r.lines),[[1,2],[1,3],[2,3]]);
+  model.pairs.push(model.pairs[0]);
+  reject('E-FORMAT','file.open',model);
   const points = api.snapshot().points;
   ok('dim.removeAngle', b, a);
   api.snapshot().points.forEach((p, i) => near(p.position, points[i].position));
@@ -342,8 +340,7 @@ test('zero and straight sibling angles collapse direction without incorrectly lo
     near(api.snapshot().points[1].position, expected);
   }
   const lock = JSON.parse(ok('file.save'));
-  lock.nodes[1].angles = undefined;
-  lock.nodes[1].phase = undefined;
+  delete lock.pairs;
   for (const n of lock.nodes.slice(1)) for (const slot of ['a','b']) n[slot].kind = 'dim';
   ok('file.open', lock);
   reject('E-CONFLICT', 'dim.setAngle', a, b, Math.PI/3);
@@ -356,7 +353,9 @@ test('sibling relations coexist with direct dimensions in a non-root parent fram
   const D = ok('draw.extend', O, [4, 5, 0]);
   const E = ok('draw.extend', D, [4, 5, 6]);
   const a = [O,A], b = [A,B], c = [A,C];
-  reject('E-PRECOND', 'dim.setAngle', b, [D,E], Math.PI/3);
+  ok('dim.setAngle', b, [D,E], Math.PI/3);
+  near([ok('dim.angleInfo',b,[D,E]).value],[Math.PI/3]);
+  ok('dim.removeAngle',b,[D,E]);
   ok('dim.setDihedral', c, Math.PI/2);
   ok('dim.setAngle', b, c, Math.PI/3);
   near([ok('dim.angleInfo', b, c).value, ok('dim.angleInfo', a, b).value], [Math.PI/3, Math.PI/2]);
@@ -425,7 +424,7 @@ test('A4 re-dimension uses the free meridian, preserves the other dimensions, an
   const args = [seg[0], seg[1], rad(20)];
   const expected = ok('model.preview', 'dim.setAngle', ...args);
   assert.equal(expected.changed, true);
-  assert.deepEqual(expected.data.adjusted.map(item => item.ref), [refs[0]]);
+  assert.ok(expected.moved.some(item=>JSON.stringify(item.ref)===JSON.stringify(refs[0])));
   assert.deepEqual(expected.moved.map(item => item.ref), refs);
   assert.deepEqual(api.snapshot(), before);
   assert.equal(ok('file.save'), text);
@@ -474,7 +473,7 @@ test('exact point or group translation keeps non-target positions and reports fi
   assert.equal(ok('file.save'), text);
 });
 
-test('angle diagnostics expose both attempted dependency directions and retain the original state', () => {
+test('angle diagnostics identify conflicting dimensions and retain the original state', () => {
   const {api, ok} = fixture();
   const a = [O, ok('draw.start', [10,0,0])], b = [O, ok('draw.extend', O, [0,0,10])];
   const doc = JSON.parse(ok('file.save'));
@@ -484,18 +483,90 @@ test('angle diagnostics expose both attempted dependency directions and retain t
   const args = [a, b, Math.PI/3];
   const result = api.run('dim.setAngle', ...args);
   assert.equal(result.code, 'E-CONFLICT');
-  const {action, requested, attempts} = result.params;
-  assert.equal(action, 'dim.setAngle');
-  assert.equal(requested.value, Math.PI/3);
-  assert.deepEqual(attempts.map(item => item.ref), [a[1],b[1]]);
-  assert.ok(attempts.every(item => item.reason && item.constraints.some(c => c.kind === 'fold') && item.constraints.some(c => c.kind === 'sibling')));
+  const {action,requested,constraints,reason}=result.params;
+  assert.equal(action,'dim.setAngle'); assert.equal(requested.value,Math.PI/3);
+  assert.ok(reason && constraints.some(c=>c.kind==='fold') && constraints.some(c=>c.kind==='sibling'));
   assert.deepEqual(api.run('model.preview', 'dim.setAngle', ...args), result);
   assert.deepEqual(api.snapshot(), before);
   assert.equal(ok('file.save'), text);
   const cycle = JSON.parse(text);
+  cycle.format="Poge3D.skeleton/2";
   for (const n of cycle.nodes.slice(1)) { n.phase = 0; n.angles = [{base:3-n.id,angle:Math.PI/2}]; }
   const invalid = api.run('file.open', cycle);
   assert.equal(invalid.code, 'E-CYCLE');
   assert.deepEqual(invalid.params.cycle, [a[1],b[1]]);
   assert.deepEqual(api.snapshot(), before);
+});
+
+
+test('equivalent angle and perpendicular inputs persist identical equations and subsequent edits', () => {
+  const states=[];
+  for (const reverse of [false,true]) {
+    const {ok,api}=fixture(), a=[O,ok('draw.start',[4,0,0])], b=[O,ok('draw.extend',O,[0,4,0])], c=[O,ok('draw.extend',O,[0,0,4])];
+    const pairs=reverse ? [[c,b],[c,a],[b,a]] : [[a,b],[a,c],[b,c]];
+    for (const pair of pairs) reverse ? ok('rel.perpendicular',...pair) : ok('dim.setAngle',...pair,Math.PI/2);
+    const doc=JSON.parse(ok('file.save'));
+    assert.ok(doc.nodes.every(n=>!('angles' in n || 'phase' in n)));
+    const count=api.snapshot().history.undo;
+    ok('rel.perpendicular',b,a); assert.equal(api.snapshot().history.undo,count);
+    ok('file.open',doc); ok('dim.setAngle',b,a,Math.PI/3);
+    states.push({equations:doc.pairs,positions:api.snapshot().points.map(p=>p.position)});
+  }
+  assert.deepEqual(states[0].equations,states[1].equations);
+  states[0].positions.forEach((p,i)=>near(p,states[1].positions[i]));
+});
+
+test('cross-branch constraint moves a free ancestor of a rigid bent arm, never the common frame', () => {
+  const {api,ok}=fixture(), a=ok('draw.start',[0,0,5]), b=ok('draw.extend',a,[2,0,5]), ref=ok('draw.extend',O,[5,0,0]);
+  const doc=JSON.parse(ok('file.save'));
+  for (const n of doc.nodes.slice(1)) for (const key of ['r','a','b']) n[key].kind='dim';
+  doc.nodes[1].a.kind='free'; ok('file.open',doc);
+  const before=api.snapshot().points;
+  ok('rel.perpendicular',[a,b],[O,ref]);
+  const now=api.snapshot().points;
+  assert.notDeepEqual(now[1].position,before[1].position);
+  near(now[3].position,before[3].position);
+  near([ok('dim.angleInfo',[a,b],[O,ref]).value],[Math.PI/2]);
+  near([now[2].params.a.value,now[2].params.b.value],[before[2].params.a.value,before[2].params.b.value]);
+});
+
+test('parallel branch and numeric angle share one row; adding a contrary relation never edits it', () => {
+  const {ok,reject}=fixture(), a=[O,ok('draw.start',[4,0,0])],b=[O,ok('draw.extend',O,[0,2,1])];
+  ok('rel.parallel',b,a,'opposite');
+  assert.deepEqual(JSON.parse(ok('file.save')).pairs,[{lines:[1,2],angle:Math.PI}]);
+  reject('E-CONFLICT','rel.perpendicular',a,b);
+  ok('dim.removeAngle',a,b); ok('rel.parallel',a,b,'same');
+  near([ok('dim.angleInfo',a,b).value],[0]);
+});
+
+test('equal lengths are transitive across trees, follow a dimension, detach without moving, and reject unequal locks', () => {
+  const states=[];
+  for (const reverse of [false,true]) {
+    const {ok,api,reject}=fixture(), a=[O,ok('draw.start',[4,0,0])], b=[O,ok('draw.extend',O,[0,4,0])], c=[b[1],ok('draw.extend',b[1],[0,4,4])];
+    for (const pair of reverse ? [[c,b],[a,c]] : [[a,b],[b,c]]) ok('rel.equalLength',...pair);
+    states.push(JSON.parse(ok('file.save')).equalLengths);
+    ok('edit.move',[b[1]],[0,8,0]); near(api.snapshot().points.slice(1).map(p=>p.params.r.value),[8,8,8]);
+    ok('dim.setLength',c,7);
+    near(api.snapshot().points.slice(1).map(p=>p.params.r.value),[7,7,7]);
+    reject('E-CONFLICT','dim.setLength',a,5);
+    const text=ok('file.save'); ok('file.open',text); assert.equal(ok('file.save'),text);
+    ok('rel.detachLength',c); ok('dim.setLength',a,5);
+    near(api.snapshot().points.slice(1).map(p=>p.params.r.value),[5,5,7]);
+  }
+  assert.deepEqual(states,[[[1,2,3]],[[1,2,3]]]);
+});
+
+
+test('underconstrained order chooses who gives way this time, not who owns the equation', () => {
+  const rows=[];
+  for (const reverse of [false,true]) {
+    const {ok,api}=fixture(), a=[O,ok('draw.start',[3,0,0])], b=[O,ok('draw.extend',O,[2,2,0])];
+    const before=api.snapshot().points;
+    ok('rel.perpendicular',...(reverse ? [b,a] : [a,b]));
+    const after=api.snapshot().points, fixed=reverse ? 1 : 2, moved=3-fixed;
+    near(after[fixed].position,before[fixed].position);
+    assert.notDeepEqual(after[moved].position,before[moved].position);
+    rows.push(JSON.parse(ok('file.save')).pairs);
+  }
+  assert.deepEqual(rows[0],rows[1]);
 });

@@ -2,6 +2,8 @@
 
 ## SolidWorks 操作参考
 
+- [SOLIDWORKS 官方：Sketch Relations](https://help.solidworks.com/2025/english/SolidWorks/sldworks/c_Description_of_Sketch_Relations.htm) 将垂直、平行、等长按所选几何对象列为草图关系。此处只借鉴两线选中后提供相关动作；选序、母链与算式遵守本项目原话，不推断 SolidWorks 内核。
+
 - 官方 Box Selection 帮助明确说明，左到右选完全框住的对象，右到左还选穿过边界的对象。Poge3D 当前双向只选框内点。启用穿越选择前需确定是否追加线段，以及线段选入后如何参与移动。[SOLIDWORKS 2024 Box Selection](https://help.solidworks.com/2024/english/SolidWorks/sldworks/c_Box_Selection.htm)
 - 官方 Selection Filter 帮助确认可过滤对象类型，F6 切换已设过滤器。当前项目主要在点和母子段之间拾取，尚未引入过滤键。现有旋转、平移、缩放和正视逻辑通过网页测试。访问的部分视图帮助只返回站点框架，键位细节和操作手感尚未进行 SolidWorks 实机逐项对照。[SOLIDWORKS 2024 Selection Filter](https://help.solidworks.com/2024/english/SolidWorks/sldworks/r_Selection_Filter_selection.htm)
 - 网页输入采用指针捕获，按下后拖出画布仍可接收同一指针。在取消或丢失捕获时清除预览，松手时提交模型动作。这与 D-29.3 的算力要求一致。[W3C Pointer Events](https://www.w3.org/TR/pointerevents/)

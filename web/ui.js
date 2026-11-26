@@ -18,10 +18,14 @@ const errors = {
   'E-NO-PARENT': '请从已有点开始画线。', 'E-FORMAT': '无法读取此骨架 JSON 文件。',
   'E-LABEL-DUP': '同一母点下已使用该名称。', 'E-UNSUPPORTED': '本版尚未实现这个动作。',
   'E-CONFLICT': '当前求解未找到满足这些约束的结果。', 'E-CYCLE': '这会让算式互相依赖，无法闭合。',
-  'E-INTERNAL': '执行出错。'
+  'E-SOLVE': '当前闭式求解未覆盖该组合；不是已证明的几何冲突。', 'E-INTERNAL': '执行出错。'
 };
-const constraintNames = { length: '长度', fold: '母子折角', zero: '零位线角', sibling: '兄弟夹角' };
+const constraintNames = { length: '长度', fold: '母子折角', zero: '零位线角', sibling: '兄弟夹角', space: '空间夹角' };
 const conflictReasons = {
+  'unequal-fixed-lengths': '等长组里已有不同的固定长度', 'unequal-target-lengths': '目标位置不能同时保持等长',
+  'invariant-angle': '现有自由参数不能改变该夹角', 'disjoint-polar-bands': '已有极角的可行区间不相交',
+  'existing-angle': '已有角度标注与所选关系不同；如要修改请编辑标注',
+  'rigid-arm-chart': '刚性折链需要联立两个自由角', 'coupled-directions': '多条方向关系需要同时求解',
   'fixed-length': '目标距离与固定长度不同', 'fixed-direction': '目标方向不满足角度约束',
   'coincident-parent': '目标会与母点重合', 'no-local-freedom': '目标没有可用自由度',
   'inconsistent-equations': '已有方程对同一方向给出不同结果',
@@ -36,15 +40,16 @@ function conflictText(result) {
     const notes = [];
     if (p.cycle?.length) notes.push([...p.cycle, p.cycle[0]].map(refPath).join(' → '));
     else if (p.ref || conflictReasons[p.reason]) notes.push([p.ref && refPath(p.ref), conflictReasons[p.reason]].filter(Boolean).join('：'));
+    if (['existing-angle','invariant-angle'].includes(p.reason)) notes.push(`要求 ${degrees(p.required)}，已有 ${degrees(p.available)}`);
     if (p.reason === 'fixed-length') notes.push(`目标距离 ${format(p.required)}，固定长度 ${format(p.available)}`);
-    const constraints = p.constraints?.filter(c => c.kind !== 'length' || ['fixed-length', 'no-local-freedom'].includes(p.reason));
+    const constraints = p.constraints?.filter(c => c.kind !== 'length' || ['fixed-length', 'no-local-freedom','unequal-fixed-lengths','unequal-target-lengths'].includes(p.reason));
     if (constraints?.length) notes.push('相关尺寸：' + constraints.map(c => {
+      if (c.kind==='equalLength') return `等长（${c.refs.map(refPath).join('、')}）`;
       const refs = c.base ? `${refPath(c.ref)}–${refPath(c.base)}` : refPath(c.ref);
       return `${refs} ${constraintNames[c.kind]} ${c.kind === 'length' ? format(c.value) : degrees(c.value)}`;
     }).join('；'));
     return notes.join('。');
   };
-  if (params.attempts) return [head, ...params.attempts.map((a, i) => `尝试 ${i+1}（以 ${refPath(a.base[1])} 为基准）：${describe(a)}`)].join('\n');
   return [head, describe(params)].filter(Boolean).join('\n');
 }
 function report(text, failed = false) {
@@ -57,7 +62,6 @@ function act(name, ...args) {
   if (!result.ok) report(conflictText(result), true);
   else if (result.info === 'I-NOOP-ROOT-SEGMENT') report('首层线段没有可双击切换的零位面视图。');
   else if (result.warning) report('已停在可达边界：' + conflictText(result.warning));
-  else if (result.data?.adjusted?.length) report('已更新骨架；联动 ' + result.data.adjusted.map(a => `${refPath(a.ref)} 自由折角 → ${degrees(a.to)}`).join('；'));
   else if (result.effects.includes('model')) report('已更新骨架');
   else if ($('status').classList.contains('error')) report('就绪');
   return result;
@@ -116,10 +120,10 @@ function drawDimensions(ordered) {
     if (!p.parent) continue;
     const parent = getPoint(p.parent), {r, a, b} = p.params;
     ink = accents(p.ref, parent.ref);
-    if (r.kind === 'dim') {
+    if (r.kind === 'dim' || p.equalLengths.length) {
       const from = project(parent.position), to = project(p.position), mid = mul(add(from, to), .5);
       const [x, y] = sub(to, from), length = Math.hypot(x, y);
-      label(format(r.value), length < EPS ? [mid[0] + 14, mid[1] + 13] : [mid[0] + 10*y/length, mid[1] - 10*x/length]);
+      label((p.equalLengths.length ? '= ' : '') + format(r.value), length < EPS ? [mid[0] + 14, mid[1] + 13] : [mid[0] + 10*y/length, mid[1] - 10*x/length]);
     }
     if (a.kind === 'dim') arc(parent, mul(parent.frame[2], -1), p.frame[2], PI - a.value, 23);
     if (b.kind === 'dim') {
@@ -350,7 +354,7 @@ function editForm(label, value, numeric, at, action) {
   editValue.value = value; $('editMessage').textContent = '';
   show(editor, at); editValue.focus(); editValue.select();
 }
-const angleNames = {fold: '折角', sibling: '兄弟夹角', zero: '零位线角'};
+const angleNames = {fold: '折角', sibling: '兄弟夹角', space: '空间夹角', zero: '零位线角'};
 function context(hit, at) {
   closePopups();
   const ref = hit?.ref;
@@ -372,11 +376,17 @@ function context(hit, at) {
     return true;
   };
   if (segments.length === 2 && !guides.length) {
-    if (!angle(...segments.map(s => s.ref))) report('这两条线不是母子线段，也不共用母点。', true);
+    const [a,b]=segments.map(s=>s.ref);
+    angle(a,b);
+    item('等长',()=>act('rel.equalLength',a,b));
+    item('垂直',()=>act('rel.perpendicular',a,b));
+    item('平行（同向）',()=>act('rel.parallel',a,b,'same'));
+    item('平行（反向）',()=>act('rel.parallel',a,b,'opposite'));
   } else if (segments.length === 1 && guides.length === 1) {
     if (!angle(segments[0].ref, guides[0])) report('请选择该线段母点的零位线。', true);
   } else if (segments.length === 1 && !guides.length && (!ref || selected(ref))) {
     const seg = segments[0].ref, p = getPoint(seg[1]), {r, b} = p.params;
+    if (p.equalLengths.length) item('此线退出等长组',()=>act('rel.detachLength',seg));
     item('标注长度', () => editForm('线段长度', r.value, true, at, v => act('dim.setLength', seg, v)));
     if (r.kind === 'dim') item('解除长度约束', () => act('dim.remove', seg, 'r'));
     if (p.parent.path.length) {

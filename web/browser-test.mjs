@@ -252,6 +252,13 @@ try {
   await mouse.click(...at(await midpoint('O', 'A2')), {button: 'right'});
   assert.ok(await page.getByRole('button', {name:'标注折角', exact:true}).isHidden());
   assert.ok(await page.locator('#editor').isHidden());
+  for (const [label,field,expected] of [['垂直','pairs',Math.PI/2],['平行（反向）','pairs',Math.PI],['等长','equalLengths',null]]) {
+    await page.getByRole('button',{name:label,exact:true}).click();
+    const doc=await page.evaluate(()=>JSON.parse(Poge3D.run('file.save').data));
+    assert.deepEqual(doc[field], expected===null ? [[1,2]] : [{lines:[1,2],angle:expected}]);
+    await page.keyboard.press('Control+z');
+    await mouse.click(...at(await midpoint('O','A2')),{button:'right'});
+  }
   await page.getByRole('button', {name:'标注兄弟夹角', exact:true}).click();
   await page.locator('#editValue').fill('60');
   await page.locator('#editor button[type=submit]').click();
@@ -309,7 +316,7 @@ try {
   const beforeConflict = await snapshot();
   await page.locator('#editor button[type=submit]').click();
   assert.ok(await page.locator('#editor').isVisible());
-  assert.match(await page.locator('#editMessage').textContent(), /尝试 1（以 A2 为基准）.*相关尺寸.*母子折角/s);
+  assert.match(await page.locator('#editMessage').textContent(), /相关尺寸.*母子折角/s);
   assert.deepEqual(await snapshot(), beforeConflict);
 
   await page.evaluate(() => {
