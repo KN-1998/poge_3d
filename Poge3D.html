@@ -1,0 +1,846 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Poge3D · 骨架工作台</title>
+<style>:root{color-scheme:light;font:14px/1.4 "Segoe UI","Microsoft YaHei",system-ui,sans-serif;color:#243743;background:#f7f9fa;--accent:#166879;--border:#d6e0e4;--muted:#536875}
+*{box-sizing:border-box}body{margin:0;height:100dvh;display:grid;grid-template-rows:auto auto minmax(0,1fr) auto;overflow:hidden}button,input{font:inherit}button{border:1px solid transparent;background:transparent;color:inherit;border-radius:5px;padding:6px 9px;cursor:pointer;white-space:nowrap}button:hover:not(:disabled){background:#e8f0f3}button:focus-visible,input:focus-visible{outline:2px solid #297e92;outline-offset:1px}button:disabled{opacity:.42;cursor:default}button[aria-pressed=true]{color:#12566a;border-color:#9dc4cd;background:#dbedf1;font-weight:600}
+header,.toolbar,footer{display:flex;align-items:center;gap:10px;min-width:0;padding:7px 13px;border-bottom:1px solid var(--border)}header{justify-content:space-between;background:#fff}header nav,.brand{display:flex;align-items:center;gap:6px}.brand strong{font-size:17px;letter-spacing:.02em}.product{color:var(--muted);border-left:1px solid var(--border);padding-left:8px;margin-left:3px}.logo{color:white;background:#164758;border-radius:6px;width:25px;height:25px;display:grid;place-items:center;font-size:20px}.toolbar{flex-wrap:wrap;gap:5px}.toolbar>div{display:flex;gap:2px}.toolbar>div+div{border-left:1px solid var(--border);padding-left:5px}
+main{display:grid;grid-template-columns:218px minmax(0,1fr);min-height:0}aside{background:#fff;border-right:1px solid var(--border);display:grid;grid-template-rows:auto minmax(0,1fr) auto;min-height:0;min-width:0}.side-title,.properties{padding:10px 12px}.side-title{display:flex;justify-content:space-between;border-bottom:1px solid #e5ecef}.side-title span,.empty,.checks,.details small{font-size:12px;color:var(--muted)}#tree{overflow:auto;padding:6px}.tree-row{display:block;width:100%;text-align:left;overflow:hidden;text-overflow:ellipsis}.tree-row small{color:var(--muted);margin-left:6px}.empty{margin:6px}.properties{border-top:1px solid var(--border)}#dimensions{min-height:37px;padding:3px 0;color:var(--muted);overflow-wrap:anywhere}.details{display:flex;gap:2px;flex-wrap:wrap}.details button{border-color:var(--border);padding:3px 6px;color:#204b58}.checks{display:flex;flex-wrap:wrap;align-items:center;gap:7px}.checks input{accent-color:var(--accent);vertical-align:middle}
+#stage{position:relative;overflow:hidden;background:#f2f7f9;min-width:0;min-height:0}canvas{width:100%;height:100%;display:block;touch-action:none;cursor:crosshair}canvas[data-tool=select]{cursor:default}canvas[data-navigation=true]{cursor:grabbing}.view,.controls{position:absolute;color:#4a646f;pointer-events:none;border:1px solid #d7e4e9;border-radius:5px;background:#faffffed;padding:5px 8px;font-size:12px}.view{top:11px;left:11px}.view i{display:inline-block;width:6px;height:6px;border-radius:50%;background:#2d8292;margin-right:6px;vertical-align:1px}.controls{right:10px;bottom:10px}#intro{position:absolute;top:50%;left:50%;transform:translate(-50%,-52%);text-align:center;width:min(92%,330px);pointer-events:none;color:#3b535d}#intro strong{display:block;font-size:20px;margin-bottom:7px}#intro span{font-size:13px;color:#4a636f}
+.menu{position:absolute;background:white;border:1px solid #b8ccd4;border-radius:7px;padding:6px;box-shadow:0 10px 26px #1d34442b;max-width:calc(100% - 12px);max-height:calc(100% - 12px);overflow:auto;z-index:1}.menu[hidden],#intro[hidden]{display:none}#menu button{display:block;width:100%;text-align:left}.menu label{display:block;font-weight:600;margin:2px 2px 5px}.menu input{border:1px solid #9eb6bf;border-radius:4px;width:100%;padding:4px 6px}.menu div{text-align:right;margin-top:3px}.menu button[type=submit]{background:#176475;color:white}#editor{width:220px}#editMessage{display:block;color:#a32b28;overflow-wrap:anywhere}
+footer{justify-content:space-between;border-bottom:0;border-top:1px solid var(--border);font-size:12px;color:var(--muted);overflow:hidden}#status{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#status.error{color:#9d2825}#measurement{white-space:nowrap}
+@media(max-width:650px){main{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}aside{grid-row:2;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);height:120px;border:0;border-top:1px solid var(--border)}.side-title{grid-column:1;padding:4px 8px}#tree{grid-column:1;grid-row:2}.properties{grid-area:1/2/3/3;border:0;border-left:1px solid var(--border);padding:5px 8px;overflow:auto}header,.toolbar,footer{padding-inline:6px}.brand .product{display:none}.controls{display:none}.toolbar button{padding:4px 6px}}</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="logo" aria-hidden="true">◇</span><strong>Poge3D</strong><span class="product">骨架工作台</span></div>
+  <nav aria-label="文件"><button id="new">新建</button><button id="open">打开</button><button id="save">保存 JSON</button></nav>
+  <input id="file" type="file" accept=".json,application/json" hidden>
+</header>
+<div class="toolbar" aria-label="工具">
+  <div><button id="draw" aria-pressed="true" title="画线 (L)">╱　画线</button><button id="select" aria-pressed="false" title="选择 (V)">↖　选择</button></div>
+  <div><button id="undo" title="撤销 (Ctrl+Z)">↶　撤销</button><button id="redo" title="重做 (Ctrl+Y)">↷　重做</button></div>
+  <div><button id="fit" title="适合窗口 (F)">⌗　适合窗口</button><button id="base">基面</button><button id="zero">零位面</button></div>
+</div>
+<main>
+  <aside aria-label="骨架结构">
+    <div class="side-title"><strong>结构树</strong><span id="count">0 点</span></div>
+    <div id="tree"></div>
+    <section class="properties" aria-label="尺寸和参考显示">
+      <strong>尺寸</strong><div id="dimensions"></div>
+      <div class="checks"><label><input type="checkbox" id="zeroLine" checked> 零度线</label><label><input type="checkbox" id="rightAngle" checked> 直角标记</label></div>
+    </section>
+  </aside>
+  <section id="stage" aria-label="骨架画布">
+    <canvas id="canvas" aria-label="骨架绘图区域"></canvas>
+    <div class="view"><i></i><span id="viewName">三维视图</span></div>
+    <div id="intro"><strong>拖出第一条线</strong><span>在空白处按住左键拖动，松开后生成原点与线段。</span></div>
+    <div id="menu" class="menu" hidden></div>
+    <form id="editor" class="menu" hidden><label id="editLabel" for="editValue"></label><input id="editValue" required><small id="editMessage"></small><div><button type="button" id="cancel">取消</button><button type="submit">应用</button></div></form>
+    <div class="controls">中键旋转　Ctrl + 中键平移　滚轮缩放</div>
+  </section>
+</main>
+<footer><span id="status" role="status">就绪</span><span id="measurement">未设基准长度</span></footer>
+<script>
+'use strict';
+// Relative geometry and the shared action registry. Frames use column vectors.
+const PI = Math.PI, TAU = 2 * PI, EPS = 1e-12, ANGLE = 1e-11;
+const X = [1, 0, 0], Y = [0, 1, 0], Z = [0, 0, 1], O = [0, 0, 0], I = [X, Y, Z];
+const add = (a, b) => a.map((v, i) => v + b[i]);
+const sub = (a, b) => a.map((v, i) => v - b[i]);
+const mul = (a, s) => a.map(v => v * s);
+const dot = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0);
+const cross = ([x, y, z], [a, b, c]) => [y*c-z*b, z*a-x*c, x*b-y*a];
+const norm = a => Math.hypot(...a);
+const unit = a => mul(a, 1 / norm(a));
+const world = (f, v) => add(add(mul(f[0], v[0]), mul(f[1], v[1])), mul(f[2], v[2]));
+const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
+const wrap = v => v < 0 ? (v % TAU + TAU) % TAU : v % TAU || 0;
+const rotate = (v, axis, a) => add(add(mul(v, Math.cos(a)), mul(cross(axis, v), Math.sin(a))), mul(axis, dot(axis, v) * (1 - Math.cos(a))));
+const slots = ['r', 'a', 'b'];
+const finite = Number.isFinite;
+const vector = (v, size) => Array.isArray(v) && v.length === size && v.every(finite);
+const assert = (condition, code, params = {}) => { if (!condition) throw { code, params }; };
+const serialize = JSON.stringify;
+const point = ref => ({ t: 'point', ref });
+const root = () => ({ id: 0, parent: null, name: 'O', label: 'O', issued: 0 });
+const empty = () => ({ format: 'Poge3D.skeleton/1', nextId: 1, nodes: [] });
+const front = () => ({ mode: '3d', frame: [X, Z, mul(Y, -1)], center: O, scale: 4, target: null });
+const param = (value, kind = 'free') => ({ kind, value });
+
+function relative(frame, a, b) {
+  const c = Math.cos(a), s = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b);
+  return [[cb*c, sb*c, -s], [-sb, cb, 0], [cb*s, sb*s, c]].map(v => world(frame, v));
+}
+
+function inverse(parent, p, previousB = 0) {
+  assert(vector(p, 3), 'E-RANGE', { slot: 'end' });
+  const [x, y, z] = parent.f.map(axis => dot(axis, sub(p, parent.p)));
+  const rho = Math.hypot(x, y), r = Math.hypot(rho, z);
+  assert(finite(r) && r >= EPS, 'E-RANGE', { slot: 'r' });
+  return [r, Math.atan2(rho, z), rho > EPS ? wrap(Math.atan2(y, x)) : previousB];
+}
+
+function depthName(depth, number) {
+  let letter = '';
+  while (depth) {
+    depth--;
+    letter = String.fromCharCode(65 + depth % 26) + letter;
+    depth = Math.floor(depth / 26);
+  }
+  return letter + number;
+}
+
+function evaluate(model) {
+  const cache = new Map();
+  for (const n of model.nodes) {
+    if (n.id === 0) { cache.set(0, { n, p: O, f: I, ref: { path: [] } }); continue; }
+    const parent = cache.get(n.parent);
+    const f = relative(parent.f, n.a.value, n.b.value);
+    const p = add(parent.p, mul(f[2], n.r.value));
+    assert(vector(p, 3), 'E-RANGE', { slot: 'position' });
+    cache.set(n.id, { n, p, f, ref: { path: [...parent.ref.path, n.name] } });
+  }
+  return cache;
+}
+
+function validateDocument(input) {
+  let doc;
+  try { doc = typeof input === 'string' ? JSON.parse(input) : input; }
+  catch { assert(false, 'E-FORMAT'); }
+  assert(doc?.format === empty().format && Array.isArray(doc.nodes) && Number.isSafeInteger(doc.nextId) && doc.nextId >= 1, 'E-FORMAT');
+  const parents = new Map(), names = new Set();
+  let last = -1;
+  const nodes = doc.nodes.map(n => {
+    assert(n && Number.isSafeInteger(n.id) && n.id > last && n.id < doc.nextId && Number.isSafeInteger(n.issued) && n.issued >= 0, 'E-FORMAT');
+    last = n.id;
+    if (n.id === 0) {
+      assert(n.parent === null && n.name === 'O' && n.label === 'O', 'E-FORMAT');
+      parents.set(0, { depth: 0, issued: n.issued });
+      return { ...root(), issued: n.issued };
+    }
+    const parent = parents.get(n.parent);
+    assert(parent && typeof n.name === 'string' && typeof n.label === 'string' && Boolean(n.label.trim()), 'E-FORMAT');
+    const number = Number(n.name.match(/\d+$/)?.[0]);
+    const key = serialize([n.parent, n.label]), autoKey = serialize([n.parent, n.name]);
+    assert(Number.isSafeInteger(number) && number > 0 && number <= parent.issued && n.name === depthName(parent.depth + 1, number) && !names.has(key + ':label') && !names.has(autoKey + ':id'), 'E-FORMAT');
+    names.add(key + ':label'); names.add(autoKey + ':id');
+    parents.set(n.id, { depth: parent.depth + 1, issued: n.issued });
+    const clean = { id: n.id, parent: n.parent, name: n.name, label: n.label, issued: n.issued };
+    for (const slot of slots) {
+      const value = n[slot]?.value, kind = n[slot]?.kind;
+      assert(['free', 'dim'].includes(kind) && finite(value) && (slot === 'r' ? value >= EPS : value >= 0 && (slot === 'a' ? value <= PI : value < TAU)), 'E-FORMAT', { slot });
+      clean[slot] = param(value, kind);
+    }
+    return clean;
+  });
+  return { format: doc.format, nextId: doc.nextId, nodes };
+}
+
+function createWorkbench() {
+  let model = empty(), cache = evaluate(model), index = new Map(), view = front();
+  let tool = 'draw', selection = [], viewport = [1, 1], display = { zeroLine: true, rightAngle: true };
+  const undo = [], redo = [], listeners = new Set(), actions = new Map();
+  const bind = (name, type, run) => actions.set(name, { type, run });
+  const command = (name, run) => bind(name, 'model', run);
+  const session = (name, run) => bind(name, 'session', run);
+  const camera = (name, run) => bind(name, 'view', run);
+  const unsupported = (names, reason) => names.split(' ').forEach(name => actions.set(name, { type: 'unsupported', reason }));
+  const get = ref => {
+    const entry = Array.isArray(ref?.path) && index.get(serialize(ref.path));
+    assert(entry, 'E-NOTFOUND', { ref });
+    return entry;
+  };
+  const segment = ref => {
+    assert(Array.isArray(ref) && ref.length === 2, 'E-PRECOND', { need: 'segment' });
+    const [parent, child] = ref.map(get);
+    assert(child.n.parent === parent.n.id, 'E-PRECOND', { need: 'parent-child' });
+    return child;
+  };
+  const segRef = entry => [cache.get(entry.n.parent).ref, entry.ref];
+  const marker = entry => ({ t: 'marker', id: `${entry.n.id}:a` });
+  const rightAngle = n => n.a?.kind === 'dim' && Math.abs(n.a.value - PI / 2) < ANGLE;
+  const selectedPoint = ref => selection.some(item => item.t === 'point' && serialize(item.ref) === serialize(ref));
+  const refValue = object => {
+    if (object?.t === 'point') return point(get(object.ref).ref);
+    if (object?.t === 'segment') return { t: 'segment', ref: segRef(segment(object.ref)) };
+    if (object?.t === 'marker') {
+      const entry = [...cache.values()].find(e => rightAngle(e.n) && marker(e).id === object.id);
+      assert(entry && display.rightAngle, 'E-NOTFOUND', { ref: object });
+      return marker(entry);
+    }
+    assert(false, 'E-PRECOND', { need: 'selectable-reference' });
+  };
+  const isChild = (entry, parent) => parent.ref.path.every((part, i) => entry.ref.path[i] === part);
+  const project = (p, cameraState = view) => {
+    const delta = sub(p, cameraState.center), [x, y, z] = cameraState.frame;
+    const [w, h] = viewport;
+    return [w/2 + dot(x, delta)*cameraState.scale, h/2 - dot(y, delta)*cameraState.scale, dot(z, delta)];
+  };
+  const onScreenPlane = (at, p, cameraState = view) => {
+    const [x, y] = cameraState.frame, [px, py] = project(p, cameraState);
+    return add(p, add(mul(x, (at[0]-px)/cameraState.scale), mul(y, (py-at[1])/cameraState.scale)));
+  };
+  function base(entry) {
+    assert(entry.n.id !== 0, 'E-NO-BASEPLANE');
+    return { ...view, mode: 'base', frame: entry.f, center: entry.p, target: entry.n.id };
+  }
+  function addPoint(draft, parent, values) {
+    const storedParent = draft.nodes.find(n => n.id === parent.n.id);
+    const taken = new Set(draft.nodes.filter(n => n.parent === storedParent.id).flatMap(n => [n.name, n.label]));
+    let name;
+    do { name = depthName(parent.ref.path.length + 1, ++storedParent.issued); } while (taken.has(name));
+    const [r, a, b] = values;
+    draft.nodes.push({ id: draft.nextId++, parent: parent.n.id, name, label: name, issued: 0, r: param(r), a: param(a), b: param(b) });
+    return { path: [...parent.ref.path, name] };
+  }
+  const withDraft = (draft, entry) => draft.nodes.find(n => n.id === entry.n.id);
+  const requireDraw = () => assert(tool === 'draw', 'E-PRECOND', { need: 'draw-tool' });
+  function drawStart(draft, end) {
+    requireDraw();
+    assert(!draft.nodes.length, 'E-PRECOND', { need: 'empty-model' });
+    let nextView;
+    if (vector(end?.from, 2) && vector(end?.at, 2)) {
+      // Re-express the empty drawing plane as canonical XZ. No pose enters the file.
+      nextView = { ...front(), scale: view.scale };
+      nextView.center = mul(onScreenPlane(end.from, O, nextView), -1);
+      end = onScreenPlane(end.at, O, nextView);
+    }
+    const parent = { n: root(), p: O, f: I, ref: { path: [] } };
+    draft.nodes.push(parent.n);
+    return { data: addPoint(draft, parent, inverse(parent, end)), nextView };
+  }
+  command('draw.start', drawStart);
+  command('draw.extend', (draft, parentRef, end) => {
+    requireDraw();
+    const parent = get(parentRef), nextView = parent.n.id ? base(parent) : view;
+    if (vector(end?.at, 2)) end = onScreenPlane(end.at, parent.p, nextView);
+    const values = inverse(parent, end);
+    if (parent.n.id) {
+      assert(Math.abs(values[1] - PI/2) <= ANGLE, 'E-PRECOND', { need: 'point-on-parent-base-plane' });
+      values[1] = PI/2;
+    }
+    const data = addPoint(draft, parent, values);
+    if (parent.n.id) draft.nodes.at(-1).a = param(PI/2, 'dim');
+    return { data, nextView };
+  });
+  function dimension(draft, entry, slot, value) {
+    assert(finite(value) && (slot === 'r' ? value >= EPS : slot === 'a' ? value >= 0 && value <= PI : true), 'E-RANGE', { slot, got: value });
+    withDraft(draft, entry)[slot] = param(slot === 'b' ? wrap(value) : value, 'dim');
+    return { data: { ref: segRef(entry), slot } };
+  }
+  command('dim.setLength', (draft, ref, v) => dimension(draft, segment(ref), 'r', v));
+  command('dim.setDihedral', (draft, ref, v) => {
+    const entry = segment(ref);
+    assert(entry.n.parent !== 0, 'E-PRECOND', { need: 'parent-segment' });
+    return dimension(draft, entry, 'b', v);
+  });
+  command('dim.setAngle', (draft, first, second, v) => {
+    const a = segment(first), b = segment(second);
+    assert(finite(v) && v >= 0 && v <= PI, 'E-RANGE', { slot: 'angle' });
+    if (b.n.parent === a.n.id || a.n.parent === b.n.id) return dimension(draft, b.n.parent === a.n.id ? b : a, 'a', PI - v);
+    assert(a !== b && a.n.parent === b.n.parent, 'E-PRECOND', { need: 'adjacent-or-sibling-segments' });
+    assert(false, 'E-UNSUPPORTED', { reason: 'sibling-angle' });
+  });
+  command('rel.remove', (draft, ref) => {
+    const valid = refValue(ref);
+    assert(valid.t === 'marker', 'E-UNSUPPORTED', { reason: 'relation-kind' });
+    const n = draft.nodes.find(n => `${n.id}:a` === valid.id);
+    n.a = param(n.a.value);
+    return { data: valid };
+  });
+  command('edit.delete', (draft, object) => {
+    const ref = refValue(object);
+    assert(ref.t !== 'marker', 'E-PRECOND', { need: 'point-or-segment' });
+    const target = ref.t === 'point' ? get(ref.ref) : segment(ref.ref);
+    assert(target.n.id !== 0, 'E-ROOT');
+    draft.nodes = draft.nodes.filter(n => !isChild(cache.get(n.id), target));
+    return { data: target.ref };
+  });
+  command('edit.move', (draft, targets, to) => {
+    assert(Array.isArray(targets) && targets.length, 'E-PRECOND', { need: 'move-targets' });
+    const entries = [...new Set(targets.map(get))];
+    assert(entries.every(e => e.n.id !== 0), 'E-LOCKED', { reason: 'root' });
+    const roots = entries.filter(entry => !entries.some(other => other !== entry && isChild(entry, other)));
+    assert(roots.length === 1, 'E-UNSUPPORTED', { reason: 'multiple-selection-roots' });
+    const entry = roots[0], n = withDraft(draft, entry);
+    const values = inverse(cache.get(n.parent), to, n.b.value);
+    slots.forEach((slot, i) => {
+      const old = n[slot].value;
+      const delta = Math.abs(values[i] - old);
+      const difference = slot === 'b' ? Math.min(delta, TAU - delta) : delta;
+      const tolerance = slot === 'r' ? 1e-8 : ANGLE;
+      assert(n[slot].kind === 'free' || difference <= tolerance, 'E-LOCKED', { slot });
+      if (n[slot].kind === 'free' && difference > tolerance) n[slot] = param(values[i]);
+    });
+    return { data: entry.ref };
+  });
+  command('label.rename', (draft, ref, label) => {
+    const entry = get(ref);
+    assert(entry.n.id && selectedPoint(entry.ref) && typeof label === 'string' && label.trim(), 'E-PRECOND', { need: 'selected-point-and-label' });
+    assert(!draft.nodes.some(n => n.parent === entry.n.parent && n.id !== entry.n.id && n.label === label.trim()), 'E-LABEL-DUP', { label });
+    withDraft(draft, entry).label = label.trim();
+    return { data: entry.ref };
+  });
+  actions.set('edit.relabel', actions.get('label.rename'));
+  command('file.open', (_, input) => ({ document: validateDocument(input), reset: true }));
+  command('file.new', () => ({ document: empty(), reset: true }));
+  bind('file.save', 'query', () => serialize(model, null, 2));
+  session('tool.set', value => {
+    assert(['draw', 'select'].includes(value), 'E-PRECOND', { need: 'tool' });
+    tool = value;
+  });
+  session('select.set', ref => { selection = [refValue(ref)]; });
+  session('select.toggle', ref => {
+    const valid = refValue(ref), i = selection.findIndex(item => serialize(item) === serialize(valid));
+    if (i < 0) selection.push(valid); else selection.splice(i, 1);
+  });
+  session('select.clear', () => { selection = []; });
+  session('select.subtree', ref => {
+    const entry = get(ref);
+    selection = [...cache.values()].filter(e => isChild(e, entry)).map(e => point(e.ref));
+  });
+  session('select.box', rect => {
+    const { x0, y0, x1, y1 } = rect ?? {};
+    assert([x0, y0, x1, y1].every(finite), 'E-RANGE', { slot: 'box' });
+    selection = [...cache.values()].filter(e => {
+      const [x, y] = project(e.p);
+      return x >= Math.min(x0, x1) && x <= Math.max(x0, x1) && y >= Math.min(y0, y1) && y <= Math.max(y0, y1);
+    }).map(e => point(e.ref));
+  });
+  for (const name of Object.keys(display)) session(`display.${name}`, on => {
+    assert(typeof on === 'boolean', 'E-PRECOND', { need: 'boolean' });
+    display[name] = on;
+    if (name === 'rightAngle' && !on) selection = selection.filter(ref => ref.t !== 'marker');
+  });
+  camera('view.toBase', ref => { view = base(get(ref)); });
+  camera('view.toZero', ref => {
+    const entry = segment(ref);
+    if (!entry.n.parent) return { info: 'I-NOOP-ROOT-SEGMENT' };
+    const [x, y, z] = entry.f;
+    view = { ...view, mode: 'zero', frame: [z, x, y], center: entry.p, target: entry.n.id };
+  });
+  camera('view.orbit', d => {
+    assert(finite(d?.dyaw) && finite(d?.dpitch), 'E-RANGE', { slot: 'orbit' });
+    const [x, y] = view.frame;
+    const yaw = v => rotate(v, y, d.dyaw);
+    view = { ...view, mode: '3d', frame: view.frame.map(v => rotate(yaw(v), yaw(x), d.dpitch)) };
+  });
+  camera('view.pan', d => {
+    assert(finite(d?.dx) && finite(d?.dy), 'E-RANGE', { slot: 'pan' });
+    view = { ...view, center: onScreenPlane([viewport[0]/2 - d.dx, viewport[1]/2 - d.dy], view.center) };
+  });
+  camera('view.zoom', (factor, at = viewport.map(v => v/2)) => {
+    assert(finite(factor) && factor > 0 && vector(at, 2), 'E-RANGE', { slot: 'zoom' });
+    const next = { ...view, scale: clamp(view.scale * factor, .00001, 100000) };
+    next.center = add(view.center, sub(onScreenPlane(at, view.center), onScreenPlane(at, view.center, next)));
+    view = next;
+  });
+  camera('view.fit', () => {
+    if (!cache.size) { view = front(); return; }
+    const low = [Infinity, Infinity, Infinity], high = low.map(v => -v);
+    for (const e of cache.values()) view.frame.forEach((axis, i) => {
+      const value = dot(e.p, axis);
+      low[i] = Math.min(low[i], value); high[i] = Math.max(high[i], value);
+    });
+    const span = sub(high, low), scale = Math.min(...viewport.map((v, i) => .75 * v / (span[i] || EPS)));
+    view = { ...view, center: world(view.frame, mul(add(low, high), .5)), scale: clamp(scale, .00001, 100000) };
+  });
+  unsupported('draw.connect edit.disconnect', 'cross-tree-edges-deferred');
+  unsupported('dim.setSibDist rel.add merge.do merge.undo fix.set fix.clear edit.reparent edit.mirror edit.rotateCopy', 'constraint-or-structure-not-implemented');
+  unsupported('prompt.accept prompt.dismiss', 'suggestions-not-implemented');
+  unsupported('draw.arc face.create face.auto face.select edge.split point.materialize file.export', 'future-block');
+
+  function install(next, solved) {
+    model = next; cache = solved;
+    index = new Map([...cache.values()].map(e => [serialize(e.ref.path), e]));
+    selection = selection.filter(ref => { try { refValue(ref); return true; } catch { return false; } });
+    const target = cache.get(view.target);
+    if (view.target !== null && !target) view = { ...view, mode: '3d', target: null };
+    if (target && view.mode === 'base') view = { ...view, frame: target.f };
+    if (target && view.mode === 'zero') view = { ...view, frame: [target.f[2], target.f[0], target.f[1]] };
+  }
+  function restore(from, into) {
+    assert(from.length, 'E-PRECOND', { need: 'history' });
+    const next = from.pop();
+    into.push({ model, cache });
+    install(next.model, next.cache);
+  }
+  bind('history.undo', 'history', () => restore(undo, redo));
+  bind('history.redo', 'history', () => restore(redo, undo));
+
+  function run(name, ...args) {
+    let result;
+    try {
+      const action = actions.get(name);
+      assert(action, 'E-NOTFOUND', { action: name });
+      assert(action.type !== 'unsupported', 'E-UNSUPPORTED', { action: name, reason: action.reason });
+      let data, info, effects = [action.type];
+      if (action.type === 'model') {
+        const draft = structuredClone(model), change = action.run(draft, ...args);
+        const next = change.document ?? draft;
+        data = change.data; info = change.info;
+        const changed = serialize(next) !== serialize(model);
+        effects = [];
+        if (changed || change.reset) {
+          const solved = evaluate(next);
+          if (changed) { undo.push({ model, cache }); redo.length = 0; }
+          if (change.nextView) view = change.nextView;
+          if (change.reset) { selection = []; view = front(); tool = 'draw'; }
+          install(next, solved);
+          effects = ['model', 'cache'];
+          if (change.reset && cache.size) actions.get('view.fit').run();
+        }
+      } else if (action.type === 'query') { data = action.run(...args); effects = []; }
+      else { const outcome = action.run(...args); info = outcome?.info; if (action.type === 'history') effects = ['model', 'cache']; }
+      result = { ok: true, data: data ?? null, effects, ...(info ? { info } : {}) };
+    } catch (error) {
+      if (!error?.code) console.error(error);
+      return { ok: false, code: error?.code ?? 'E-INTERNAL', params: error?.params ?? {} };
+    }
+    if (result.effects.length) for (const listener of listeners) listener();
+    return result;
+  }
+  function snapshot() {
+    const points = [...cache.values()].map(e => ({ ref: e.ref, label: e.n.label, position: e.p, frame: e.f,
+      parent: e.n.parent === null ? null : cache.get(e.n.parent).ref,
+      params: e.n.id ? Object.fromEntries(slots.map(slot => [slot, e.n[slot]])) : null,
+      marker: display.rightAngle && rightAngle(e.n) ? marker(e) : null }));
+    return structuredClone({ points, baseLength: cache.get(1)?.n.r.kind === 'dim' ? cache.get(1).n.r.value : null,
+      view: { ...view, target: cache.get(view.target)?.ref ?? null }, display, selection, tool,
+      history: { undo: undo.length, redo: redo.length }, viewport });
+  }
+  const api = Object.freeze({ run, snapshot, actions: () => Object.fromEntries([...actions].map(([name, {type, reason}]) => [name, { type, ...(reason ? { reason } : {}) }])) });
+  return { api, subscribe: listener => listeners.add(listener), resize: size => { viewport = size; }, project, onScreenPlane };
+}
+
+const app = createWorkbench();
+window.Poge3D = app.api;
+const $ = id => document.getElementById(id);
+const canvas = $('canvas'), ctx = canvas.getContext('2d'), stage = $('stage');
+const menu = $('menu'), editor = $('editor'), editValue = $('editValue');
+const number = new Intl.NumberFormat('zh-CN', { maximumSignificantDigits: 7, useGrouping: false });
+const format = value => number.format(value);
+const key = ref => serialize(ref?.path ?? null);
+const same = (a, b) => key(a) === key(b);
+const refPath = ref => ref.path.join('.') || 'O';
+let state, byPath, picks, gesture, hover, formAction, multi = false, dpr = 1;
+let scheduled = false;
+
+const errors = {
+  'E-LOCKED': '目标受约束，拖动须保持现有尺寸。', 'E-ROOT': '原点不能删除。',
+  'E-NO-BASEPLANE': '原点没有可切换的基面。', 'E-RANGE': '数值或落点超出允许范围。',
+  'E-NOTFOUND': '找不到目标，或标记已隐藏。', 'E-PRECOND': '当前状态无法执行此操作。',
+  'E-NO-PARENT': '请从已有点开始画线。', 'E-FORMAT': '无法读取此骨架 JSON 文件。',
+  'E-LABEL-DUP': '同一母点下已使用该名称。', 'E-UNSUPPORTED': '本版尚未实现这个动作。',
+  'E-INTERNAL': '执行出错。'
+};
+function report(text, failed = false) {
+  $('status').textContent = text;
+  $('status').classList.toggle('error', failed);
+}
+function act(name, ...args) {
+  const result = app.api.run(name, ...args);
+  if (!result.ok) report(errors[result.code] ?? result.code, true);
+  else if (result.info === 'I-NOOP-ROOT-SEGMENT') report('首层线段没有可双击切换的零位面视图。');
+  else if (result.effects.includes('model')) report('已更新骨架');
+  else if ($('status').classList.contains('error')) report('就绪');
+  return result;
+}
+const selected = ref => state.selection.some(item => serialize(item) === serialize(ref));
+const project = p => app.project(p);
+const stroke = (points, color, width = 1, dash = []) => {
+  ctx.beginPath();
+  points.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+  ctx.strokeStyle = color; ctx.lineWidth = width; ctx.setLineDash(dash); ctx.stroke(); ctx.setLineDash([]);
+};
+function dotAt([x, y], radius, color, border) {
+  ctx.beginPath(); ctx.arc(x, y, radius, 0, TAU); ctx.fillStyle = color; ctx.fill();
+  if (border) { ctx.strokeStyle = border; ctx.lineWidth = 1.3; ctx.stroke(); }
+}
+function textAt(text, [x, y], color, size = 12) {
+  ctx.font = `${size}px "Segoe UI", "Microsoft YaHei", sans-serif`;
+  ctx.fillStyle = color; ctx.fillText(text, x, y);
+  return ctx.measureText(text).width;
+}
+const getPoint = ref => byPath.get(key(ref));
+const segOf = p => [p.parent, p.ref];
+function safeSegment(pointData) {
+  if (!pointData?.parent) return null;
+  return { t: 'segment', ref: segOf(pointData) };
+}
+function markerShape(a, b) {
+  const origin = project(a.position), incoming = a.frame[2], outgoing = b.frame[2];
+  const size = Math.min(14, a.params.r * state.view.scale * .28, b.params.r * state.view.scale * .35);
+  const projected = axis => sub(project(add(a.position, axis)), origin).slice(0, 2);
+  const edge = projected(outgoing), back = projected(mul(incoming, -1));
+  if (norm(edge) < EPS || size < 2) return null;
+  const u = mul(unit(edge), size);
+  const v = norm(back) > state.view.scale * .3 ? mul(unit(back), size) : mul([-u[1], u[0]], .75);
+  return [add(origin.slice(0, 2), u), add(add(origin.slice(0, 2), u), v), add(origin.slice(0, 2), v)];
+}
+
+function drawScene() {
+  scheduled = false;
+  const [w, h] = state.viewport;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  const grid = 24;
+  ctx.fillStyle = '#cbdde4';
+  for (let x = grid; x < w; x += grid) for (let y = grid; y < h; y += grid) ctx.fillRect(x, y, 1, 1);
+  const current = getPoint(state.view.target);
+  if (current && state.view.mode !== 'zero') {
+    const { position: p, frame: [x, y] } = current;
+    const r = 75 / state.view.scale;
+    if (state.view.mode === '3d') {
+      const circle = Array.from({ length: 49 }, (_, i) => {
+        const a = i * TAU / 48;
+        return project(add(p, add(mul(x, r*Math.cos(a)), mul(y, r*Math.sin(a)))));
+      });
+      ctx.beginPath(); circle.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+      ctx.fillStyle = '#79bece33'; ctx.fill(); stroke(circle, '#9ebcc5');
+      const [px, py] = project(add(p, mul(x, r))); textAt('0 / 2π', [px+5, py-3], '#526a75', 11);
+    }
+    if (state.display.zeroLine) stroke([project(add(p, mul(x, -r))), project(add(p, mul(x, r)))], '#669ca9', 1, [4, 4]);
+  }
+  picks = { points: [], segments: [], markers: [], labels: [] };
+  const ordered = [...state.points].sort((a, b) => project(a.position)[2] - project(b.position)[2]);
+  for (const p of ordered) {
+    if (!p.parent) continue;
+    const parent = getPoint(p.parent), ref = safeSegment(p);
+    const line = [project(parent.position), project(p.position)];
+    const active = selected(ref) || (selected({ t: 'point', ref: p.ref }) && selected({ t: 'point', ref: p.parent }));
+    const over = serialize(hover?.ref) === serialize(ref);
+    stroke(line, active ? '#07677d' : over ? '#20889a' : '#527b8a', active || over ? 3 : 1.7);
+    picks.segments.push({ ref, line, point: p });
+    if (p.marker && parent.params) {
+      const line = markerShape(parent, p);
+      if (line) {
+        stroke(line, selected(p.marker) || serialize(hover?.ref) === serialize(p.marker) ? '#a25810' : '#548591', 1.55);
+        picks.markers.push({ ref: p.marker, line, point: p });
+      }
+    }
+  }
+  for (const p of ordered) {
+    const at = project(p.position), ref = { t: 'point', ref: p.ref };
+    const [x, y] = at, active = selected(ref), over = hover?.ref?.t === 'point' && same(hover.ref.ref, p.ref);
+    if (active || over) dotAt(at, 8, active ? '#a9d8e2' : '#cce7ec');
+    dotAt(at, active ? 4.3 : p.parent ? 3.8 : 4.7, active ? '#07596d' : '#fff', '#335b68');
+    if (x < -12 || x > w + 12 || y < -12 || y > h + 12) continue;
+    picks.points.push({ ref, at, point: p });
+    const width = textAt(p.label, [x+9, y-7], active ? '#07596d' : '#3b5663');
+    const auto = p.ref.path.at(-1) ?? 'O';
+    const extra = p.label !== auto ? textAt(` ${auto}`, [x+9+width, y-7], '#526d78', 10) : 0;
+    picks.labels.push({ active, point: p, box: [x+8, y-19, x+11+width+extra, y-3] });
+  }
+  if (gesture?.preview) stroke(gesture.preview, '#278496', 1.65, [5, 3]);
+  if (gesture?.box) {
+    const [a, b] = gesture.box;
+    ctx.fillStyle = '#6eb7c12e'; ctx.fillRect(a[0], a[1], b[0] - a[0], b[1] - a[1]);
+    stroke([a, [b[0], a[1]], b, [a[0], b[1]], a], '#298298', 1, [4, 2]);
+  }
+  // Orientation cue uses the same projection as the geometry.
+  const anchor = [34, h-32], origin = project(O);
+  for (const [label, axis, color] of [['X', X, '#a45a51'], ['Y', Y, '#4e7757'], ['Z', Z, '#5176a2']]) {
+    const d = sub(project(axis), origin).slice(0, 2);
+    if (norm(d) < state.view.scale * .15) continue;
+    const end = add(anchor, mul(d, 19 / state.view.scale));
+    stroke([anchor, end], color, 1.5); textAt(label, add(end, [3, -1]), color, 10);
+  }
+}
+const scheduleDraw = () => {
+  if (!scheduled) { scheduled = true; requestAnimationFrame(drawScene); }
+};
+function nearLine(at, a, b) {
+  a = a.slice(0, 2); b = b.slice(0, 2);
+  const v = sub(b, a), length = dot(v, v);
+  return length < EPS ? Infinity : norm(sub(at, add(a, mul(v, clamp(dot(sub(at, a), v)/length, 0, 1)))));
+}
+function hit(at, tolerance = 7) {
+  if (!picks) return null;
+  const [x, y] = at;
+  const label = picks.labels.findLast(({box: [x0, y0, x1, y1]}) => x >= x0 && x <= x1 && y >= y0 && y <= y1);
+  if (label) return label.active ? { ref: { t: 'label', ref: label.point.ref }, point: label.point } : { ref: { t: 'passive-label' } };
+  let best = tolerance, hit = null;
+  for (const p of picks.points) {
+    const distance = norm(sub(at, p.at));
+    if (distance <= best) { best = distance; hit = p; }
+  }
+  if (hit) return hit;
+  const find = (items, limit) => {
+    let best = limit, found = null;
+    for (const p of items) for (let i = 1; i < p.line.length; i++) {
+      const distance = nearLine(at, p.line[i-1], p.line[i]);
+      if (distance <= best) { best = distance; found = p; }
+    }
+    return found;
+  };
+  return find(picks.markers, 5) ?? find(picks.segments, 6);
+}
+
+function button(label, click, title) {
+  const b = document.createElement('button');
+  b.type = 'button'; b.textContent = label; b.onclick = click;
+  if (title) b.title = title;
+  return b;
+}
+function chosenSegment() {
+  const one = state.selection.length === 1 ? state.selection[0] : null;
+  if (one?.t === 'segment') return one;
+  if (one?.t === 'point') return safeSegment(getPoint(one.ref));
+  return null;
+}
+function renderPanels() {
+  const tree = $('tree'), dims = $('dimensions');
+  $('count').textContent = `${state.points.length} 点`;
+  $('intro').hidden = !!state.points.length || !!gesture?.moved;
+  $('draw').setAttribute('aria-pressed', state.tool === 'draw');
+  $('select').setAttribute('aria-pressed', state.tool === 'select');
+  canvas.dataset.tool = state.tool;
+  $('undo').disabled = !state.history.undo; $('redo').disabled = !state.history.redo;
+  const first = state.selection.find(ref => ref.t === 'point' && ref.ref.path.length);
+  const seg = chosenSegment();
+  $('base').disabled = !first; $('zero').disabled = !seg;
+  $('viewName').textContent = ({ '3d': '三维视图', base: '基面视图', zero: '零位面视图' })[state.view.mode];
+  for (const [name, on] of Object.entries(state.display)) $(name).checked = on;
+  $('measurement').textContent = state.baseLength === null ? '未设基准长度' : `基准长度  ${format(state.baseLength)}`;
+  tree.replaceChildren();
+  if (!state.points.length) {
+    const empty = document.createElement('p'); empty.className = 'empty'; empty.textContent = '尚无点'; tree.append(empty);
+  }
+  for (const p of state.points) {
+    const ref = { t: 'point', ref: p.ref };
+    const level = p.ref.path.length;
+    const row = button(`${level ? '∙' : '⊙'}  ${p.label}`, e => selectHit(ref, e.ctrlKey), refPath(p.ref));
+    row.className = 'tree-row'; row.style.paddingLeft = `${8 + Math.min(level, 8) * 11}px`;
+    row.setAttribute('aria-pressed', selected(ref));
+    const auto = p.ref.path.at(-1);
+    if (auto && p.label !== auto) { const id = document.createElement('small'); id.textContent = auto; row.append(id); }
+    row.ondblclick = () => act('view.toBase', p.ref);
+    row.oncontextmenu = e => {
+      e.preventDefault();
+      const rect = stage.getBoundingClientRect();
+      context({ ref, point: p }, [Math.max(12, e.clientX-rect.left), Math.max(12, e.clientY-rect.top)]);
+    };
+    tree.append(row);
+  }
+  dims.replaceChildren();
+  if (!seg) { dims.textContent = '选择线段以编辑'; return; }
+  const p = getPoint(seg.ref[1]), details = document.createElement('div');
+  const at = [18, 54]; details.className = 'details';
+  details.append(button(`长度 ${format(p.params.r.value)}`, () => editDimension(p, 'r', at)));
+  if (p.parent.path.length) {
+    details.append(button(`折角 ${format((PI-p.params.a.value)*180/PI)}°`, () => editDimension(p, 'a', at)));
+    details.append(button(`二面角 ${format(p.params.b.value*180/PI)}°`, () => editDimension(p, 'b', at)));
+  }
+  dims.append(details);
+}
+function update(panels = true) {
+  state = app.api.snapshot();
+  byPath = new Map(state.points.map(p => [key(p.ref), p]));
+  if (panels) renderPanels();
+  else {
+    $('viewName').textContent = ({ '3d': '三维视图', base: '基面视图', zero: '零位面视图' })[state.view.mode];
+    $('intro').hidden = !!state.points.length || !!gesture?.moved;
+  }
+  scheduleDraw();
+}
+app.subscribe(() => update(!gesture));
+new ResizeObserver(() => {
+  const { clientWidth: w, clientHeight: h } = canvas;
+  dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(w*dpr); canvas.height = Math.round(h*dpr);
+  app.resize([w, h]);
+  update(false);
+}).observe(canvas);
+
+function show(popup, at) {
+  popup.hidden = false;
+  popup.style.left = `${clamp(at[0], 6, Math.max(6, stage.clientWidth-popup.offsetWidth-6))}px`;
+  popup.style.top = `${clamp(at[1], 6, Math.max(6, stage.clientHeight-popup.offsetHeight-6))}px`;
+}
+const closePopups = () => { menu.hidden = true; editor.hidden = true; };
+function editForm(label, value, numeric, at, action) {
+  menu.hidden = true; formAction = action; $('editLabel').textContent = label;
+  editValue.type = numeric ? 'number' : 'text';
+  if (numeric) editValue.step = 'any';
+  editValue.value = value; $('editMessage').textContent = '';
+  show(editor, at); editValue.focus(); editValue.select();
+}
+function editDimension(p, slot, at) {
+  const ref = segOf(p);
+  if (slot === 'r') editForm('线段长度', p.params.r.value, true, at, v => act('dim.setLength', ref, v));
+  if (slot === 'a') editForm('折角（度）', (PI-p.params.a.value)*180/PI, true, at, v => act('dim.setAngle', segOf(getPoint(p.parent)), ref, v*PI/180));
+  if (slot === 'b') editForm('二面角（度）', p.params.b.value*180/PI, true, at, v => act('dim.setDihedral', ref, v*PI/180));
+}
+function remove(ref) {
+  if (ref) act(ref.t === 'marker' ? 'rel.remove' : 'edit.delete', ref);
+}
+function context(hit, at) {
+  closePopups();
+  const ref = hit?.ref;
+  if (ref?.t === 'label') {
+    if (ref.ref.path.length) editForm('点名', hit.point.label, false, at, v => act('label.rename', ref.ref, v));
+    return;
+  }
+  if (ref?.t === 'segment' && !multi && state.display.rightAngle && state.display.zeroLine) { editDimension(hit.point, 'r', at); return; }
+  if (ref?.t === 'point' && !multi) {
+    act('select.set', ref);
+    if (state.display.rightAngle && state.display.zeroLine) return;
+  }
+  menu.replaceChildren();
+  const item = (label, fn) => menu.append(button(label, () => { closePopups(); fn(); }));
+  if (!multi && ref?.t === 'segment') item('编辑长度', () => editDimension(hit.point, 'r', at));
+  if (ref?.t === 'marker') item('解除直角约束', () => remove(ref));
+  if (multi && state.selection.length === 2 && state.selection.every(r => r.t === 'segment')) {
+    const [first, second] = state.selection.map(r => getPoint(r.ref[1]));
+    if (same(second.parent, first.ref)) item('标注折角', () => editDimension(second, 'a', at));
+    else if (same(first.parent, second.ref)) item('标注折角', () => editDimension(first, 'a', at));
+  }
+  if (multi && state.selection.length === 1 && state.selection[0].t !== 'marker') {
+    const chosen = state.selection[0];
+    if (chosen.t !== 'point' || chosen.ref.path.length) item('删除所选分支', () => remove(chosen));
+  }
+  if (!state.display.zeroLine) item('恢复零度线', () => act('display.zeroLine', true));
+  if (!state.display.rightAngle) item('恢复直角标记', () => act('display.rightAngle', true));
+  if (menu.childElementCount) show(menu, at);
+}
+function selectHit(ref, toggle) {
+  if (['label', 'passive-label'].includes(ref?.t)) return;
+  multi = toggle || false;
+  if (toggle && ref) act('select.toggle', ref);
+  else if (ref?.t === 'point') act('select.subtree', ref.ref);
+  else if (ref) act('select.set', ref);
+  else act('select.clear');
+}
+const locationInCanvas = e => {
+  const r = canvas.getBoundingClientRect();
+  return [e.clientX-r.left, e.clientY-r.top];
+};
+const pointerHit = (e, at) => hit(at, e.pointerType === 'touch' ? 14 : 7);
+canvas.onpointerdown = e => {
+  if (e.button !== 0 && e.button !== 1) return;
+  e.preventDefault(); closePopups();
+  const at = locationInCanvas(e);
+  if (gesture) return;
+  const target = pointerHit(e, at);
+  gesture = { id: e.pointerId, button: e.button, at, last: at, target, ctrl: e.ctrlKey };
+  canvas.setPointerCapture(e.pointerId);
+  canvas.dataset.navigation = e.button === 1;
+};
+canvas.onpointermove = e => {
+  const at = locationInCanvas(e), g = gesture;
+  if (!g) {
+    const target = pointerHit(e, at);
+    if (serialize(target?.ref) !== serialize(hover?.ref)) { hover = target; scheduleDraw(); }
+    return;
+  }
+  if (g.id !== e.pointerId || (!g.moved && norm(sub(at, g.at)) < 4)) return;
+  const first = !g.moved;
+  g.moved = true;
+  if (g.button === 1) {
+    const [dx, dy] = sub(at, g.last);
+    if (e.ctrlKey) act('view.pan', { dx, dy });
+    else act('view.orbit', { dyaw: -dx * .008, dpitch: -dy * .008 });
+  } else if (!g.ctrl) {
+    const p = g.target?.ref.t === 'point' ? g.target.point : null;
+    if (state.tool === 'draw') {
+      if (!state.points.length) g.preview = [g.at, at];
+      if (p) {
+        if (first && p.parent) act('view.toBase', p.ref);
+        const start = project(getPoint(p.ref).position).slice(0, 2);
+        g.end = add(start, sub(at, g.at)); g.preview = [start, g.end];
+      }
+    } else if (!g.target) g.box = [g.at, at];
+    else if (p) {
+      if (first && !selected({ t: 'point', ref: p.ref })) selectHit({ t: 'point', ref: p.ref }, false);
+      const targets = state.selection.filter(ref => ref.t === 'point').map(ref => getPoint(ref.ref));
+      const top = targets.filter(a => !targets.some(b => b !== a && b.ref.path.every((v, i) => v === a.ref.path[i])));
+      g.move = { refs: targets.map(p => p.ref), anchor: top.find(p => p.ref.path.every((v, i) => v === g.target.point.ref.path[i])) };
+      if (g.move.anchor) {
+        const start = project(g.move.anchor.position).slice(0, 2);
+        g.end = add(start, sub(at, g.at)); g.preview = [start, g.end];
+      }
+    }
+  }
+  if (first && !state.points.length) $('intro').hidden = true;
+  g.last = at; scheduleDraw();
+};
+canvas.onpointerup = e => {
+  const g = gesture;
+  if (!g || g.id !== e.pointerId) return;
+  gesture = null; canvas.dataset.navigation = false;
+  if (!g.button) {
+    const at = locationInCanvas(e);
+    if (!g.moved) selectHit(g.target?.ref, g.ctrl);
+    else if (!g.ctrl && state.tool === 'draw') {
+      if (!state.points.length) act('draw.start', { from: g.at, at });
+      else if (g.end) act('draw.extend', g.target.point.ref, { at: add(g.end, sub(at, g.last)) });
+      else if (!g.target) report(errors['E-NO-PARENT'], true);
+    } else if (g.box) act('select.box', { x0: g.at[0], y0: g.at[1], x1: at[0], y1: at[1] });
+    else if (g.move?.anchor && g.end) act('edit.move', g.move.refs, app.onScreenPlane(add(g.end, sub(at, g.last)), g.move.anchor.position));
+  }
+  update();
+};
+canvas.onpointercancel = canvas.onlostpointercapture = () => {
+  if (!gesture) return;
+  gesture = null; canvas.dataset.navigation = false; update();
+};
+canvas.onpointerleave = () => { if (!gesture) { hover = null; scheduleDraw(); } };
+canvas.oncontextmenu = e => { e.preventDefault(); const at = locationInCanvas(e); context(pointerHit(e, at), at); };
+canvas.ondblclick = e => {
+  const at = locationInCanvas(e), target = pointerHit(e, at);
+  if (target?.ref.t === 'point') act('view.toBase', target.ref.ref);
+  if (target?.ref.t === 'segment') { act('view.toZero', target.ref.ref); editDimension(target.point, 'r', at); }
+};
+canvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  const delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? state.viewport[1] : 1);
+  act('view.zoom', Math.exp(clamp(-delta*.0013, -2, 2)), locationInCanvas(e));
+}, { passive: false });
+
+$('draw').onclick = () => act('tool.set', 'draw');
+$('select').onclick = () => act('tool.set', 'select');
+$('undo').onclick = () => act('history.undo'); $('redo').onclick = () => act('history.redo');
+$('fit').onclick = () => act('view.fit');
+$('base').onclick = () => { const ref = state.selection.find(ref => ref.t === 'point' && ref.ref.path.length); if (ref) act('view.toBase', ref.ref); };
+$('zero').onclick = () => { const ref = chosenSegment(); if (ref) act('view.toZero', ref.ref); };
+for (const name of ['zeroLine', 'rightAngle']) $(name).onchange = e => act(`display.${name}`, e.target.checked);
+$('new').onclick = () => { closePopups(); multi = false; act('file.new'); };
+$('open').onclick = () => $('file').click();
+$('file').onchange = async e => {
+  const file = e.target.files[0]; e.target.value = '';
+  if (!file) return;
+  try { const result = act('file.open', await file.text()); if (result.ok) { closePopups(); multi = false; } }
+  catch { report('读取文件失败。', true); }
+};
+$('save').onclick = () => {
+  const result = act('file.save'); if (!result.ok) return;
+  const url = URL.createObjectURL(new Blob([result.data], { type: 'application/json' }));
+  const link = document.createElement('a'); link.href = url; link.download = 'Poge3D.skeleton.json'; link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+$('cancel').onclick = closePopups;
+editor.onsubmit = e => {
+  e.preventDefault();
+  const result = formAction(editValue.type === 'number' ? editValue.valueAsNumber : editValue.value);
+  if (result.ok) closePopups(); else $('editMessage').textContent = errors[result.code] ?? result.code;
+};
+window.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { closePopups(); multi = false; act('select.clear'); return; }
+  if (e.target.matches?.('input,textarea,[contenteditable]')) return;
+  const k = e.key.toLowerCase();
+  let fn;
+  if (e.ctrlKey && k === 'z') fn = () => act(e.shiftKey ? 'history.redo' : 'history.undo');
+  else if (e.ctrlKey && k === 'y') fn = () => act('history.redo');
+  else if (!e.ctrlKey && !e.altKey && !e.metaKey) fn = ({ l: $('draw').onclick, v: $('select').onclick, f: $('fit').onclick,
+    delete: () => { if (state.selection.length === 1) remove(state.selection[0]); } })[k];
+  if (fn) { e.preventDefault(); fn(); }
+});
+update();
+</script>
+</body>
+</html>

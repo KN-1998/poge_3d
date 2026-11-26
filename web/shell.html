@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Poge3D · 骨架工作台</title>
+<style>/* styles */</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="logo" aria-hidden="true">◇</span><strong>Poge3D</strong><span class="product">骨架工作台</span></div>
+  <nav aria-label="文件"><button id="new">新建</button><button id="open">打开</button><button id="save">保存 JSON</button></nav>
+  <input id="file" type="file" accept=".json,application/json" hidden>
+</header>
+<div class="toolbar" aria-label="工具">
+  <div><button id="draw" aria-pressed="true" title="画线 (L)">╱　画线</button><button id="select" aria-pressed="false" title="选择 (V)">↖　选择</button></div>
+  <div><button id="undo" title="撤销 (Ctrl+Z)">↶　撤销</button><button id="redo" title="重做 (Ctrl+Y)">↷　重做</button></div>
+  <div><button id="fit" title="适合窗口 (F)">⌗　适合窗口</button><button id="base">基面</button><button id="zero">零位面</button></div>
+</div>
+<main>
+  <aside aria-label="骨架结构">
+    <div class="side-title"><strong>结构树</strong><span id="count">0 点</span></div>
+    <div id="tree"></div>
+    <section class="properties" aria-label="尺寸和参考显示">
+      <strong>尺寸</strong><div id="dimensions"></div>
+      <div class="checks"><label><input type="checkbox" id="zeroLine" checked> 零度线</label><label><input type="checkbox" id="rightAngle" checked> 直角标记</label></div>
+    </section>
+  </aside>
+  <section id="stage" aria-label="骨架画布">
+    <canvas id="canvas" aria-label="骨架绘图区域"></canvas>
+    <div class="view"><i></i><span id="viewName">三维视图</span></div>
+    <div id="intro"><strong>拖出第一条线</strong><span>在空白处按住左键拖动，松开后生成原点与线段。</span></div>
+    <div id="menu" class="menu" hidden></div>
+    <form id="editor" class="menu" hidden><label id="editLabel" for="editValue"></label><input id="editValue" required><small id="editMessage"></small><div><button type="button" id="cancel">取消</button><button type="submit">应用</button></div></form>
+    <div class="controls">中键旋转　Ctrl + 中键平移　滚轮缩放</div>
+  </section>
+</main>
+<footer><span id="status" role="status">就绪</span><span id="measurement">未设基准长度</span></footer>
+<script>/* scripts */</script>
+</body>
+</html>
