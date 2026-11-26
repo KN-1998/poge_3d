@@ -24,7 +24,8 @@ const guide = ref => ({ t: 'guide', ref });
 const controls = () => ({ keys: { draw: 'l', select: 'v', fit: 'f', remove: 'delete', undo: 'ctrl+z', redo: 'ctrl+y' },
   hit: { point: 7, touch: 14, segment: 6, marker: 5, drag: 4 } });
 const root = () => ({ id: 0, parent: null, name: 'O', label: 'O', issued: 0 });
-const empty = () => ({ format: 'Poge3D.skeleton/1', nextId: 1, nodes: [] });
+const FORMAT = 'Poge3D.skeleton/2', LEGACY = 'Poge3D.skeleton/1';
+const empty = () => ({ format: FORMAT, nextId: 1, nodes: [] });
 const front = () => ({ mode: '3d', frame: [X, Z, mul(Y, -1)], center: O, scale: 4, target: null });
 const param = (value, kind = 'free') => ({ kind, value });
 
@@ -51,24 +52,115 @@ function depthName(depth, number) {
   return letter + number;
 }
 
-function evaluate(model) {
-  const cache = new Map();
-  for (const n of model.nodes) {
-    if (n.id === 0) { cache.set(0, { n, p: O, f: model.seedFrame ?? I, ref: { path: [] } }); continue; }
-    const parent = cache.get(n.parent);
-    const f = relative(parent.f, n.a.value, n.b.value);
-    const p = add(parent.p, mul(f[2], n.r.value));
-    assert(vector(p, 3), 'E-RANGE', { slot: 'position' });
-    cache.set(n.id, { n, p, f, ref: { path: [...parent.ref.path, n.name] } });
+const direction = (a, b) => relative(I, a, b)[2];
+const azimuth = (x, y, fallback) => Math.hypot(x, y) > EPS ? wrap(Math.atan2(y, x)) : fallback;
+const anglesOf = ([x, y, z], b) => [Math.atan2(Math.hypot(x, y), z), azimuth(x, y, b)];
+const siblingAngle = (u, v) => Math.atan2(norm(cross(u, v)), dot(u, v));
+const local = (f, v) => f.map(axis => dot(axis, v));
+const TOL = 2e-9;
+
+// All directional equations are in the common parent's frame. Intersect
+// the unit sphere with the affine planes, leaving a sphere, circle, or point(s).
+function angularSpace(n, bases) {
+  const normals = [], siblings = n.angles ?? [];
+  let center = O, radius = 1, forward = null;
+  const plane = (axis, offset, sine) => {
+    const left = normals.reduce((v, u) => sub(v, mul(u, dot(u, v))), axis);
+    const len = norm(left), gap = offset - dot(axis, center);
+    if (len <= ANGLE) { assert(Math.abs(gap) <= TOL, 'E-CONFLICT', { node: n.id }); return; }
+    const u = mul(left, 1 / len), step = gap / len;
+    assert(Math.abs(step) <= radius + TOL, 'E-CONFLICT', { node: n.id });
+    center = add(center, mul(u, step));
+    const abs = Math.min(radius, Math.abs(step));
+    radius = !normals.length && sine !== undefined ? sine : Math.sqrt((radius - abs) * (radius + abs));
+    normals.push(u);
+  };
+  for (let i = 0; i < siblings.length; i++) {
+    const v = siblings[i].angle;
+    plane(bases[i][2], Math.cos(v), v === 0 || v === PI ? 0 : Math.sin(v));
   }
-  return cache;
+  if (n.a.kind === 'dim') plane(Z, Math.cos(n.a.value), n.a.value === PI ? 0 : Math.sin(n.a.value));
+  if (n.b.kind === 'dim') {
+    const b = n.b.value;
+    forward = [Math.cos(b), Math.sin(b), 0];
+    plane(cross(Z, forward), 0);
+  }
+  assert(normals.length < 3 || radius <= TOL, 'E-CONFLICT', { node: n.id });
+  const flatten = v => normals.reduce((out, u) => sub(out, mul(u, dot(u, out))), v);
+  const pick = (hint, fallback) => {
+    if (radius <= EPS || normals.length === 3) {
+      assert(!forward || dot(center, forward) >= -TOL, 'E-CONFLICT', { node: n.id });
+      return unit(center);
+    }
+    let tangent = flatten(hint);
+    if (norm(tangent) < EPS) tangent = flatten(fallback);
+    if (norm(tangent) < EPS) tangent = I.map(flatten).sort((a, b) => norm(b) - norm(a))[0];
+    const choice = add(center, mul(unit(tangent), radius));
+    if (!forward || dot(choice, forward) >= -ANGLE) return choice;
+    if (normals.length === 2) {
+      const other = sub(mul(center, 2), choice);
+      assert(dot(other, forward) >= -TOL, 'E-CONFLICT', { node: n.id });
+      return other;
+    }
+    // Fixed azimuth means a half plane, not two opposite rays. Clamp to a pole.
+    const pole = dot(hint, Z) || dot(fallback, Z);
+    return pole < 0 ? mul(Z, -1) : Z;
+  };
+  return { pick, center, normal: normals[0], dof: radius <= EPS ? 0 : Math.max(0, 2 - normals.length) };
+}
+
+const phaseOf = (basis, v, fallback = 0) => azimuth(dot(v, basis[0]), dot(v, basis[1]), fallback);
+function evaluate(model) {
+  const cache = new Map(), pending = new Map(), wait = new Map(), ready = [];
+  const nodes = new Map(model.nodes.map(n => [n.id, n]));
+  for (const n of model.nodes) {
+    const refs = (n.angles ?? []).map(a => a.base);
+    assert(refs.every(id => id !== n.id && nodes.get(id)?.parent === n.parent), 'E-FORMAT', { node: n.id });
+    const deps = n.id ? [n.parent, ...refs] : [];
+    for (const dep of deps) {
+      if (!wait.has(dep)) wait.set(dep, []);
+      wait.get(dep).push(n);
+    }
+    pending.set(n.id, deps.length);
+    if (!deps.length) ready.push(n);
+  }
+  for (let i = 0; i < ready.length; i++) {
+    const n = ready[i];
+    if (!n.id) cache.set(0, { n, p: O, f: model.seedFrame ?? I, fixed: true, oriented: true, ref: { path: [] } });
+    else {
+      const parent = cache.get(n.parent), sources = (n.angles ?? []).map(a => cache.get(a.base));
+      const basis = sources[0]?.localFrame;
+      const space = angularSpace(n, sources.map(e => e.localFrame));
+      const hint = basis ? world(basis, [Math.cos(n.phase), Math.sin(n.phase), 0]) : direction(n.a.value, n.b.value);
+      const d = space.pick(hint, basis?.[0] ?? hint);
+      const [a, b] = anglesOf(d, n.b.value);
+      const values = [n.r.value, n.a.kind === 'dim' ? n.a.value : a, n.b.kind === 'dim' ? n.b.value : b];
+      const localFrame = relative(I, values[1], values[2]);
+      assert(norm(sub(localFrame[2], d)) <= TOL && sources.every((e, i) =>
+        Math.abs(siblingAngle(e.localFrame[2], localFrame[2]) - n.angles[i].angle) <= TOL), 'E-CONFLICT', { node: n.id });
+      const f = localFrame.map(v => world(parent.f, v)), p = add(parent.p, mul(f[2], values[0]));
+      assert(vector(p, 3), 'E-RANGE', { slot: 'position' });
+      const axisFixed = space.dof === 0 && sources.every(e => e.axisFixed);
+      const fixed = parent.fixed && parent.oriented && axisFixed && n.r.kind === 'dim';
+      const oriented = parent.oriented && axisFixed && (Math.sin(a) > EPS || n.b.kind === 'dim');
+      cache.set(n.id, { n, p, f, ref: { path: [...parent.ref.path, n.name] }, values, localFrame,
+        axisFixed, oriented, fixed, ...space, basis });
+    }
+    for (const next of wait.get(n.id) ?? []) {
+      const count = pending.get(next.id) - 1;
+      pending.set(next.id, count);
+      if (!count) ready.push(next);
+    }
+  }
+  assert(cache.size === nodes.size, 'E-CYCLE');
+  return new Map(model.nodes.map(n => [n.id, cache.get(n.id)]));
 }
 
 function validateDocument(input) {
   let doc;
   try { doc = typeof input === 'string' ? JSON.parse(input) : input; }
   catch { assert(false, 'E-FORMAT'); }
-  assert(doc?.format === empty().format && Array.isArray(doc.nodes) && Number.isSafeInteger(doc.nextId) && doc.nextId >= 1, 'E-FORMAT');
+  assert([LEGACY, FORMAT].includes(doc?.format) && Array.isArray(doc.nodes) && Number.isSafeInteger(doc.nextId) && doc.nextId >= 1, 'E-FORMAT');
   const parents = new Map(), names = new Set();
   let last = -1;
   const nodes = doc.nodes.map(n => {
@@ -91,6 +183,16 @@ function validateDocument(input) {
       const value = n[slot]?.value, kind = n[slot]?.kind;
       assert(['free', 'dim'].includes(kind) && finite(value) && (slot === 'r' ? value >= EPS : value >= 0 && (slot === 'a' ? value <= PI : value < TAU)), 'E-FORMAT', { slot });
       clean[slot] = param(value, kind);
+    }
+    if (n.angles !== undefined) {
+      assert(doc.format === FORMAT && Array.isArray(n.angles) && n.angles.length && finite(n.phase) && n.phase >= 0 && n.phase < TAU, 'E-FORMAT', { slot: 'angles' });
+      const seen = new Set();
+      clean.angles = n.angles.map(a => {
+        assert(a && Number.isSafeInteger(a.base) && !seen.has(a.base) && finite(a.angle) && a.angle >= 0 && a.angle <= PI, 'E-FORMAT', { slot: 'angles' });
+        seen.add(a.base);
+        return { base: a.base, angle: a.angle };
+      });
+      clean.phase = n.phase;
     }
     return clean;
   });
@@ -230,45 +332,151 @@ function createWorkbench() {
     assert(entry.n.parent !== 0, 'E-PRECOND', { need: 'parent-segment' });
     return dimension(draft, entry, 'b', v);
   });
-  command('dim.setAngle', (draft, first, second, v) => {
+  function anglePair(first, second) {
+    if (first?.t === 'guide' || second?.t === 'guide') {
+      const zero = refValue(first?.t === 'guide' ? first : second);
+      const child = segment(first?.t === 'guide' ? second : first);
+      assert(child.n.parent && child.n.parent === get(zero.ref).n.id, 'E-PRECOND', { need: 'zero-line-of-parent' });
+      return { kind: 'zero', child, slot: 'b', value: child.values[2], constrained: child.n.b.kind === 'dim' };
+    }
     const a = segment(first), b = segment(second);
-    assert(finite(v) && v >= 0 && v <= PI, 'E-RANGE', { slot: 'angle' });
-    if (b.n.parent === a.n.id || a.n.parent === b.n.id) return dimension(draft, b.n.parent === a.n.id ? b : a, 'a', PI - v);
+    const child = b.n.parent === a.n.id ? b : a.n.parent === b.n.id ? a : null;
+    if (child) return { kind: 'fold', child, slot: 'a', value: PI - child.values[1], constrained: child.n.a.kind === 'dim' };
     assert(a !== b && a.n.parent === b.n.parent, 'E-PRECOND', { need: 'adjacent-or-sibling-segments' });
-    assert(false, 'E-UNSUPPORTED', { reason: 'sibling-angle' });
+    const owner = a.n.angles?.some(rel => rel.base === b.n.id) ? a : b.n.angles?.some(rel => rel.base === a.n.id) ? b : null;
+    return { kind: 'sibling', a, b, owner, value: siblingAngle(a.localFrame[2], b.localFrame[2]), constrained: !!owner };
+  }
+  bind('dim.angleInfo', 'query', (a, b) => {
+    const {kind, value, constrained} = anglePair(a, b);
+    return {kind, value, constrained};
+  });
+  function releaseAngles(n, entry, predicate) {
+    if (!n.angles?.some(predicate)) return;
+    n.angles = n.angles.filter(rel => !predicate(rel));
+    if (n.angles.length) n.phase = phaseOf(cache.get(n.angles[0].base).localFrame, entry.localFrame[2], n.phase);
+    else {
+      delete n.angles; delete n.phase;
+      for (const [i, slot] of [[1, 'a'], [2, 'b']]) if (n[slot].kind === 'free') n[slot] = param(entry.values[i]);
+    }
+  }
+  command('dim.setAngle', (draft, first, second, v) => {
+    const {kind, child, slot, a, b, owner} = anglePair(first, second);
+    assert(finite(v) && (kind === 'zero' || v >= 0 && v <= PI), 'E-RANGE', { slot: 'angle' });
+    if (child) return dimension(draft, child, slot, kind === 'fold' ? PI - v : v);
+    const preferred = owner ?? (a.dof < b.dof ? b : a);
+    let failure;
+    for (const move of [preferred, preferred === a ? b : a]) {
+      const base = move === a ? b : a;
+      const next = structuredClone(draft);
+      next.format = FORMAT;
+      if (owner && owner !== move) releaseAngles(withDraft(next, owner), owner, rel => rel.base === move.n.id);
+      const n = withDraft(next, move), relations = n.angles ??= [];
+      const previous = relations.find(rel => rel.base === base.n.id);
+      if (previous) previous.angle = v;
+      else {
+        if (!relations.length) n.phase = phaseOf(base.localFrame, move.localFrame[2]);
+        relations.push({ base: base.n.id, angle: v });
+      }
+      let solved;
+      try { solved = evaluate(next); }
+      catch (error) {
+        if (!['E-CYCLE', 'E-CONFLICT'].includes(error.code)) throw error;
+        failure = error; continue;
+      }
+      return { document: next, solved, data: { kind, base: segRef(base), dependent: segRef(move) } };
+    }
+    throw failure;
+  });
+  function releaseDimension(draft, entry, slot) {
+    assert(slots.includes(slot) && entry.n[slot].kind === 'dim', 'E-PRECOND', { need: 'dimension' });
+    const n = withDraft(draft, entry);
+    n[slot] = param(entry.values[slots.indexOf(slot)]);
+    if (entry.basis && slot !== 'r') n.phase = phaseOf(entry.basis, entry.localFrame[2], n.phase);
+    return { data: { ref: segRef(entry), slot } };
+  }
+  command('dim.remove', (draft, ref, slot) => releaseDimension(draft, segment(ref), slot));
+  command('dim.removeAngle', (draft, first, second) => {
+    const {child, slot, owner, a, b} = anglePair(first, second);
+    if (child) return releaseDimension(draft, child, slot);
+    assert(owner, 'E-PRECOND', { need: 'angle-constraint' });
+    releaseAngles(withDraft(draft, owner), owner, rel => rel.base === (owner === a ? b : a).n.id);
+    return { data: { ref: segRef(owner) } };
   });
   command('rel.remove', (draft, ref) => {
     const valid = refValue(ref);
     assert(valid.t === 'marker', 'E-UNSUPPORTED', { reason: 'relation-kind' });
-    const n = draft.nodes.find(n => `${n.id}:a` === valid.id);
-    n.a = param(n.a.value);
-    return { data: valid };
+    const entry = [...cache.values()].find(e => marker(e).id === valid.id);
+    return releaseDimension(draft, entry, 'a');
   });
   command('edit.delete', (draft, object) => {
     const ref = refValue(object);
     assert(ref.t === 'point' || ref.t === 'segment', 'E-PRECOND', { need: 'point-or-segment' });
     const target = ref.t === 'point' ? get(ref.ref) : segment(ref.ref);
     assert(target.n.id !== 0, 'E-ROOT');
-    draft.nodes = draft.nodes.filter(n => !inside(cache.get(n.id).ref, target.ref));
+    const deleted = new Set(draft.nodes.filter(n => inside(cache.get(n.id).ref, target.ref)).map(n => n.id));
+    draft.nodes = draft.nodes.filter(n => !deleted.has(n.id));
+    for (const n of draft.nodes) releaseAngles(n, cache.get(n.id), rel => deleted.has(rel.base));
     return { data: target.ref };
   });
-  command('edit.move', (draft, targets, to) => {
+  function moveTarget(targets, to) {
     assert(Array.isArray(targets) && targets.length, 'E-PRECOND', { need: 'move-targets' });
-    const entries = [...new Set(targets.map(get))];
-    assert(entries.every(e => e.n.id !== 0), 'E-LOCKED', { reason: 'root' });
-    const roots = selectionRoots(entries);
+    const roots = selectionRoots([...new Set(targets.map(get))]);
     assert(roots.length === 1, 'E-UNSUPPORTED', { reason: 'multiple-selection-roots' });
-    const entry = roots[0], n = withDraft(draft, entry);
-    if (vector(to?.at, 2)) to = onScreenPlane(to.at, entry.p);
-    const values = inverse(cache.get(n.parent), to, n.b.value);
-    slots.forEach((slot, i) => {
-      const old = n[slot].value;
-      const delta = Math.abs(values[i] - old);
-      const difference = slot === 'b' ? Math.min(delta, TAU - delta) : delta;
-      const tolerance = slot === 'r' ? 1e-8 : ANGLE;
-      assert(n[slot].kind === 'free' || difference <= tolerance, 'E-LOCKED', { slot });
-      if (n[slot].kind === 'free' && difference > tolerance) n[slot] = param(values[i]);
-    });
+    const entry = roots[0], {n} = entry;
+    assert(n.id && (entry.dof || n.r.kind === 'free'), 'E-LOCKED', { reason: n.id ? 'no-local-freedom' : 'root' });
+    const parent = cache.get(n.parent), screen = vector(to?.at, 2);
+    if (screen) to = onScreenPlane(to.at, entry.p);
+    assert(vector(to, 3), 'E-RANGE', { slot: 'end' });
+    let hint = local(parent.f, sub(to, parent.p));
+    const previous = entry.localFrame[2], fixedR = n.r.kind === 'dim';
+    const eye = screen && fixedR ? local(parent.f, view.frame[2]) : null;
+    if (eye && entry.dof === 2) {
+      // Pick the visible point on the fixed-length sphere closest in screen space.
+      const planar = sub(hint, mul(eye, dot(hint, eye))), r = norm(planar);
+      hint = r >= n.r.value ? planar : add(planar, mul(eye, Math.sqrt((n.r.value-r)*(n.r.value+r)) * Math.sign(dot(eye, previous) || 1)));
+    }
+    let d = entry.dof ? entry.pick(hint, previous) : previous;
+    if (eye && entry.dof === 1) {
+      // Match the cursor on the projected circle/arc, preserving depth on ties.
+      // Only the local trajectory is sampled; the relation itself is solved exactly.
+      const offset = sub(previous, entry.center), target = mul(hint, 1 / n.r.value);
+      const at = t => entry.pick(rotate(offset, entry.normal, t), previous);
+      const cost = v => {
+        const delta = sub(v, target), z = dot(delta, eye);
+        const planar = sub(delta, mul(eye, z));
+        return dot(planar, planar) + 1e-8*z*z;
+      };
+      const step = TAU / 24;
+      let angle = 0, best = cost(previous);
+      d = previous;
+      for (let i = 1; i < 24; i++) {
+        const v = at(i*step), score = cost(v);
+        if (score < best) { angle = i*step; best = score; d = v; }
+      }
+      let lo = angle - step, hi = angle + step;
+      for (let i = 0; i < 24; i++) {
+        const a = (2*lo+hi)/3, b = (lo+2*hi)/3, u = at(a), v = at(b), ca = cost(u), cb = cost(v);
+        if (ca < best) { d = u; best = ca; }
+        if (cb < best) { d = v; best = cb; }
+        if (ca < cb) hi = b; else lo = a;
+      }
+    }
+    const r = fixedR ? n.r.value : Math.max(EPS, dot(hint, d));
+    const position = add(parent.p, world(parent.f, mul(d, r)));
+    assert(vector(position, 3), 'E-RANGE', { slot: 'position' });
+    return { entry, d, r, position };
+  }
+  bind('edit.movePreview', 'query', (targets, to) => moveTarget(targets, to).position);
+  command('edit.move', (draft, targets, to) => {
+    const {entry, d, r} = moveTarget(targets, to), n = withDraft(draft, entry);
+    if (n.r.kind === 'free' && Math.abs(n.r.value - r) > EPS) n.r = param(r);
+    if (entry.dof && norm(sub(d, entry.localFrame[2])) > EPS) {
+      if (entry.basis) n.phase = phaseOf(entry.basis, d, n.phase);
+      else anglesOf(d, n.b.value).forEach((v, i) => {
+        const slot = slots[i+1];
+        if (n[slot].kind === 'free') n[slot] = param(v);
+      });
+    }
     return { data: entry.ref };
   });
   command('label.rename', (draft, ref, label) => {
@@ -424,7 +632,7 @@ function createWorkbench() {
         const changed = serialize(next) !== serialize(model);
         effects = [];
         if (changed || change.reset) {
-          const solved = evaluate(next);
+          const solved = change.solved ?? evaluate(next);
           if (changed) { undo.push(model); redo.length = 0; }
           if (change.reset) { selection = []; view = front(); tool = 'draw'; }
           install(next, solved);
@@ -452,7 +660,10 @@ function createWorkbench() {
   function snapshot() {
     const points = [...cache.values()].map(e => ({ ref: e.ref, label: e.n.label, position: e.p, frame: e.f,
       parent: e.n.parent === null ? null : cache.get(e.n.parent).ref,
-      params: e.n.id ? Object.fromEntries(slots.map(slot => [slot, e.n[slot]])) : null,
+      params: e.n.id ? Object.fromEntries(slots.map((slot, i) => [slot, param(e.values[i],
+        i && e.n.angles && e.n[slot].kind === 'free' ? 'derived' : e.n[slot].kind)])) : null,
+      angles: e.n.angles?.map(rel => ({ ref: segRef(cache.get(rel.base)), value: rel.angle })) ?? [],
+      freedom: e.n.id ? { direction: e.dof, length: e.n.r.kind === 'free' } : null, fixed: e.fixed,
       marker: display.rightAngle && rightAngle(e.n) ? marker(e) : null }));
     return structuredClone({ points, baseLength: cache.get(1)?.n.r.kind === 'dim' ? cache.get(1).n.r.value : null,
       view: { ...view, target: cache.get(view.target)?.ref ?? null }, display, selection, tool, settings,

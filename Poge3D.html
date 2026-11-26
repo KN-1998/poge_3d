@@ -7,7 +7,7 @@
 <style>:root{color-scheme:light;font:14px/1.4 "Segoe UI","Microsoft YaHei",system-ui,sans-serif;color:#243743;background:#f7f9fa;--accent:#166879;--border:#d6e0e4;--muted:#536875}
 *{box-sizing:border-box}body{margin:0;height:100dvh;display:grid;grid-template-rows:auto auto minmax(0,1fr) auto;overflow:hidden}button,input,select{font:inherit}button{border:1px solid transparent;background:transparent;color:inherit;border-radius:5px;padding:6px 9px;cursor:pointer;white-space:nowrap}button:hover:not(:disabled){background:#e8f0f3}button:focus-visible,input:focus-visible{outline:2px solid #297e92;outline-offset:1px}button:disabled{opacity:.42;cursor:default}button[aria-pressed=true]{color:#12566a;border-color:#9dc4cd;background:#dbedf1;font-weight:600}
 header,.toolbar,footer{display:flex;align-items:center;gap:10px;min-width:0;padding:7px 13px;border-bottom:1px solid var(--border)}header{justify-content:space-between;background:#fff}header nav,.brand{display:flex;align-items:center;gap:6px}.brand strong{font-size:17px;letter-spacing:.02em}.product{color:var(--muted);border-left:1px solid var(--border);padding-left:8px;margin-left:3px}.logo{color:white;background:#164758;border-radius:6px;width:25px;height:25px;display:grid;place-items:center;font-size:20px}.toolbar{flex-wrap:wrap;gap:5px}.toolbar>div{display:flex;gap:2px}.toolbar>div+div{border-left:1px solid var(--border);padding-left:5px}
-main{display:grid;grid-template-columns:218px minmax(0,1fr);min-height:0}aside{background:#fff;border-right:1px solid var(--border);display:grid;grid-template-rows:auto minmax(0,1fr) auto;min-height:0;min-width:0}.side-title,.properties{padding:10px 12px}.side-title{display:flex;justify-content:space-between;border-bottom:1px solid #e5ecef}.side-title span,.empty,.checks,.details small{font-size:12px;color:var(--muted)}#tree{overflow:auto;padding:6px}.tree-row{display:block;width:100%;text-align:left;overflow:hidden;text-overflow:ellipsis}.tree-row small{color:var(--muted);margin-left:6px}.empty{margin:6px}.properties{border-top:1px solid var(--border)}#dimensions{min-height:37px;padding:3px 0;color:var(--muted);overflow-wrap:anywhere}.details{display:flex;gap:2px;flex-wrap:wrap}.details button{border-color:var(--border);padding:3px 6px;color:#204b58}.checks{display:flex;flex-wrap:wrap;align-items:center;gap:7px}.checks input{accent-color:var(--accent);vertical-align:middle}
+main{display:grid;grid-template-columns:218px minmax(0,1fr);min-height:0}aside{background:#fff;border-right:1px solid var(--border);display:grid;grid-template-rows:auto minmax(0,1fr) auto;min-height:0;min-width:0}.side-title,.properties{padding:10px 12px}.side-title{display:flex;justify-content:space-between;border-bottom:1px solid #e5ecef}.side-title span,.empty,.checks{font-size:12px;color:var(--muted)}#tree{overflow:auto;padding:6px}.tree-row{display:block;width:100%;text-align:left;overflow:hidden;text-overflow:ellipsis}.tree-row small{color:var(--muted);margin-left:6px}.empty{margin:6px}.properties{border-top:1px solid var(--border)}#dimensions{min-height:37px;padding:3px 0;color:var(--muted);overflow-wrap:anywhere}.checks{display:flex;flex-wrap:wrap;align-items:center;gap:7px}.checks input{accent-color:var(--accent);vertical-align:middle}
 #stage{position:relative;overflow:hidden;background:#f2f7f9;min-width:0;min-height:0}canvas{width:100%;height:100%;display:block;touch-action:none;cursor:crosshair}canvas[data-tool=select]{cursor:default}canvas[data-navigation=true]{cursor:grabbing}.view,.controls{position:absolute;color:#4a646f;pointer-events:none;border:1px solid #d7e4e9;border-radius:5px;background:#faffffed;padding:5px 8px;font-size:12px}.view{top:11px;left:11px}.view i{display:inline-block;width:6px;height:6px;border-radius:50%;background:#2d8292;margin-right:6px;vertical-align:1px}.controls{right:10px;bottom:10px}#intro{position:absolute;top:50%;left:50%;transform:translate(-50%,-52%);text-align:center;width:min(92%,330px);pointer-events:none;color:#3b535d}#intro strong{display:block;font-size:20px;margin-bottom:7px}#intro span{font-size:13px;color:#4a636f}
 .menu{position:absolute;background:white;border:1px solid #b8ccd4;border-radius:7px;padding:6px;box-shadow:0 10px 26px #1d34442b;max-width:calc(100% - 12px);max-height:calc(100% - 12px);overflow:auto;z-index:1}.menu[hidden],#intro[hidden]{display:none}#menu button{display:block;width:100%;text-align:left}.menu label{display:block;font-weight:600;margin:2px 2px 5px}.menu input{border:1px solid #9eb6bf;border-radius:4px;width:100%;padding:4px 6px}.menu div{text-align:right;margin-top:3px}.menu button[type=submit]{background:#176475;color:white}#editor{width:220px}#editMessage{display:block;color:#a32b28;overflow-wrap:anywhere}
 footer{justify-content:space-between;border-bottom:0;border-top:1px solid var(--border);font-size:12px;color:var(--muted);overflow:hidden}#status{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#status.error{color:#9d2825}#measurement{white-space:nowrap}
@@ -71,7 +71,8 @@ const guide = ref => ({ t: 'guide', ref });
 const controls = () => ({ keys: { draw: 'l', select: 'v', fit: 'f', remove: 'delete', undo: 'ctrl+z', redo: 'ctrl+y' },
   hit: { point: 7, touch: 14, segment: 6, marker: 5, drag: 4 } });
 const root = () => ({ id: 0, parent: null, name: 'O', label: 'O', issued: 0 });
-const empty = () => ({ format: 'Poge3D.skeleton/1', nextId: 1, nodes: [] });
+const FORMAT = 'Poge3D.skeleton/2', LEGACY = 'Poge3D.skeleton/1';
+const empty = () => ({ format: FORMAT, nextId: 1, nodes: [] });
 const front = () => ({ mode: '3d', frame: [X, Z, mul(Y, -1)], center: O, scale: 4, target: null });
 const param = (value, kind = 'free') => ({ kind, value });
 
@@ -98,24 +99,115 @@ function depthName(depth, number) {
   return letter + number;
 }
 
-function evaluate(model) {
-  const cache = new Map();
-  for (const n of model.nodes) {
-    if (n.id === 0) { cache.set(0, { n, p: O, f: model.seedFrame ?? I, ref: { path: [] } }); continue; }
-    const parent = cache.get(n.parent);
-    const f = relative(parent.f, n.a.value, n.b.value);
-    const p = add(parent.p, mul(f[2], n.r.value));
-    assert(vector(p, 3), 'E-RANGE', { slot: 'position' });
-    cache.set(n.id, { n, p, f, ref: { path: [...parent.ref.path, n.name] } });
+const direction = (a, b) => relative(I, a, b)[2];
+const azimuth = (x, y, fallback) => Math.hypot(x, y) > EPS ? wrap(Math.atan2(y, x)) : fallback;
+const anglesOf = ([x, y, z], b) => [Math.atan2(Math.hypot(x, y), z), azimuth(x, y, b)];
+const siblingAngle = (u, v) => Math.atan2(norm(cross(u, v)), dot(u, v));
+const local = (f, v) => f.map(axis => dot(axis, v));
+const TOL = 2e-9;
+
+// All directional equations are in the common parent's frame. Intersect
+// the unit sphere with the affine planes, leaving a sphere, circle, or point(s).
+function angularSpace(n, bases) {
+  const normals = [], siblings = n.angles ?? [];
+  let center = O, radius = 1, forward = null;
+  const plane = (axis, offset, sine) => {
+    const left = normals.reduce((v, u) => sub(v, mul(u, dot(u, v))), axis);
+    const len = norm(left), gap = offset - dot(axis, center);
+    if (len <= ANGLE) { assert(Math.abs(gap) <= TOL, 'E-CONFLICT', { node: n.id }); return; }
+    const u = mul(left, 1 / len), step = gap / len;
+    assert(Math.abs(step) <= radius + TOL, 'E-CONFLICT', { node: n.id });
+    center = add(center, mul(u, step));
+    const abs = Math.min(radius, Math.abs(step));
+    radius = !normals.length && sine !== undefined ? sine : Math.sqrt((radius - abs) * (radius + abs));
+    normals.push(u);
+  };
+  for (let i = 0; i < siblings.length; i++) {
+    const v = siblings[i].angle;
+    plane(bases[i][2], Math.cos(v), v === 0 || v === PI ? 0 : Math.sin(v));
   }
-  return cache;
+  if (n.a.kind === 'dim') plane(Z, Math.cos(n.a.value), n.a.value === PI ? 0 : Math.sin(n.a.value));
+  if (n.b.kind === 'dim') {
+    const b = n.b.value;
+    forward = [Math.cos(b), Math.sin(b), 0];
+    plane(cross(Z, forward), 0);
+  }
+  assert(normals.length < 3 || radius <= TOL, 'E-CONFLICT', { node: n.id });
+  const flatten = v => normals.reduce((out, u) => sub(out, mul(u, dot(u, out))), v);
+  const pick = (hint, fallback) => {
+    if (radius <= EPS || normals.length === 3) {
+      assert(!forward || dot(center, forward) >= -TOL, 'E-CONFLICT', { node: n.id });
+      return unit(center);
+    }
+    let tangent = flatten(hint);
+    if (norm(tangent) < EPS) tangent = flatten(fallback);
+    if (norm(tangent) < EPS) tangent = I.map(flatten).sort((a, b) => norm(b) - norm(a))[0];
+    const choice = add(center, mul(unit(tangent), radius));
+    if (!forward || dot(choice, forward) >= -ANGLE) return choice;
+    if (normals.length === 2) {
+      const other = sub(mul(center, 2), choice);
+      assert(dot(other, forward) >= -TOL, 'E-CONFLICT', { node: n.id });
+      return other;
+    }
+    // Fixed azimuth means a half plane, not two opposite rays. Clamp to a pole.
+    const pole = dot(hint, Z) || dot(fallback, Z);
+    return pole < 0 ? mul(Z, -1) : Z;
+  };
+  return { pick, center, normal: normals[0], dof: radius <= EPS ? 0 : Math.max(0, 2 - normals.length) };
+}
+
+const phaseOf = (basis, v, fallback = 0) => azimuth(dot(v, basis[0]), dot(v, basis[1]), fallback);
+function evaluate(model) {
+  const cache = new Map(), pending = new Map(), wait = new Map(), ready = [];
+  const nodes = new Map(model.nodes.map(n => [n.id, n]));
+  for (const n of model.nodes) {
+    const refs = (n.angles ?? []).map(a => a.base);
+    assert(refs.every(id => id !== n.id && nodes.get(id)?.parent === n.parent), 'E-FORMAT', { node: n.id });
+    const deps = n.id ? [n.parent, ...refs] : [];
+    for (const dep of deps) {
+      if (!wait.has(dep)) wait.set(dep, []);
+      wait.get(dep).push(n);
+    }
+    pending.set(n.id, deps.length);
+    if (!deps.length) ready.push(n);
+  }
+  for (let i = 0; i < ready.length; i++) {
+    const n = ready[i];
+    if (!n.id) cache.set(0, { n, p: O, f: model.seedFrame ?? I, fixed: true, oriented: true, ref: { path: [] } });
+    else {
+      const parent = cache.get(n.parent), sources = (n.angles ?? []).map(a => cache.get(a.base));
+      const basis = sources[0]?.localFrame;
+      const space = angularSpace(n, sources.map(e => e.localFrame));
+      const hint = basis ? world(basis, [Math.cos(n.phase), Math.sin(n.phase), 0]) : direction(n.a.value, n.b.value);
+      const d = space.pick(hint, basis?.[0] ?? hint);
+      const [a, b] = anglesOf(d, n.b.value);
+      const values = [n.r.value, n.a.kind === 'dim' ? n.a.value : a, n.b.kind === 'dim' ? n.b.value : b];
+      const localFrame = relative(I, values[1], values[2]);
+      assert(norm(sub(localFrame[2], d)) <= TOL && sources.every((e, i) =>
+        Math.abs(siblingAngle(e.localFrame[2], localFrame[2]) - n.angles[i].angle) <= TOL), 'E-CONFLICT', { node: n.id });
+      const f = localFrame.map(v => world(parent.f, v)), p = add(parent.p, mul(f[2], values[0]));
+      assert(vector(p, 3), 'E-RANGE', { slot: 'position' });
+      const axisFixed = space.dof === 0 && sources.every(e => e.axisFixed);
+      const fixed = parent.fixed && parent.oriented && axisFixed && n.r.kind === 'dim';
+      const oriented = parent.oriented && axisFixed && (Math.sin(a) > EPS || n.b.kind === 'dim');
+      cache.set(n.id, { n, p, f, ref: { path: [...parent.ref.path, n.name] }, values, localFrame,
+        axisFixed, oriented, fixed, ...space, basis });
+    }
+    for (const next of wait.get(n.id) ?? []) {
+      const count = pending.get(next.id) - 1;
+      pending.set(next.id, count);
+      if (!count) ready.push(next);
+    }
+  }
+  assert(cache.size === nodes.size, 'E-CYCLE');
+  return new Map(model.nodes.map(n => [n.id, cache.get(n.id)]));
 }
 
 function validateDocument(input) {
   let doc;
   try { doc = typeof input === 'string' ? JSON.parse(input) : input; }
   catch { assert(false, 'E-FORMAT'); }
-  assert(doc?.format === empty().format && Array.isArray(doc.nodes) && Number.isSafeInteger(doc.nextId) && doc.nextId >= 1, 'E-FORMAT');
+  assert([LEGACY, FORMAT].includes(doc?.format) && Array.isArray(doc.nodes) && Number.isSafeInteger(doc.nextId) && doc.nextId >= 1, 'E-FORMAT');
   const parents = new Map(), names = new Set();
   let last = -1;
   const nodes = doc.nodes.map(n => {
@@ -138,6 +230,16 @@ function validateDocument(input) {
       const value = n[slot]?.value, kind = n[slot]?.kind;
       assert(['free', 'dim'].includes(kind) && finite(value) && (slot === 'r' ? value >= EPS : value >= 0 && (slot === 'a' ? value <= PI : value < TAU)), 'E-FORMAT', { slot });
       clean[slot] = param(value, kind);
+    }
+    if (n.angles !== undefined) {
+      assert(doc.format === FORMAT && Array.isArray(n.angles) && n.angles.length && finite(n.phase) && n.phase >= 0 && n.phase < TAU, 'E-FORMAT', { slot: 'angles' });
+      const seen = new Set();
+      clean.angles = n.angles.map(a => {
+        assert(a && Number.isSafeInteger(a.base) && !seen.has(a.base) && finite(a.angle) && a.angle >= 0 && a.angle <= PI, 'E-FORMAT', { slot: 'angles' });
+        seen.add(a.base);
+        return { base: a.base, angle: a.angle };
+      });
+      clean.phase = n.phase;
     }
     return clean;
   });
@@ -277,45 +379,151 @@ function createWorkbench() {
     assert(entry.n.parent !== 0, 'E-PRECOND', { need: 'parent-segment' });
     return dimension(draft, entry, 'b', v);
   });
-  command('dim.setAngle', (draft, first, second, v) => {
+  function anglePair(first, second) {
+    if (first?.t === 'guide' || second?.t === 'guide') {
+      const zero = refValue(first?.t === 'guide' ? first : second);
+      const child = segment(first?.t === 'guide' ? second : first);
+      assert(child.n.parent && child.n.parent === get(zero.ref).n.id, 'E-PRECOND', { need: 'zero-line-of-parent' });
+      return { kind: 'zero', child, slot: 'b', value: child.values[2], constrained: child.n.b.kind === 'dim' };
+    }
     const a = segment(first), b = segment(second);
-    assert(finite(v) && v >= 0 && v <= PI, 'E-RANGE', { slot: 'angle' });
-    if (b.n.parent === a.n.id || a.n.parent === b.n.id) return dimension(draft, b.n.parent === a.n.id ? b : a, 'a', PI - v);
+    const child = b.n.parent === a.n.id ? b : a.n.parent === b.n.id ? a : null;
+    if (child) return { kind: 'fold', child, slot: 'a', value: PI - child.values[1], constrained: child.n.a.kind === 'dim' };
     assert(a !== b && a.n.parent === b.n.parent, 'E-PRECOND', { need: 'adjacent-or-sibling-segments' });
-    assert(false, 'E-UNSUPPORTED', { reason: 'sibling-angle' });
+    const owner = a.n.angles?.some(rel => rel.base === b.n.id) ? a : b.n.angles?.some(rel => rel.base === a.n.id) ? b : null;
+    return { kind: 'sibling', a, b, owner, value: siblingAngle(a.localFrame[2], b.localFrame[2]), constrained: !!owner };
+  }
+  bind('dim.angleInfo', 'query', (a, b) => {
+    const {kind, value, constrained} = anglePair(a, b);
+    return {kind, value, constrained};
+  });
+  function releaseAngles(n, entry, predicate) {
+    if (!n.angles?.some(predicate)) return;
+    n.angles = n.angles.filter(rel => !predicate(rel));
+    if (n.angles.length) n.phase = phaseOf(cache.get(n.angles[0].base).localFrame, entry.localFrame[2], n.phase);
+    else {
+      delete n.angles; delete n.phase;
+      for (const [i, slot] of [[1, 'a'], [2, 'b']]) if (n[slot].kind === 'free') n[slot] = param(entry.values[i]);
+    }
+  }
+  command('dim.setAngle', (draft, first, second, v) => {
+    const {kind, child, slot, a, b, owner} = anglePair(first, second);
+    assert(finite(v) && (kind === 'zero' || v >= 0 && v <= PI), 'E-RANGE', { slot: 'angle' });
+    if (child) return dimension(draft, child, slot, kind === 'fold' ? PI - v : v);
+    const preferred = owner ?? (a.dof < b.dof ? b : a);
+    let failure;
+    for (const move of [preferred, preferred === a ? b : a]) {
+      const base = move === a ? b : a;
+      const next = structuredClone(draft);
+      next.format = FORMAT;
+      if (owner && owner !== move) releaseAngles(withDraft(next, owner), owner, rel => rel.base === move.n.id);
+      const n = withDraft(next, move), relations = n.angles ??= [];
+      const previous = relations.find(rel => rel.base === base.n.id);
+      if (previous) previous.angle = v;
+      else {
+        if (!relations.length) n.phase = phaseOf(base.localFrame, move.localFrame[2]);
+        relations.push({ base: base.n.id, angle: v });
+      }
+      let solved;
+      try { solved = evaluate(next); }
+      catch (error) {
+        if (!['E-CYCLE', 'E-CONFLICT'].includes(error.code)) throw error;
+        failure = error; continue;
+      }
+      return { document: next, solved, data: { kind, base: segRef(base), dependent: segRef(move) } };
+    }
+    throw failure;
+  });
+  function releaseDimension(draft, entry, slot) {
+    assert(slots.includes(slot) && entry.n[slot].kind === 'dim', 'E-PRECOND', { need: 'dimension' });
+    const n = withDraft(draft, entry);
+    n[slot] = param(entry.values[slots.indexOf(slot)]);
+    if (entry.basis && slot !== 'r') n.phase = phaseOf(entry.basis, entry.localFrame[2], n.phase);
+    return { data: { ref: segRef(entry), slot } };
+  }
+  command('dim.remove', (draft, ref, slot) => releaseDimension(draft, segment(ref), slot));
+  command('dim.removeAngle', (draft, first, second) => {
+    const {child, slot, owner, a, b} = anglePair(first, second);
+    if (child) return releaseDimension(draft, child, slot);
+    assert(owner, 'E-PRECOND', { need: 'angle-constraint' });
+    releaseAngles(withDraft(draft, owner), owner, rel => rel.base === (owner === a ? b : a).n.id);
+    return { data: { ref: segRef(owner) } };
   });
   command('rel.remove', (draft, ref) => {
     const valid = refValue(ref);
     assert(valid.t === 'marker', 'E-UNSUPPORTED', { reason: 'relation-kind' });
-    const n = draft.nodes.find(n => `${n.id}:a` === valid.id);
-    n.a = param(n.a.value);
-    return { data: valid };
+    const entry = [...cache.values()].find(e => marker(e).id === valid.id);
+    return releaseDimension(draft, entry, 'a');
   });
   command('edit.delete', (draft, object) => {
     const ref = refValue(object);
     assert(ref.t === 'point' || ref.t === 'segment', 'E-PRECOND', { need: 'point-or-segment' });
     const target = ref.t === 'point' ? get(ref.ref) : segment(ref.ref);
     assert(target.n.id !== 0, 'E-ROOT');
-    draft.nodes = draft.nodes.filter(n => !inside(cache.get(n.id).ref, target.ref));
+    const deleted = new Set(draft.nodes.filter(n => inside(cache.get(n.id).ref, target.ref)).map(n => n.id));
+    draft.nodes = draft.nodes.filter(n => !deleted.has(n.id));
+    for (const n of draft.nodes) releaseAngles(n, cache.get(n.id), rel => deleted.has(rel.base));
     return { data: target.ref };
   });
-  command('edit.move', (draft, targets, to) => {
+  function moveTarget(targets, to) {
     assert(Array.isArray(targets) && targets.length, 'E-PRECOND', { need: 'move-targets' });
-    const entries = [...new Set(targets.map(get))];
-    assert(entries.every(e => e.n.id !== 0), 'E-LOCKED', { reason: 'root' });
-    const roots = selectionRoots(entries);
+    const roots = selectionRoots([...new Set(targets.map(get))]);
     assert(roots.length === 1, 'E-UNSUPPORTED', { reason: 'multiple-selection-roots' });
-    const entry = roots[0], n = withDraft(draft, entry);
-    if (vector(to?.at, 2)) to = onScreenPlane(to.at, entry.p);
-    const values = inverse(cache.get(n.parent), to, n.b.value);
-    slots.forEach((slot, i) => {
-      const old = n[slot].value;
-      const delta = Math.abs(values[i] - old);
-      const difference = slot === 'b' ? Math.min(delta, TAU - delta) : delta;
-      const tolerance = slot === 'r' ? 1e-8 : ANGLE;
-      assert(n[slot].kind === 'free' || difference <= tolerance, 'E-LOCKED', { slot });
-      if (n[slot].kind === 'free' && difference > tolerance) n[slot] = param(values[i]);
-    });
+    const entry = roots[0], {n} = entry;
+    assert(n.id && (entry.dof || n.r.kind === 'free'), 'E-LOCKED', { reason: n.id ? 'no-local-freedom' : 'root' });
+    const parent = cache.get(n.parent), screen = vector(to?.at, 2);
+    if (screen) to = onScreenPlane(to.at, entry.p);
+    assert(vector(to, 3), 'E-RANGE', { slot: 'end' });
+    let hint = local(parent.f, sub(to, parent.p));
+    const previous = entry.localFrame[2], fixedR = n.r.kind === 'dim';
+    const eye = screen && fixedR ? local(parent.f, view.frame[2]) : null;
+    if (eye && entry.dof === 2) {
+      // Pick the visible point on the fixed-length sphere closest in screen space.
+      const planar = sub(hint, mul(eye, dot(hint, eye))), r = norm(planar);
+      hint = r >= n.r.value ? planar : add(planar, mul(eye, Math.sqrt((n.r.value-r)*(n.r.value+r)) * Math.sign(dot(eye, previous) || 1)));
+    }
+    let d = entry.dof ? entry.pick(hint, previous) : previous;
+    if (eye && entry.dof === 1) {
+      // Match the cursor on the projected circle/arc, preserving depth on ties.
+      // Only the local trajectory is sampled; the relation itself is solved exactly.
+      const offset = sub(previous, entry.center), target = mul(hint, 1 / n.r.value);
+      const at = t => entry.pick(rotate(offset, entry.normal, t), previous);
+      const cost = v => {
+        const delta = sub(v, target), z = dot(delta, eye);
+        const planar = sub(delta, mul(eye, z));
+        return dot(planar, planar) + 1e-8*z*z;
+      };
+      const step = TAU / 24;
+      let angle = 0, best = cost(previous);
+      d = previous;
+      for (let i = 1; i < 24; i++) {
+        const v = at(i*step), score = cost(v);
+        if (score < best) { angle = i*step; best = score; d = v; }
+      }
+      let lo = angle - step, hi = angle + step;
+      for (let i = 0; i < 24; i++) {
+        const a = (2*lo+hi)/3, b = (lo+2*hi)/3, u = at(a), v = at(b), ca = cost(u), cb = cost(v);
+        if (ca < best) { d = u; best = ca; }
+        if (cb < best) { d = v; best = cb; }
+        if (ca < cb) hi = b; else lo = a;
+      }
+    }
+    const r = fixedR ? n.r.value : Math.max(EPS, dot(hint, d));
+    const position = add(parent.p, world(parent.f, mul(d, r)));
+    assert(vector(position, 3), 'E-RANGE', { slot: 'position' });
+    return { entry, d, r, position };
+  }
+  bind('edit.movePreview', 'query', (targets, to) => moveTarget(targets, to).position);
+  command('edit.move', (draft, targets, to) => {
+    const {entry, d, r} = moveTarget(targets, to), n = withDraft(draft, entry);
+    if (n.r.kind === 'free' && Math.abs(n.r.value - r) > EPS) n.r = param(r);
+    if (entry.dof && norm(sub(d, entry.localFrame[2])) > EPS) {
+      if (entry.basis) n.phase = phaseOf(entry.basis, d, n.phase);
+      else anglesOf(d, n.b.value).forEach((v, i) => {
+        const slot = slots[i+1];
+        if (n[slot].kind === 'free') n[slot] = param(v);
+      });
+    }
     return { data: entry.ref };
   });
   command('label.rename', (draft, ref, label) => {
@@ -471,7 +679,7 @@ function createWorkbench() {
         const changed = serialize(next) !== serialize(model);
         effects = [];
         if (changed || change.reset) {
-          const solved = evaluate(next);
+          const solved = change.solved ?? evaluate(next);
           if (changed) { undo.push(model); redo.length = 0; }
           if (change.reset) { selection = []; view = front(); tool = 'draw'; }
           install(next, solved);
@@ -499,7 +707,10 @@ function createWorkbench() {
   function snapshot() {
     const points = [...cache.values()].map(e => ({ ref: e.ref, label: e.n.label, position: e.p, frame: e.f,
       parent: e.n.parent === null ? null : cache.get(e.n.parent).ref,
-      params: e.n.id ? Object.fromEntries(slots.map(slot => [slot, e.n[slot]])) : null,
+      params: e.n.id ? Object.fromEntries(slots.map((slot, i) => [slot, param(e.values[i],
+        i && e.n.angles && e.n[slot].kind === 'free' ? 'derived' : e.n[slot].kind)])) : null,
+      angles: e.n.angles?.map(rel => ({ ref: segRef(cache.get(rel.base)), value: rel.angle })) ?? [],
+      freedom: e.n.id ? { direction: e.dof, length: e.n.r.kind === 'free' } : null, fixed: e.fixed,
       marker: display.rightAngle && rightAngle(e.n) ? marker(e) : null }));
     return structuredClone({ points, baseLength: cache.get(1)?.n.r.kind === 'dim' ? cache.get(1).n.r.value : null,
       view: { ...view, target: cache.get(view.target)?.ref ?? null }, display, selection, tool, settings,
@@ -528,6 +739,7 @@ const errors = {
   'E-NOTFOUND': '找不到目标，或标记已隐藏。', 'E-PRECOND': '当前状态无法执行此操作。',
   'E-NO-PARENT': '请从已有点开始画线。', 'E-FORMAT': '无法读取此骨架 JSON 文件。',
   'E-LABEL-DUP': '同一母点下已使用该名称。', 'E-UNSUPPORTED': '本版尚未实现这个动作。',
+  'E-CONFLICT': '现有约束与这个方向或角度不相容。', 'E-CYCLE': '这会让算式互相依赖，无法闭合。',
   'E-INTERNAL': '执行出错。'
 };
 function report(text, failed = false) {
@@ -575,6 +787,39 @@ function markerShape(a, b) {
   return [add(origin.slice(0, 2), u), add(add(origin.slice(0, 2), u), v), add(origin.slice(0, 2), v)];
 }
 
+const degrees = v => format(v * 180 / PI) + '°';
+function drawDimensions(ordered) {
+  const ink = '#50626c';
+  const label = (text, [x, y]) => {
+    ctx.font = '11px "Segoe UI", "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'center'; ctx.lineWidth = 3; ctx.strokeStyle = '#f8fcfd';
+    ctx.strokeText(text, x, y); ctx.fillStyle = ink; ctx.fillText(text, x, y); ctx.textAlign = 'start';
+  };
+  function arc(parent, u, v, angle, size) {
+    const normal = cross(u, v);
+    const axis = norm(normal) > ANGLE ? unit(normal) : unit(cross(u, parent.frame.find(w => Math.abs(dot(u, w)) < .8)));
+    const sample = t => project(add(parent.position, mul(rotate(u, axis, t * angle), size / state.view.scale)));
+    stroke(Array.from({length: 13}, (_, i) => sample(i / 12)), ink, .85);
+    const [x, y] = sample(.5); label(degrees(angle), [x, y - 4]);
+  }
+  for (const p of ordered) {
+    if (!p.parent) continue;
+    const parent = getPoint(p.parent), {r, a, b} = p.params;
+    if (r.kind === 'dim') {
+      const from = project(parent.position), to = project(p.position), mid = mul(add(from, to), .5);
+      const [x, y] = sub(to, from), length = Math.hypot(x, y);
+      label(format(r.value), length < EPS ? [mid[0] + 14, mid[1] + 13] : [mid[0] + 10*y/length, mid[1] - 10*x/length]);
+    }
+    if (a.kind === 'dim') arc(parent, mul(parent.frame[2], -1), p.frame[2], PI - a.value, 23);
+    if (b.kind === 'dim') {
+      const [x, y] = parent.frame;
+      const at = project(add(parent.position, mul(add(mul(x, Math.cos(b.value/2)), mul(y, Math.sin(b.value/2))), 39/state.view.scale)));
+      label(`零 ${degrees(b.value)}`, at);
+    }
+    p.angles.forEach((rel, i) => arc(parent, getPoint(rel.ref[1]).frame[2], p.frame[2], rel.value, 31 + 13*i));
+  }
+}
+
 function drawScene() {
   scheduled = false;
   const [w, h] = state.viewport;
@@ -611,7 +856,7 @@ function drawScene() {
     const line = [project(parent.position), project(p.position)];
     const active = selected(ref) || (selected({ t: 'point', ref: p.ref }) && selected({ t: 'point', ref: p.parent }));
     const over = serialize(hover?.ref) === serialize(ref);
-    stroke(line, active ? '#07677d' : over ? '#20889a' : '#527b8a', active || over ? 3 : 1.7);
+    stroke(line, p.fixed ? '#000' : active ? '#07677d' : over ? '#20889a' : '#527b8a', active || over ? 3 : 1.7);
     picks.segments.push({ ref, line, point: p });
     if (p.marker && parent.params) {
       const line = markerShape(parent, p);
@@ -621,6 +866,7 @@ function drawScene() {
       }
     }
   }
+  drawDimensions(ordered);
   for (const p of ordered) {
     const at = project(p.position), ref = { t: 'point', ref: p.ref };
     const [x, y] = at, active = selected(ref), over = hover?.ref?.t === 'point' && same(hover.ref.ref, p.ref);
@@ -741,15 +987,11 @@ function renderPanels() {
   }
   state.points.forEach((p, i) => tree.children[i].setAttribute('aria-pressed', selected({ t: 'point', ref: p.ref })));
   dims.replaceChildren();
-  if (!seg) { dims.textContent = '选择线段以编辑'; return; }
-  const p = getPoint(seg.ref[1]), details = document.createElement('div');
-  const at = [18, 54]; details.className = 'details';
-  details.append(button(`长度 ${format(p.params.r.value)}`, () => editDimension(p, 'r', at)));
-  if (p.parent.path.length) {
-    details.append(button(`折角 ${format((PI-p.params.a.value)*180/PI)}°`, () => editDimension(p, 'a', at)));
-    details.append(button(`二面角 ${format(p.params.b.value*180/PI)}°`, () => editDimension(p, 'b', at)));
-  }
-  dims.append(details);
+  if (!seg) { dims.textContent = '选中线段后右键标注'; return; }
+  const p = getPoint(seg.ref[1]), {r, a, b} = p.params;
+  const parts = [`长度 ${format(r.value)}`];
+  if (p.parent.path.length) parts.push(`折角 ${degrees(PI - a.value)}`, `零位线角 ${degrees(b.value)}`);
+  dims.textContent = parts.join(' · ') + '（右键标注）';
 }
 function update(panels = true) {
   state = app.api.snapshot();
@@ -787,39 +1029,43 @@ function editForm(label, value, numeric, at, action) {
   editValue.value = value; $('editMessage').textContent = '';
   show(editor, at); editValue.focus(); editValue.select();
 }
-function editDimension(p, slot, at) {
-  const ref = segOf(p);
-  if (slot === 'r') editForm('线段长度', p.params.r.value, true, at, v => act('dim.setLength', ref, v));
-  if (slot === 'a') editForm('折角（度）', (PI-p.params.a.value)*180/PI, true, at, v => act('dim.setAngle', segOf(getPoint(p.parent)), ref, v*PI/180));
-  if (slot === 'b') editForm('二面角（度）', p.params.b.value*180/PI, true, at, v => act('dim.setDihedral', ref, v*PI/180));
-}
-function remove(ref) {
-  if (ref && ref.t !== 'guide') act(ref.t === 'marker' ? 'rel.remove' : 'edit.delete', ref);
-}
+const angleNames = {fold: '折角', sibling: '兄弟夹角', zero: '零位线角'};
 function context(hit, at) {
   closePopups();
   const ref = hit?.ref;
-  const segments = state.selection.filter(r => r.t === 'segment');
-  let angleChild;
-  if (segments.length === 2) {
-    const [first, second] = segments.map(r => getPoint(r.ref[1]));
-    if (same(second.parent, first.ref)) angleChild = second;
-    else if (same(first.parent, second.ref)) angleChild = first;
-  }
-  if (!angleChild && ref?.t === 'label') {
+  if (ref?.t === 'label') {
     if (ref.ref.path.length) editForm('点名', hit.point.label, false, at, v => act('label.rename', ref.ref, v));
     return;
   }
-  if (!angleChild && ref?.t === 'segment' && !multi && state.display.rightAngle && state.display.zeroLine) { editDimension(hit.point, 'r', at); return; }
-  if (!angleChild && ref?.t === 'point' && !multi) {
-    act('select.set', ref);
-    if (state.display.rightAngle && state.display.zeroLine) return;
-  }
   menu.replaceChildren();
   const item = (label, fn) => menu.append(button(label, () => { closePopups(); fn(); }));
-  if (!multi && ref?.t === 'segment') item('编辑长度', () => editDimension(hit.point, 'r', at));
+  const segments = state.selection.filter(r => r.t === 'segment');
+  const guides = state.selection.filter(r => r.t === 'guide');
+  const angle = (first, second) => {
+    const {data} = app.api.run('dim.angleInfo', first, second);
+    if (!data) return false;
+    const label = angleNames[data.kind];
+    item(`标注${label}`, () => editForm(`${label}（度）`, data.value * 180 / PI, true, at,
+      v => act('dim.setAngle', first, second, v * PI / 180)));
+    if (data.constrained) item(`解除${label}约束`, () => act('dim.removeAngle', first, second));
+    return true;
+  };
+  if (segments.length === 2 && !guides.length) {
+    if (!angle(...segments.map(s => s.ref))) report('这两条线不是母子线段，也不共用母点。', true);
+  } else if (segments.length === 1 && guides.length === 1) {
+    if (!angle(segments[0].ref, guides[0])) report('请选择该线段母点的零位线。', true);
+  } else if (segments.length === 1 && !guides.length && (!ref || selected(ref))) {
+    const seg = segments[0].ref, p = getPoint(seg[1]), {r, b} = p.params;
+    item('标注长度', () => editForm('线段长度', r.value, true, at, v => act('dim.setLength', seg, v)));
+    if (r.kind === 'dim') item('解除长度约束', () => act('dim.remove', seg, 'r'));
+    if (p.parent.path.length) {
+      angle(segOf(getPoint(p.parent)), seg);
+      item('标注零位线角', () => editForm('零位线角（度）', b.value * 180 / PI, true, at,
+        v => act('dim.setDihedral', seg, v * PI / 180)));
+      if (b.kind === 'dim') item('解除零位线角约束', () => act('dim.remove', seg, 'b'));
+    }
+  } else if (!segments.length && ref?.t === 'point' && !multi) act('select.set', ref);
   if (ref?.t === 'marker') item('解除直角约束', () => remove(ref));
-  if (angleChild) item('标注折角', () => editDimension(angleChild, 'a', at));
   if (multi && state.selection.length === 1 && ['point', 'segment'].includes(state.selection[0].t)) {
     const chosen = state.selection[0];
     if (chosen.t !== 'point' || chosen.ref.path.length) item('删除所选分支', () => remove(chosen));
@@ -827,6 +1073,9 @@ function context(hit, at) {
   if (!state.display.zeroLine) item('恢复零度线', () => act('display.zeroLine', true));
   if (!state.display.rightAngle) item('恢复直角标记', () => act('display.rightAngle', true));
   if (menu.childElementCount) show(menu, at);
+}
+function remove(ref) {
+  if (ref && ref.t !== 'guide') act(ref.t === 'marker' ? 'rel.remove' : 'edit.delete', ref);
 }
 function selectHit(ref, toggle) {
   if (['label', 'passive-label'].includes(ref?.t)) return;
@@ -882,7 +1131,9 @@ canvas.onpointermove = e => {
       }
       if (g.move?.anchor) {
         const start = project(g.move.anchor.position).slice(0, 2);
-        g.end = add(start, sub(at, g.at)); g.preview = [start, g.end];
+        g.end = add(start, sub(at, g.at));
+        const {data} = app.api.run('edit.movePreview', g.move.refs, { at: g.end });
+        g.preview = data ? [start, project(data)] : null;
       }
     }
   }
@@ -920,7 +1171,7 @@ canvas.ondblclick = e => {
   if (!click?.repeated || e.ctrlKey) return;
   const {t, ref} = click.ref;
   if (t === 'point' && ref.path.length) act('view.toBase', ref);
-  if (t === 'segment') { act('view.toZero', ref); editDimension(getPoint(ref[1]), 'r', locationInCanvas(e)); }
+  if (t === 'segment') act('view.toZero', ref);
 };
 canvas.addEventListener('wheel', e => {
   e.preventDefault(); lastClick = null;

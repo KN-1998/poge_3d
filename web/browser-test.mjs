@@ -37,6 +37,11 @@ try {
   assert.equal((await snapshot()).points.length, 2);
   assert.equal((await snapshot()).history.undo, 1);
   await mouse.click(...at([265, 277]), {button: 'right'});
+  assert.ok(await page.locator('#editor').isHidden());
+  assert.ok(await page.locator('#menu').isHidden(), 'unselected line does not edit');
+  await mouse.click(...at([265, 277]));
+  await mouse.click(...at([265, 277]), {button: 'right'});
+  await page.getByRole('button', {name:'标注长度', exact:true}).click();
   await page.locator('#editValue').fill('55');
   await page.getByRole('button', { name: '应用', exact: true }).click();
   assert.equal((await snapshot()).baseLength, 55);
@@ -115,13 +120,13 @@ try {
   assert.equal(view.mode, 'zero', 'double-click child segment faces its zero plane');
   assert.deepEqual(view.target.path, ['A1', 'B1']);
   assert.deepEqual(view.frame[2], (await snapshot()).points[2].frame[1]);
-  assert.equal(await editLabel.textContent(), '\u7ebf\u6bb5\u957f\u5ea6');
+  assert.ok(await page.locator('#editor').isHidden(), 'double-click never edits length');
   await escape();
 
   const firstLine = await midpoint('O', 'A1'), childLine = await midpoint('A1', 'B1');
   await mouse.dblclick(...at(firstLine));
   assert.deepEqual((await snapshot()).view, view, 'double-click root segment does not reorient');
-  assert.equal(await editLabel.textContent(), '\u7ebf\u6bb5\u957f\u5ea6');
+  assert.ok(await page.locator('#editor').isHidden(), 'double-click never edits length');
   await escape();
   // A point selection must not mask the angle action, in either selection order.
   for (const order of [[childLine, firstLine], [firstLine, childLine]]) {
@@ -145,6 +150,27 @@ try {
     await page.keyboard.press('Control+z');
     assert.equal((await snapshot()).points[2].params.a.value, Math.PI/2);
   }
+
+  await mouse.dblclick(...at(await pointScreen('A1')));
+  assert.equal((await snapshot()).view.mode, 'base');
+  const baseGuide = await page.evaluate(() => {
+    drawScene();
+    const [x, y] = picks.guide.line[0];
+    const [x2, y2] = picks.guide.line[1];
+    return [x*.85+x2*.15, y*.85+y2*.15];
+  });
+  const bLine = await midpoint('A1', 'B1');
+  await mouse.click(...at(bLine));
+  await page.keyboard.down('Control');
+  await mouse.click(...at(baseGuide));
+  await page.keyboard.up('Control');
+  assert.equal((await snapshot()).selection.at(-1).t, 'guide');
+  await mouse.click(...at(bLine), {button:'right'});
+  await page.getByRole('button', {name:'标注零位线角', exact:true}).click();
+  await page.locator('#editValue').fill('37');
+  await page.locator('#editor button[type=submit]').click();
+  assert.ok(Math.abs((await snapshot()).points[2].params.b.value - 37*Math.PI/180) < 1e-10);
+  await page.keyboard.press('Control+z');
 
   // The canvas is one DOM target: native click counts alone cannot identify a double-click on geometry.
   await drag([270, 270], [330, 300], 'middle');
@@ -205,7 +231,7 @@ try {
   // This part of the first segment passes through the label box for O.
   await mouse.dblclick(...at([183, 282]));
   assert.equal((await snapshot()).selection[0].t, 'segment');
-  assert.ok(await page.locator('#editor').isVisible());
+  assert.ok(await page.locator('#editor').isHidden(), 'root double-click selects but does not edit');
   await escape();
   await mouse.click(...at(await pointScreen('A1')));
   const name = await page.evaluate(() => {
@@ -216,6 +242,7 @@ try {
   assert.equal(await editLabel.textContent(), '\u70b9\u540d');
 
   await escape();
+  await page.locator('#draw').click();
   await drag(await pointScreen('O'), [90, 160]);
   await mouse.click(...at(await midpoint('O', 'A1')));
   await page.keyboard.down('Control');
@@ -223,8 +250,46 @@ try {
   await page.keyboard.up('Control');
   assert.equal((await snapshot()).selection.filter(item => item.t === 'segment').length, 2);
   await mouse.click(...at(await midpoint('O', 'A2')), {button: 'right'});
-  assert.ok(await page.locator('#menu').isHidden(), 'siblings cannot be edited as a parent-child fold angle');
+  assert.ok(await page.getByRole('button', {name:'标注折角', exact:true}).isHidden());
   assert.ok(await page.locator('#editor').isHidden());
+  await page.getByRole('button', {name:'标注兄弟夹角', exact:true}).click();
+  await page.locator('#editValue').fill('60');
+  await page.locator('#editor button[type=submit]').click();
+  const sibling = await page.evaluate(() => Poge3D.run('dim.angleInfo', [{path:[]},{path:['A1']}], [{path:[]},{path:['A2']}]).data);
+  assert.ok(Math.abs(sibling.value - Math.PI/3) < 1e-9);
+  assert.equal(sibling.kind, 'sibling');
+  await page.locator('#select').click();
+  const siblingStart = await pointScreen('A1'), moveBefore = (await snapshot()).history.undo;
+  await drag(siblingStart, [siblingStart[0]+35, siblingStart[1]-22], 'left', async () => {
+    assert.equal((await snapshot()).history.undo, moveBefore, 'preview does not commit');
+    assert.ok(await page.evaluate(() => gesture.preview?.length === 2));
+  });
+  assert.equal((await snapshot()).history.undo, moveBefore+1);
+  const siblingState = await snapshot();
+  assert.ok(siblingState.points[1].angles.length);
+  assert.notDeepEqual(await pointScreen('A1'), siblingStart);
+  assert.ok(await page.evaluate(() => {
+    const {value} = Poge3D.run('dim.angleInfo', [{path:[]},{path:['A1']}], [{path:[]},{path:['A2']}]).data;
+    return Math.abs(value - Math.PI/3) < 1e-9;
+  }));
+  // Complete geometry can be loaded without introducing a new root anchoring gesture.
+  await page.evaluate(() => {
+    const doc = JSON.parse(Poge3D.run('file.save').data), [, a, b] = doc.nodes;
+    for (const slot of ['r','a','b']) b[slot].kind = 'dim';
+    a.r.kind = 'dim';
+    const result = Poge3D.run('file.open', doc);
+    if (!result.ok) throw Error(JSON.stringify(result));
+  });
+  const ink = await page.evaluate(() => {
+    const text = [], strokes = [], fillText = ctx.fillText, drawStroke = ctx.stroke;
+    ctx.fillText = function(value, ...args) { text.push(value); return fillText.call(this, value, ...args); };
+    ctx.stroke = function(...args) { strokes.push(this.strokeStyle); return drawStroke.apply(this, args); };
+    try { drawScene(); } finally { ctx.fillText = fillText; ctx.stroke = drawStroke; }
+    return {text, strokes};
+  });
+  assert.ok(ink.text.includes('60°'), 'angle dimensions are painted without selection');
+  assert.ok(ink.text.some(value => /^\d+(?:\.\d+)?$/.test(value)), 'length is painted without selection');
+  assert.ok(ink.strokes.includes('#000000'), 'complete segment uses pure black');
 
   await page.locator('#new').click();
   await drag([260, 250], [327, 282], 'middle');

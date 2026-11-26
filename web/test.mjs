@@ -169,10 +169,12 @@ test('move edits free slots once, subtree follows, failures preserve history', (
   reject('E-PRECOND', 'draw.extend', A, [10, 0, -2]);
   ok('edit.move', [A, B], [20, 0, 0]);
   near(api.snapshot().points[2].position, [20, 0, -3]);
-  reject('E-LOCKED', 'edit.move', [B], [25, 0, -3]);
+  ok('edit.move', [B], [25, 0, -4]);
+  near(api.snapshot().points[2].position, [20, 0, -4]);
+  ok('history.undo');
   ok('history.undo');
   near(api.snapshot().points[2].position, [10, 0, -3]);
-  assert.equal(api.snapshot().history.redo, 1);
+  assert.equal(api.snapshot().history.redo, 2);
   ok('history.redo');
   near(api.snapshot().points[2].position, [20, 0, -3]);
 });
@@ -233,4 +235,136 @@ test('zero guide visibility and changeable controls', () => {
   assert.equal(api.snapshot().settings.hit.point, 9);
   reject('E-PRECOND', 'settings.set', {keys: {draw: 'v'}});
   reject('E-RANGE', 'settings.set', {hit: {point: -1}});
+});
+test('sibling angle is a directional equation; the driven end retains phase and length', () => {
+  const {api, ok} = fixture();
+  const first = ok('draw.start', [10, 0, 0]), second = ok('draw.extend', O, [0, 4, 4]);
+  const tip = ok('draw.extend', first, [11, 3, 1]);
+  const a = [O, first], b = [O, second], gamma = Math.PI/3;
+  const at = ref => api.snapshot().points.find(p => JSON.stringify(p.ref) === JSON.stringify(ref));
+  const measure = value => near([ok('dim.angleInfo', a, b).value], [value]);
+  ok('dim.setAngle', a, b, gamma);
+  measure(gamma);
+  const doc = JSON.parse(ok('file.save'));
+  assert.equal(doc.format, 'Poge3D.skeleton/2');
+  assert.equal(doc.nodes[1].a.kind, 'free');
+  assert.equal(doc.nodes[1].b.kind, 'free');
+  assert.deepEqual(doc.nodes[1].angles, [{base:2, angle:gamma}]);
+  assert.deepEqual(at(first).freedom, {direction:1, length:true});
+  assert.equal(at(first).params.a.kind, 'derived');
+  const before = at(first).position, childBefore = at(tip).position;
+  ok('edit.move', [second], [4, 0, 5]);
+  measure(gamma);
+  assert.notDeepEqual(at(first).position, before);
+  assert.deepEqual(at(first).freedom, {direction:1, length:true});
+  const history = api.snapshot().history.undo;
+  const to = [2, 5, 8];
+  const preview = ok('edit.movePreview', [first], to);
+  assert.equal(api.snapshot().history.undo, history);
+  ok('edit.move', [first], to);
+  near(at(first).position, preview);
+  assert.notDeepEqual(at(tip).position, childBefore);
+  measure(gamma);
+  const previous = at(first).position;
+  ok('dim.setAngle', b, a, Math.PI/4);
+  measure(Math.PI/4);
+  assert.equal(JSON.parse(ok('file.save')).nodes[1].angles.length, 1);
+  ok('history.undo'); near(at(first).position, previous); measure(gamma);
+  ok('history.redo'); measure(Math.PI/4);
+  const text = ok('file.save');
+  ok('file.new'); ok('file.open', text);
+  measure(Math.PI/4); assert.equal(ok('file.save'), text);
+  const beforeRemove = at(first).position;
+  ok('dim.removeAngle', b, a); near(at(first).position, beforeRemove);
+  assert.equal(at(first).params.a.kind, 'free');
+  ok('history.undo');
+  ok('edit.delete', segment(b)); near(at(first).position, beforeRemove);
+  assert.equal(at(first).angles.length, 0);
+});
+
+test('closed-form angle chains accept several pairs, swap roles, and reject cycles or conflicts atomically', () => {
+  const {api, ok, reject} = fixture();
+  const a = [O, ok('draw.start', [10, 0, 0])];
+  const b = [O, ok('draw.extend', O, [0, 10, 0])];
+  const c = [O, ok('draw.extend', O, [0, 0, 10])];
+  const h = Math.PI/2;
+  ok('dim.setAngle', a, b, h);
+  ok('dim.setAngle', b, c, h);
+  const result = ok('dim.setAngle', c, a, h);
+  assert.deepEqual(result.dependent, a, 'cycle or harder side gives way to the solvable side');
+  [ [a,b], [b,c], [a,c] ].forEach(pair => near([ok('dim.angleInfo', ...pair).value], [h]));
+  const model = JSON.parse(ok('file.save'));
+  model.nodes[3].angles = [{base:1, angle:h}]; model.nodes[3].phase = 0;
+  reject('E-CYCLE', 'file.open', model);
+  model.nodes[3].angles[0].base = 0;
+  reject('E-FORMAT', 'file.open', model);
+  const points = api.snapshot().points;
+  ok('dim.removeAngle', b, a);
+  api.snapshot().points.forEach((p, i) => near(p.position, points[i].position));
+});
+
+test('direct angle slots, real remaining freedom, and complete-segment state', () => {
+  const {api, ok, reject, draw, project} = fixture(); draw();
+  const a = [O,A], b = [A,B], guide = {t:'guide', ref:A};
+  const locked = JSON.parse(ok('file.save'));
+  for (const slot of ['r','a','b']) locked.nodes[1][slot].kind = 'dim';
+  locked.format = 'Poge3D.skeleton/1';
+  ok('file.open', locked); // old documents remain readable
+  assert.ok(api.snapshot().points[1].fixed);
+  ok('view.toBase', A);
+  assert.equal(ok('dim.angleInfo', guide, b).kind, 'zero');
+  ok('dim.setAngle', b, guide, Math.PI/2);
+  assert.equal(api.snapshot().points[2].params.b.kind, 'dim');
+  ok('dim.setLength', b, 3);
+  assert.ok(api.snapshot().points[2].fixed);
+  reject('E-LOCKED', 'edit.move', [B], [10, 0, 3]);
+  ok('dim.remove', b, 'b');
+  assert.equal(api.snapshot().points[2].fixed, false);
+  const pixel = project([10, 3, 0]).slice(0,2);
+  const preview = ok('edit.movePreview', [B], {at:pixel});
+  assert.ok(Math.abs(preview[1] - 3) < 1e-5);
+  ok('edit.move', [B], {at:pixel});
+  near(api.snapshot().points[2].position, preview);
+  near([ok('dim.angleInfo', a, b).value, api.snapshot().points[2].params.r.value], [Math.PI/2, 3]);
+  ok('display.zeroLine', false);
+  reject('E-NOTFOUND', 'dim.angleInfo', b, guide);
+});
+
+test('zero and straight sibling angles collapse direction without incorrectly locking length', () => {
+  const {api, ok, reject} = fixture();
+  const a = [O, ok('draw.start', [10, 0, 0])], b = [O, ok('draw.extend', O, [0, 5, 0])];
+  for (const angle of [0, Math.PI]) {
+    ok('dim.setAngle', a, b, angle);
+    near([ok('dim.angleInfo', a, b).value], [angle]);
+    assert.deepEqual(api.snapshot().points[1].freedom, {direction:0, length:true});
+    const expected = angle === 0 ? [0, 8, 0] : [0, -8, 0];
+    ok('edit.move', [a[1]], [4, expected[1], 3]);
+    near(api.snapshot().points[1].position, expected);
+  }
+  const lock = JSON.parse(ok('file.save'));
+  lock.nodes[1].angles = undefined;
+  lock.nodes[1].phase = undefined;
+  for (const n of lock.nodes.slice(1)) for (const slot of ['a','b']) n[slot].kind = 'dim';
+  ok('file.open', lock);
+  reject('E-CONFLICT', 'dim.setAngle', a, b, Math.PI/3);
+});
+
+
+test('sibling relations coexist with direct dimensions in a non-root parent frame', () => {
+  const {api, ok, reject, draw} = fixture(); draw();
+  const C = ok('draw.extend', A, [10, 4, 0]);
+  const D = ok('draw.extend', O, [4, 5, 0]);
+  const E = ok('draw.extend', D, [4, 5, 6]);
+  const a = [O,A], b = [A,B], c = [A,C];
+  reject('E-PRECOND', 'dim.setAngle', b, [D,E], Math.PI/3);
+  ok('dim.setDihedral', c, Math.PI/2);
+  ok('dim.setAngle', b, c, Math.PI/3);
+  near([ok('dim.angleInfo', b, c).value, ok('dim.angleInfo', a, b).value], [Math.PI/3, Math.PI/2]);
+  assert.equal(api.snapshot().points[2].params.a.kind, 'dim');
+  reject('E-CONFLICT', 'dim.setDihedral', b, 0);
+  const before = api.snapshot().points[2].position;
+  ok('dim.remove', b, 'a');
+  near(api.snapshot().points[2].position, before);
+  ok('edit.move', [A], [11, 3, 7]);
+  near([ok('dim.angleInfo', b, c).value], [Math.PI/3]);
 });

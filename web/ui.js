@@ -17,6 +17,7 @@ const errors = {
   'E-NOTFOUND': '找不到目标，或标记已隐藏。', 'E-PRECOND': '当前状态无法执行此操作。',
   'E-NO-PARENT': '请从已有点开始画线。', 'E-FORMAT': '无法读取此骨架 JSON 文件。',
   'E-LABEL-DUP': '同一母点下已使用该名称。', 'E-UNSUPPORTED': '本版尚未实现这个动作。',
+  'E-CONFLICT': '现有约束与这个方向或角度不相容。', 'E-CYCLE': '这会让算式互相依赖，无法闭合。',
   'E-INTERNAL': '执行出错。'
 };
 function report(text, failed = false) {
@@ -64,6 +65,39 @@ function markerShape(a, b) {
   return [add(origin.slice(0, 2), u), add(add(origin.slice(0, 2), u), v), add(origin.slice(0, 2), v)];
 }
 
+const degrees = v => format(v * 180 / PI) + '°';
+function drawDimensions(ordered) {
+  const ink = '#50626c';
+  const label = (text, [x, y]) => {
+    ctx.font = '11px "Segoe UI", "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'center'; ctx.lineWidth = 3; ctx.strokeStyle = '#f8fcfd';
+    ctx.strokeText(text, x, y); ctx.fillStyle = ink; ctx.fillText(text, x, y); ctx.textAlign = 'start';
+  };
+  function arc(parent, u, v, angle, size) {
+    const normal = cross(u, v);
+    const axis = norm(normal) > ANGLE ? unit(normal) : unit(cross(u, parent.frame.find(w => Math.abs(dot(u, w)) < .8)));
+    const sample = t => project(add(parent.position, mul(rotate(u, axis, t * angle), size / state.view.scale)));
+    stroke(Array.from({length: 13}, (_, i) => sample(i / 12)), ink, .85);
+    const [x, y] = sample(.5); label(degrees(angle), [x, y - 4]);
+  }
+  for (const p of ordered) {
+    if (!p.parent) continue;
+    const parent = getPoint(p.parent), {r, a, b} = p.params;
+    if (r.kind === 'dim') {
+      const from = project(parent.position), to = project(p.position), mid = mul(add(from, to), .5);
+      const [x, y] = sub(to, from), length = Math.hypot(x, y);
+      label(format(r.value), length < EPS ? [mid[0] + 14, mid[1] + 13] : [mid[0] + 10*y/length, mid[1] - 10*x/length]);
+    }
+    if (a.kind === 'dim') arc(parent, mul(parent.frame[2], -1), p.frame[2], PI - a.value, 23);
+    if (b.kind === 'dim') {
+      const [x, y] = parent.frame;
+      const at = project(add(parent.position, mul(add(mul(x, Math.cos(b.value/2)), mul(y, Math.sin(b.value/2))), 39/state.view.scale)));
+      label(`零 ${degrees(b.value)}`, at);
+    }
+    p.angles.forEach((rel, i) => arc(parent, getPoint(rel.ref[1]).frame[2], p.frame[2], rel.value, 31 + 13*i));
+  }
+}
+
 function drawScene() {
   scheduled = false;
   const [w, h] = state.viewport;
@@ -100,7 +134,7 @@ function drawScene() {
     const line = [project(parent.position), project(p.position)];
     const active = selected(ref) || (selected({ t: 'point', ref: p.ref }) && selected({ t: 'point', ref: p.parent }));
     const over = serialize(hover?.ref) === serialize(ref);
-    stroke(line, active ? '#07677d' : over ? '#20889a' : '#527b8a', active || over ? 3 : 1.7);
+    stroke(line, p.fixed ? '#000' : active ? '#07677d' : over ? '#20889a' : '#527b8a', active || over ? 3 : 1.7);
     picks.segments.push({ ref, line, point: p });
     if (p.marker && parent.params) {
       const line = markerShape(parent, p);
@@ -110,6 +144,7 @@ function drawScene() {
       }
     }
   }
+  drawDimensions(ordered);
   for (const p of ordered) {
     const at = project(p.position), ref = { t: 'point', ref: p.ref };
     const [x, y] = at, active = selected(ref), over = hover?.ref?.t === 'point' && same(hover.ref.ref, p.ref);
@@ -230,15 +265,11 @@ function renderPanels() {
   }
   state.points.forEach((p, i) => tree.children[i].setAttribute('aria-pressed', selected({ t: 'point', ref: p.ref })));
   dims.replaceChildren();
-  if (!seg) { dims.textContent = '选择线段以编辑'; return; }
-  const p = getPoint(seg.ref[1]), details = document.createElement('div');
-  const at = [18, 54]; details.className = 'details';
-  details.append(button(`长度 ${format(p.params.r.value)}`, () => editDimension(p, 'r', at)));
-  if (p.parent.path.length) {
-    details.append(button(`折角 ${format((PI-p.params.a.value)*180/PI)}°`, () => editDimension(p, 'a', at)));
-    details.append(button(`二面角 ${format(p.params.b.value*180/PI)}°`, () => editDimension(p, 'b', at)));
-  }
-  dims.append(details);
+  if (!seg) { dims.textContent = '选中线段后右键标注'; return; }
+  const p = getPoint(seg.ref[1]), {r, a, b} = p.params;
+  const parts = [`长度 ${format(r.value)}`];
+  if (p.parent.path.length) parts.push(`折角 ${degrees(PI - a.value)}`, `零位线角 ${degrees(b.value)}`);
+  dims.textContent = parts.join(' · ') + '（右键标注）';
 }
 function update(panels = true) {
   state = app.api.snapshot();
@@ -276,39 +307,43 @@ function editForm(label, value, numeric, at, action) {
   editValue.value = value; $('editMessage').textContent = '';
   show(editor, at); editValue.focus(); editValue.select();
 }
-function editDimension(p, slot, at) {
-  const ref = segOf(p);
-  if (slot === 'r') editForm('线段长度', p.params.r.value, true, at, v => act('dim.setLength', ref, v));
-  if (slot === 'a') editForm('折角（度）', (PI-p.params.a.value)*180/PI, true, at, v => act('dim.setAngle', segOf(getPoint(p.parent)), ref, v*PI/180));
-  if (slot === 'b') editForm('二面角（度）', p.params.b.value*180/PI, true, at, v => act('dim.setDihedral', ref, v*PI/180));
-}
-function remove(ref) {
-  if (ref && ref.t !== 'guide') act(ref.t === 'marker' ? 'rel.remove' : 'edit.delete', ref);
-}
+const angleNames = {fold: '折角', sibling: '兄弟夹角', zero: '零位线角'};
 function context(hit, at) {
   closePopups();
   const ref = hit?.ref;
-  const segments = state.selection.filter(r => r.t === 'segment');
-  let angleChild;
-  if (segments.length === 2) {
-    const [first, second] = segments.map(r => getPoint(r.ref[1]));
-    if (same(second.parent, first.ref)) angleChild = second;
-    else if (same(first.parent, second.ref)) angleChild = first;
-  }
-  if (!angleChild && ref?.t === 'label') {
+  if (ref?.t === 'label') {
     if (ref.ref.path.length) editForm('点名', hit.point.label, false, at, v => act('label.rename', ref.ref, v));
     return;
   }
-  if (!angleChild && ref?.t === 'segment' && !multi && state.display.rightAngle && state.display.zeroLine) { editDimension(hit.point, 'r', at); return; }
-  if (!angleChild && ref?.t === 'point' && !multi) {
-    act('select.set', ref);
-    if (state.display.rightAngle && state.display.zeroLine) return;
-  }
   menu.replaceChildren();
   const item = (label, fn) => menu.append(button(label, () => { closePopups(); fn(); }));
-  if (!multi && ref?.t === 'segment') item('编辑长度', () => editDimension(hit.point, 'r', at));
+  const segments = state.selection.filter(r => r.t === 'segment');
+  const guides = state.selection.filter(r => r.t === 'guide');
+  const angle = (first, second) => {
+    const {data} = app.api.run('dim.angleInfo', first, second);
+    if (!data) return false;
+    const label = angleNames[data.kind];
+    item(`标注${label}`, () => editForm(`${label}（度）`, data.value * 180 / PI, true, at,
+      v => act('dim.setAngle', first, second, v * PI / 180)));
+    if (data.constrained) item(`解除${label}约束`, () => act('dim.removeAngle', first, second));
+    return true;
+  };
+  if (segments.length === 2 && !guides.length) {
+    if (!angle(...segments.map(s => s.ref))) report('这两条线不是母子线段，也不共用母点。', true);
+  } else if (segments.length === 1 && guides.length === 1) {
+    if (!angle(segments[0].ref, guides[0])) report('请选择该线段母点的零位线。', true);
+  } else if (segments.length === 1 && !guides.length && (!ref || selected(ref))) {
+    const seg = segments[0].ref, p = getPoint(seg[1]), {r, b} = p.params;
+    item('标注长度', () => editForm('线段长度', r.value, true, at, v => act('dim.setLength', seg, v)));
+    if (r.kind === 'dim') item('解除长度约束', () => act('dim.remove', seg, 'r'));
+    if (p.parent.path.length) {
+      angle(segOf(getPoint(p.parent)), seg);
+      item('标注零位线角', () => editForm('零位线角（度）', b.value * 180 / PI, true, at,
+        v => act('dim.setDihedral', seg, v * PI / 180)));
+      if (b.kind === 'dim') item('解除零位线角约束', () => act('dim.remove', seg, 'b'));
+    }
+  } else if (!segments.length && ref?.t === 'point' && !multi) act('select.set', ref);
   if (ref?.t === 'marker') item('解除直角约束', () => remove(ref));
-  if (angleChild) item('标注折角', () => editDimension(angleChild, 'a', at));
   if (multi && state.selection.length === 1 && ['point', 'segment'].includes(state.selection[0].t)) {
     const chosen = state.selection[0];
     if (chosen.t !== 'point' || chosen.ref.path.length) item('删除所选分支', () => remove(chosen));
@@ -316,6 +351,9 @@ function context(hit, at) {
   if (!state.display.zeroLine) item('恢复零度线', () => act('display.zeroLine', true));
   if (!state.display.rightAngle) item('恢复直角标记', () => act('display.rightAngle', true));
   if (menu.childElementCount) show(menu, at);
+}
+function remove(ref) {
+  if (ref && ref.t !== 'guide') act(ref.t === 'marker' ? 'rel.remove' : 'edit.delete', ref);
 }
 function selectHit(ref, toggle) {
   if (['label', 'passive-label'].includes(ref?.t)) return;
@@ -371,7 +409,9 @@ canvas.onpointermove = e => {
       }
       if (g.move?.anchor) {
         const start = project(g.move.anchor.position).slice(0, 2);
-        g.end = add(start, sub(at, g.at)); g.preview = [start, g.end];
+        g.end = add(start, sub(at, g.at));
+        const {data} = app.api.run('edit.movePreview', g.move.refs, { at: g.end });
+        g.preview = data ? [start, project(data)] : null;
       }
     }
   }
@@ -409,7 +449,7 @@ canvas.ondblclick = e => {
   if (!click?.repeated || e.ctrlKey) return;
   const {t, ref} = click.ref;
   if (t === 'point' && ref.path.length) act('view.toBase', ref);
-  if (t === 'segment') { act('view.toZero', ref); editDimension(getPoint(ref[1]), 'r', locationInCanvas(e)); }
+  if (t === 'segment') act('view.toZero', ref);
 };
 canvas.addEventListener('wheel', e => {
   e.preventDefault(); lastClick = null;
