@@ -169,14 +169,22 @@ function directionGraph(doc,nodes,prefer) {
     const base=anchors[0] ?? ids.reduce((a,b)=>a===movable?b:b===movable?a:Math.max(a,b));
     for (const id of ids) if (id!==base) aliases.set(id,{base,angle:signed.get(id).sign===signed.get(base).sign?0:PI});
   }
+  const axisOf=id=>signed.get(id) ?? {axis:id,sign:1};
+  const axisKey=(a,b)=>pairIds(a.axis,b.axis).join(':');
+  // A dimensioned fold is already a dot product. Transport it across the
+  // signed parallel components before allocating a pivot for a distant row.
   const seen=new Map();
+  for (const n of nodes.values()) if (n.parent && n.a.kind==='dim') {
+    const a=axisOf(n.parent), b=axisOf(n.id);
+    seen.set(axisKey(a,b),{value:a.sign===b.sign?n.a.value:PI-n.a.value,lines:[n.parent,n.id]});
+  }
   for (const r of pairs) {
     if (pole(r.angle)) {
       if (!redundantEdges.has(r.lines) && !r.lines.some(id=>aliases.has(id))) rows.push(r);
       continue;
     }
-    const [a,b]=r.lines.map(id=>signed.get(id) ?? {axis:id,sign:1});
-    const key=pairIds(a.axis,b.axis).join(':'), value=a.sign===b.sign?r.angle:PI-r.angle, previous=seen.get(key);
+    const [a,b]=r.lines.map(axisOf);
+    const key=axisKey(a,b), value=a.sign===b.sign?r.angle:PI-r.angle, previous=seen.get(key);
     const required=a.axis===b.axis?0:previous?.value;
     if (required!==undefined) {
       assert(Math.abs(required-value)<=TOL,'E-CONFLICT',{reason:'inconsistent-equations',related:[...r.lines,...(previous?.lines ?? [])],required,available:value});
@@ -192,11 +200,10 @@ function directionGraph(doc,nodes,prefer) {
 // Transport the current mirror branch on a spanning forest, then verify every
 // original edge (including chords/pins). Never try combinations of signs.
 function directionForest(rows,nodes) {
-  const adj=new Map(), pivots=new Map(), visited=new Set(), excluded=new Set();
+  const adj=new Map(), pivots=new Map(), visited=new Set(), parents=new Set([...nodes.values()].map(n=>n.parent));
   for (const r of rows) {
     const [a,b]=r.lines.map(id=>nodes.get(id));
-    if (a.parent!==b.parent) { for (const id of r.lines) excluded.add(id); continue; }
-    if ([a,b].every(n=>n.a.kind==='dim' && !pole(n.a.value))) {
+    if (a.parent===b.parent && [a,b].every(n=>n.a.kind==='dim' && !pole(n.a.value))) {
       const lo=Math.abs(a.a.value-b.a.value), sum=a.a.value+b.a.value, hi=Math.min(sum,TAU-sum);
       assert(r.angle>=lo-TOL && r.angle<=hi+TOL,'E-CONFLICT',{reason:'direction-outside-domain',related:r.source ?? r.lines,required:r.angle,range:[lo,hi]});
     }
@@ -209,11 +216,15 @@ function directionForest(rows,nodes) {
       if (!visited.has(peer)) { visited.add(peer); ids.push(peer); }
     }
     if (edges.size<2) continue;
-    const members=ids.map(k=>nodes.get(k)), latitude=members.every(n=>n.a.kind==='dim' && !pole(n.a.value));
+    const members=ids.map(k=>nodes.get(k)), same=members.every(n=>n.parent===members[0].parent);
+    // Across unrelated leaf frames, a free direction is still a world sphere.
+    // Never use this reduction when an endpoint also carries another endpoint's frame.
+    if (!same && ids.some(k=>parents.has(k))) continue;
+    const latitude=same && members.every(n=>n.a.kind==='dim' && !pole(n.a.value));
     const queue=ids.filter(k=>nodes.get(k).b.kind==='dim');
     // A free spherical child has a circle about its parent. One pinned root
     // suffices on a tree; a spherical chord is not a phase check.
-    if (!latitude && (edges.size!==ids.length-1 || queue.length>1 || ids.some(k=>excluded.has(k)) ||
+    if (!latitude && (edges.size!==ids.length-1 || queue.length>1 ||
         members.some(n=>n.a.kind!==n.b.kind) || [...edges].some(r=>pole(r.angle)))) continue;
     if (!queue.length) queue.push(ids.reduce((a,b)=>Math.min(a,b)));
     const reached=new Set(queue);
@@ -576,6 +587,7 @@ function analyzeDefinition(doc, cache) {
     if (!groups.has(id)) groups.set(id,[]);
     groups.get(id).push(row); row.vars.forEach(k=>involved.add(k));
   }
+  const parents=new Set(doc.nodes.map(n=>n.parent));
   let angular=freeAngles-involved.size;
   for (const group of groups.values()) {
     const vertices=[...new Set(group.flatMap(r=>r.ends))], cols=new Set(group.flatMap(r=>r.vars));
@@ -595,6 +607,12 @@ function analyzeDefinition(doc, cache) {
       // Only the chart stratum is read here, never a tangent/rank. Avoid assigning a
       // single local dimension across meeting strata with different dimensions.
       if (vertices.some(nearPole)) unknown='polar-boundary'; else count=2;
+    } else if (!sameParent && vertices.every(e=>bothFree(e) && !parents.has(e.n.id)) && group.every(r=>!pole(r.angle))) {
+      // Independent nonpolar leaf charts can use world directions as coordinates.
+      // Each tree edge leaves one circle, independent of the ancestors' motion.
+      const forest=components();
+      if (vertices.some(nearPole)) unknown='polar-boundary';
+      else if (group.every(r=>forest.join(...r.lines))) count=cols.size-group.length;
     } else if (sameParent) {
       const loose=vertices.filter(e=>free(e,'a') || free(e,'b'));
       if (loose.length===1 && bothFree(loose[0])) {
@@ -1304,15 +1322,29 @@ function createWorkbench() {
   }
   function snapshot() {
     const {result,poses}=definition();
+    const relations=[], owned=new Map();
+    const angleRelation=(lines,value,worldAngle,kind)=>{
+      const type=pole(worldAngle)?'parallel':worldAngle===PI/2?'perpendicular':'angle';
+      relations.push({kind,type,lines,value,...(type==='parallel'?{side:worldAngle===0?'same':'opposite'}:{}),
+        remove:{action:'dim.removeAngle',args:lines}});
+    };
+    for (const e of cache.values()) if (e.n.parent && e.n.a.kind==='dim')
+      angleRelation([segRef(cache.get(e.n.parent)),segRef(e)],PI-e.values[1],e.values[1],'fold');
+    for (const r of model.pairs ?? []) {
+      const [a,b]=r.lines.map(id=>cache.get(id)), lines=[segRef(a),segRef(b)];
+      angleRelation(lines,r.angle,r.angle,a.n.parent===b.n.parent?'sibling':'space');
+      if (!owned.has(a.n.id)) owned.set(a.n.id,[]);
+      owned.get(a.n.id).push({ref:lines[1],value:r.angle}); // legacy snapshot view
+    }
     const points = [...cache.values()].map(e => ({ ref: e.ref, label: e.n.label, position: e.p, frame: e.f,
       parent: e.n.parent === null ? null : cache.get(e.n.parent).ref,
       params: e.n.id ? Object.fromEntries(slots.map((slot, i) => [slot, param(e.values[i],
         e.n[slot].kind==='free' && (i ? e.rels.length : e.fixedR) ? 'derived' : e.n[slot].kind)])) : null,
-      angles: (model.pairs ?? []).filter(r=>r.lines[0]===e.n.id).map(r=>({ref:segRef(cache.get(r.lines[1])),value:r.angle})),
+      angles: owned.get(e.n.id) ?? [],
       equalLengths: e.lengthGroup?.filter(id=>id!==e.n.id).map(id=>segRef(cache.get(id))) ?? [],
       freedom: e.n.id ? { direction: e.dof, length: !e.fixedR } : null, fixed: poses.get(e.n.id).fixed, frameFixed:poses.get(e.n.id).frame,
       marker: display.rightAngle && rightAngle(e.n) ? marker(e) : null }));
-    return structuredClone({ points, definition:result, baseLength: cache.get(1)?.n.r.kind === 'dim' ? cache.get(1).n.r.value : null,
+    return structuredClone({ points, relations, definition:result, baseLength: cache.get(1)?.n.r.kind === 'dim' ? cache.get(1).n.r.value : null,
       view: { ...view, target: cache.get(view.target)?.ref ?? null }, display, selection, selectionScope, tool, settings,
       history: { undo: undo.length, redo: redo.length }, viewport });
   }

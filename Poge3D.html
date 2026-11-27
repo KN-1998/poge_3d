@@ -21,6 +21,9 @@ Poge3D · AI 调用规范 / Agent API
    方法限制：定长单角屏幕拖动会搜索相位；联动失败可能二分退回后提交。完全度用带类型的约束图归约；未覆盖的块给出 issues，不用数值秩补判。
 6. 两线用 rel.perpendicular(s,t)、rel.parallel(s,t,"same"|"opposite")、rel.equalLength(s,t)。
    平行需指定同向/反向分支。垂直和对应角度标注走同一算式；加关系不覆盖不相容的已有标注。
+   snapshot().relations 列出显式两线角关系（含母子折角）；lines 是两条完整线引用，kind 是角的定义，value 是其弧度。
+   type 为 parallel / perpendicular / angle，平行另有 side。按任一端查询，run(remove.action,...remove.args) 解除。
+   点快照 equalLengths 给出同组其他线；退出一条线用 rel.detachLength，不删除整组。
    dim.removeAngle(s,t) 解除两线角；rel.detachLength(s) 让这一条线退出等长组。等角尚未支持。
 
 典型调用（P = window.Poge3D）：
@@ -50,7 +53,9 @@ main{display:grid;grid-template-columns:218px minmax(0,1fr);min-height:0}aside{b
 #stage{position:relative;overflow:hidden;background:#f2f7f9;min-width:0;min-height:0}canvas{width:100%;height:100%;display:block;touch-action:none;cursor:crosshair}canvas[data-tool=select]{cursor:default}canvas[data-navigation=true]{cursor:grabbing}.view,.controls{position:absolute;color:#4a646f;pointer-events:none;border:1px solid #d7e4e9;border-radius:5px;background:#faffffed;padding:5px 8px;font-size:12px}.view{top:11px;left:11px}.view i{display:inline-block;width:6px;height:6px;border-radius:50%;background:#2d8292;margin-right:6px;vertical-align:1px}.controls{right:10px;bottom:10px}#intro{position:absolute;top:50%;left:50%;transform:translate(-50%,-52%);text-align:center;width:min(92%,330px);pointer-events:none;color:#3b535d}#intro strong{display:block;font-size:20px;margin-bottom:7px}#intro span{font-size:13px;color:#4a636f}
 .menu{position:absolute;background:white;border:1px solid #b8ccd4;border-radius:7px;padding:6px;box-shadow:0 10px 26px #1d34442b;max-width:calc(100% - 12px);max-height:calc(100% - 12px);overflow:auto;z-index:1}.menu[hidden],#intro[hidden]{display:none}#menu button{display:block;width:100%;text-align:left}.menu label{display:block;font-weight:600;margin:2px 2px 5px}.menu input{border:1px solid #9eb6bf;border-radius:4px;width:100%;padding:4px 6px}.menu div{text-align:right;margin-top:3px}.menu button[type=submit]{background:#176475;color:white}#editor{width:220px}#editMessage{display:block;color:#a32b28;overflow-wrap:anywhere;white-space:pre-line}
 footer{justify-content:space-between;border-bottom:0;border-top:1px solid var(--border);font-size:12px;color:var(--muted);overflow:hidden}#status{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#status.error{color:#9d2825}#measurement{white-space:nowrap}
-@media(max-width:650px){main{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}aside{grid-row:2;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);height:120px;border:0;border-top:1px solid var(--border)}.side-title{grid-column:1;padding:4px 8px}#tree{grid-column:1;grid-row:2}.properties{grid-area:1/2/3/3;border:0;border-left:1px solid var(--border);padding:5px 8px;overflow:auto}header,.toolbar,footer{padding-inline:6px}.brand .product{display:none}.controls{display:none}.toolbar button{padding:4px 6px}}</style>
+@media(max-width:650px){main{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}aside{grid-row:2;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);height:120px;border:0;border-top:1px solid var(--border)}.side-title{grid-column:1;padding:4px 8px}#tree{grid-column:1;grid-row:2}.properties{grid-area:1/2/3/3;border:0;border-left:1px solid var(--border);padding:5px 8px;overflow:auto}header,.toolbar,footer{padding-inline:6px}.brand .product{display:none}.controls{display:none}.toolbar button{padding:4px 6px}}
+
+.properties{max-height:48vh;overflow:auto}#dimensions button{display:block;width:100%;text-align:left;margin-top:3px;white-space:normal;overflow-wrap:anywhere}</style>
 </head>
 <body>
 <header>
@@ -68,7 +73,7 @@ footer{justify-content:space-between;border-bottom:0;border-top:1px solid var(--
     <div class="side-title"><strong>结构树</strong><span id="count">0 点</span></div>
     <div id="tree"></div>
     <section class="properties" aria-label="尺寸和参考显示">
-      <strong>尺寸</strong><div id="dimensions"></div>
+      <strong>尺寸与约束</strong><div id="dimensions"></div>
       <div class="checks"><label><input type="checkbox" id="zeroLine" checked> 零度线</label><label><input type="checkbox" id="rightAngle" checked> 直角标记</label></div>
     </section>
   </aside>
@@ -255,14 +260,22 @@ function directionGraph(doc,nodes,prefer) {
     const base=anchors[0] ?? ids.reduce((a,b)=>a===movable?b:b===movable?a:Math.max(a,b));
     for (const id of ids) if (id!==base) aliases.set(id,{base,angle:signed.get(id).sign===signed.get(base).sign?0:PI});
   }
+  const axisOf=id=>signed.get(id) ?? {axis:id,sign:1};
+  const axisKey=(a,b)=>pairIds(a.axis,b.axis).join(':');
+  // A dimensioned fold is already a dot product. Transport it across the
+  // signed parallel components before allocating a pivot for a distant row.
   const seen=new Map();
+  for (const n of nodes.values()) if (n.parent && n.a.kind==='dim') {
+    const a=axisOf(n.parent), b=axisOf(n.id);
+    seen.set(axisKey(a,b),{value:a.sign===b.sign?n.a.value:PI-n.a.value,lines:[n.parent,n.id]});
+  }
   for (const r of pairs) {
     if (pole(r.angle)) {
       if (!redundantEdges.has(r.lines) && !r.lines.some(id=>aliases.has(id))) rows.push(r);
       continue;
     }
-    const [a,b]=r.lines.map(id=>signed.get(id) ?? {axis:id,sign:1});
-    const key=pairIds(a.axis,b.axis).join(':'), value=a.sign===b.sign?r.angle:PI-r.angle, previous=seen.get(key);
+    const [a,b]=r.lines.map(axisOf);
+    const key=axisKey(a,b), value=a.sign===b.sign?r.angle:PI-r.angle, previous=seen.get(key);
     const required=a.axis===b.axis?0:previous?.value;
     if (required!==undefined) {
       assert(Math.abs(required-value)<=TOL,'E-CONFLICT',{reason:'inconsistent-equations',related:[...r.lines,...(previous?.lines ?? [])],required,available:value});
@@ -278,11 +291,10 @@ function directionGraph(doc,nodes,prefer) {
 // Transport the current mirror branch on a spanning forest, then verify every
 // original edge (including chords/pins). Never try combinations of signs.
 function directionForest(rows,nodes) {
-  const adj=new Map(), pivots=new Map(), visited=new Set(), excluded=new Set();
+  const adj=new Map(), pivots=new Map(), visited=new Set(), parents=new Set([...nodes.values()].map(n=>n.parent));
   for (const r of rows) {
     const [a,b]=r.lines.map(id=>nodes.get(id));
-    if (a.parent!==b.parent) { for (const id of r.lines) excluded.add(id); continue; }
-    if ([a,b].every(n=>n.a.kind==='dim' && !pole(n.a.value))) {
+    if (a.parent===b.parent && [a,b].every(n=>n.a.kind==='dim' && !pole(n.a.value))) {
       const lo=Math.abs(a.a.value-b.a.value), sum=a.a.value+b.a.value, hi=Math.min(sum,TAU-sum);
       assert(r.angle>=lo-TOL && r.angle<=hi+TOL,'E-CONFLICT',{reason:'direction-outside-domain',related:r.source ?? r.lines,required:r.angle,range:[lo,hi]});
     }
@@ -295,11 +307,15 @@ function directionForest(rows,nodes) {
       if (!visited.has(peer)) { visited.add(peer); ids.push(peer); }
     }
     if (edges.size<2) continue;
-    const members=ids.map(k=>nodes.get(k)), latitude=members.every(n=>n.a.kind==='dim' && !pole(n.a.value));
+    const members=ids.map(k=>nodes.get(k)), same=members.every(n=>n.parent===members[0].parent);
+    // Across unrelated leaf frames, a free direction is still a world sphere.
+    // Never use this reduction when an endpoint also carries another endpoint's frame.
+    if (!same && ids.some(k=>parents.has(k))) continue;
+    const latitude=same && members.every(n=>n.a.kind==='dim' && !pole(n.a.value));
     const queue=ids.filter(k=>nodes.get(k).b.kind==='dim');
     // A free spherical child has a circle about its parent. One pinned root
     // suffices on a tree; a spherical chord is not a phase check.
-    if (!latitude && (edges.size!==ids.length-1 || queue.length>1 || ids.some(k=>excluded.has(k)) ||
+    if (!latitude && (edges.size!==ids.length-1 || queue.length>1 ||
         members.some(n=>n.a.kind!==n.b.kind) || [...edges].some(r=>pole(r.angle)))) continue;
     if (!queue.length) queue.push(ids.reduce((a,b)=>Math.min(a,b)));
     const reached=new Set(queue);
@@ -662,6 +678,7 @@ function analyzeDefinition(doc, cache) {
     if (!groups.has(id)) groups.set(id,[]);
     groups.get(id).push(row); row.vars.forEach(k=>involved.add(k));
   }
+  const parents=new Set(doc.nodes.map(n=>n.parent));
   let angular=freeAngles-involved.size;
   for (const group of groups.values()) {
     const vertices=[...new Set(group.flatMap(r=>r.ends))], cols=new Set(group.flatMap(r=>r.vars));
@@ -681,6 +698,12 @@ function analyzeDefinition(doc, cache) {
       // Only the chart stratum is read here, never a tangent/rank. Avoid assigning a
       // single local dimension across meeting strata with different dimensions.
       if (vertices.some(nearPole)) unknown='polar-boundary'; else count=2;
+    } else if (!sameParent && vertices.every(e=>bothFree(e) && !parents.has(e.n.id)) && group.every(r=>!pole(r.angle))) {
+      // Independent nonpolar leaf charts can use world directions as coordinates.
+      // Each tree edge leaves one circle, independent of the ancestors' motion.
+      const forest=components();
+      if (vertices.some(nearPole)) unknown='polar-boundary';
+      else if (group.every(r=>forest.join(...r.lines))) count=cols.size-group.length;
     } else if (sameParent) {
       const loose=vertices.filter(e=>free(e,'a') || free(e,'b'));
       if (loose.length===1 && bothFree(loose[0])) {
@@ -1390,15 +1413,29 @@ function createWorkbench() {
   }
   function snapshot() {
     const {result,poses}=definition();
+    const relations=[], owned=new Map();
+    const angleRelation=(lines,value,worldAngle,kind)=>{
+      const type=pole(worldAngle)?'parallel':worldAngle===PI/2?'perpendicular':'angle';
+      relations.push({kind,type,lines,value,...(type==='parallel'?{side:worldAngle===0?'same':'opposite'}:{}),
+        remove:{action:'dim.removeAngle',args:lines}});
+    };
+    for (const e of cache.values()) if (e.n.parent && e.n.a.kind==='dim')
+      angleRelation([segRef(cache.get(e.n.parent)),segRef(e)],PI-e.values[1],e.values[1],'fold');
+    for (const r of model.pairs ?? []) {
+      const [a,b]=r.lines.map(id=>cache.get(id)), lines=[segRef(a),segRef(b)];
+      angleRelation(lines,r.angle,r.angle,a.n.parent===b.n.parent?'sibling':'space');
+      if (!owned.has(a.n.id)) owned.set(a.n.id,[]);
+      owned.get(a.n.id).push({ref:lines[1],value:r.angle}); // legacy snapshot view
+    }
     const points = [...cache.values()].map(e => ({ ref: e.ref, label: e.n.label, position: e.p, frame: e.f,
       parent: e.n.parent === null ? null : cache.get(e.n.parent).ref,
       params: e.n.id ? Object.fromEntries(slots.map((slot, i) => [slot, param(e.values[i],
         e.n[slot].kind==='free' && (i ? e.rels.length : e.fixedR) ? 'derived' : e.n[slot].kind)])) : null,
-      angles: (model.pairs ?? []).filter(r=>r.lines[0]===e.n.id).map(r=>({ref:segRef(cache.get(r.lines[1])),value:r.angle})),
+      angles: owned.get(e.n.id) ?? [],
       equalLengths: e.lengthGroup?.filter(id=>id!==e.n.id).map(id=>segRef(cache.get(id))) ?? [],
       freedom: e.n.id ? { direction: e.dof, length: !e.fixedR } : null, fixed: poses.get(e.n.id).fixed, frameFixed:poses.get(e.n.id).frame,
       marker: display.rightAngle && rightAngle(e.n) ? marker(e) : null }));
-    return structuredClone({ points, definition:result, baseLength: cache.get(1)?.n.r.kind === 'dim' ? cache.get(1).n.r.value : null,
+    return structuredClone({ points, relations, definition:result, baseLength: cache.get(1)?.n.r.kind === 'dim' ? cache.get(1).n.r.value : null,
       view: { ...view, target: cache.get(view.target)?.ref ?? null }, display, selection, selectionScope, tool, settings,
       history: { undo: undo.length, redo: redo.length }, viewport });
   }
@@ -1416,7 +1453,7 @@ const format = value => number.format(value);
 const key = ref => serialize(ref?.path ?? null);
 const same = (a, b) => key(a) === key(b);
 const refPath = ref => ref.path.join('.') || 'O';
-let state, byPath, selectionKeys, picks, gesture, hover, formAction, multi = false, dpr = 1;
+let state, byPath, byLine, selectionKeys, picks, gesture, hover, formAction, multi = false, dpr = 1;
 let scheduled = false, treeKey, lastClick;
 
 const errors = {
@@ -1544,10 +1581,23 @@ function drawDimensions(ordered) {
       const at = project(add(parent.position, mul(add(mul(x, Math.cos(b.value/2)), mul(y, Math.sin(b.value/2))), 39/state.view.scale)));
       label(`零 ${degrees(b.value)}`, at);
     }
-    p.angles.forEach((rel, i) => {
-      ink = accents(p.ref, rel.ref[1]);
-      arc(parent, getPoint(rel.ref[1]).frame[2], p.frame[2], rel.value, 31 + 13*i);
-    });
+  }
+  const offsets=new Map(), badges=new Map();
+  for (const rel of state.relations) {
+    const [a,b]=rel.lines.map(line=>getPoint(line[1]));
+    ink=accents(a.ref,b.ref);
+    if (rel.type==='angle' && rel.kind==='sibling') {
+      const i=offsets.get(key(a.parent)) ?? 0; offsets.set(key(a.parent),i+1);
+      arc(getPoint(a.parent),a.frame[2],b.frame[2],rel.value,31+13*i);
+    } else if (rel.kind!=='fold' || rel.type==='parallel') {
+      if (rel.type==='perpendicular' && !state.display.rightAngle) continue;
+      const symbol=relationSymbol(rel);
+      for (const p of [a,b]) {
+        const [x,y]=project(p.position), [px,py]=project(getPoint(p.parent).position);
+        const k=key(p.ref), i=badges.get(k) ?? 0; badges.set(k,i+1);
+        label(symbol,[.64*x+.36*px+8,.64*y+.36*py+12+12*i]);
+      }
+    }
   }
 }
 
@@ -1730,15 +1780,32 @@ function renderPanels() {
   }
   state.points.forEach((p, i) => tree.children[i].setAttribute('aria-pressed', selected({ t: 'point', ref: p.ref })));
   dims.replaceChildren();
-  if (!seg) { dims.textContent = '选中线段后右键标注'; return; }
+  if (!seg) { dims.textContent = '单击线段查看约束；在线上右键编辑长度。'; return; }
   const p = getPoint(seg.ref[1]), {r, a, b} = p.params;
   const parts = [`长度 ${format(r.value)}`];
   if (p.parent.path.length) parts.push(`折角 ${degrees(PI - a.value)}`, `零位线角 ${degrees(b.value)}`);
-  dims.textContent = parts.join(' · ') + '（右键标注）';
+  dims.textContent = `${refPath(p.ref)}：${parts.join(' · ')}`;
+  const row=(label,action,args)=>dims.append(button(label,()=>act(action,...args)));
+  if (p.parent.path.length) {
+    const edit=(label,value,action,args)=>dims.append(button(`标注${label}`,()=>editForm(`${label}（度）`,value*180/PI,true,[12,12],v=>act(action,...args,v*PI/180))));
+    edit('折角',PI-a.value,'dim.setAngle',[segOf(getPoint(p.parent)),seg.ref]);
+    edit('零位线角',b.value,'dim.setDihedral',[seg.ref]);
+  }
+  if (r.kind==='dim') row('解除长度约束','dim.remove',[seg.ref,'r']);
+  if (b.kind==='dim' && p.parent.path.length) row('解除零位线角约束','dim.remove',[seg.ref,'b']);
+  for (const rel of byLine.get(key(p.ref)) ?? []) {
+    const peer=rel.lines.find(line=>!same(line[1],p.ref))[1];
+    row(`与 ${refPath(peer)}：${relationName(rel)} · 解除`,rel.remove.action,rel.remove.args);
+  }
+  if (p.equalLengths.length) row(`与 ${p.equalLengths.map(line=>refPath(line[1])).join('、')} 等长 · 退出等长组`,'rel.detachLength',[seg.ref]);
 }
 function update(panels = true) {
   state = app.api.snapshot();
   byPath = new Map(state.points.map(p => [key(p.ref), p]));
+  byLine=new Map();
+  for (const rel of state.relations) for (const [,ref] of rel.lines) {
+    const k=key(ref); if (!byLine.has(k)) byLine.set(k,[]); byLine.get(k).push(rel);
+  }
   selectionKeys = new Set(state.selection.map(serialize));
   if (panels) renderPanels();
   else {
@@ -1773,6 +1840,8 @@ function editForm(label, value, numeric, at, action) {
   show(editor, at); editValue.focus(); editValue.select();
 }
 const angleNames = {fold: '折角', sibling: '兄弟夹角', space: '空间夹角', zero: '零位线角'};
+const relationSymbol = r => r.type==='parallel'?'∥':r.type==='perpendicular'?'⊥':degrees(r.value);
+const relationName = r => r.type==='parallel'?`平行（${r.side==='same'?'同向':'反向'}）`:r.type==='perpendicular'?'垂直':`${angleNames[r.kind]} ${degrees(r.value)}`;
 function context(hit, at) {
   closePopups();
   const ref = hit?.ref;
@@ -1790,18 +1859,26 @@ function context(hit, at) {
     const label = angleNames[data.kind];
     item(`标注${label}`, () => editForm(`${label}（度）`, data.value * 180 / PI, true, at,
       v => act('dim.setAngle', first, second, v * PI / 180)));
-    if (data.constrained) item(`解除${label}约束`, () => act('dim.removeAngle', first, second));
+    if (data.constrained) {
+      const rel=Array.isArray(first) && Array.isArray(second) && byLine.get(key(first[1]))?.find(r=>r.lines.some(line=>same(line[1],second[1])));
+      item(`解除${rel?relationName(rel):label}约束`, () => act('dim.removeAngle', first, second));
+    }
     return true;
   };
-  if (segments.length === 2 && !guides.length) {
+  const onSelection=ref?.t!=='segment' || selected(ref);
+  if (onSelection && segments.length === 2 && !guides.length) {
     const [a,b]=segments.map(s=>s.ref);
     angle(a,b);
     item('等长',()=>act('rel.equalLength',a,b));
     item('垂直',()=>act('rel.perpendicular',a,b));
     item('平行（同向）',()=>act('rel.parallel',a,b,'same'));
     item('平行（反向）',()=>act('rel.parallel',a,b,'opposite'));
-  } else if (segments.length === 1 && guides.length === 1) {
+  } else if (onSelection && segments.length === 1 && guides.length === 1) {
     if (!angle(segments[0].ref, guides[0])) report('请选择该线段母点的零位线。', true);
+  } else if (ref?.t==='segment') {
+    const seg=ref.ref;
+    editForm(`线段长度 · ${refPath(seg[1])}`,getPoint(seg[1]).params.r.value,true,at,v=>act('dim.setLength',seg,v));
+    return;
   } else if (segments.length === 1 && !guides.length && (!ref || selected(ref))) {
     const seg = segments[0].ref, p = getPoint(seg[1]), {r, b} = p.params;
     if (p.equalLengths.length) item('此线退出等长组',()=>act('rel.detachLength',seg));

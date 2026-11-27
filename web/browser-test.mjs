@@ -39,11 +39,10 @@ try {
   assert.equal((await snapshot()).history.undo, 1);
   assert.match(await page.locator('#definition').innerText(),/不完全约束 · 3 个位姿自由度/);
   await mouse.click(...at([265, 277]), {button: 'right'});
-  assert.ok(await page.locator('#editor').isHidden());
-  assert.ok(await page.locator('#menu').isHidden(), 'unselected line does not edit');
-  await mouse.click(...at([265, 277]));
-  await mouse.click(...at([265, 277]), {button: 'right'});
-  await page.getByRole('button', {name:'标注长度', exact:true}).click();
+  assert.ok(await page.locator('#editor').isVisible(), 'right-click an unselected highlighted line');
+  await page.locator('#editValue').fill('99'); await page.locator('#cancel').click();
+  assert.equal((await snapshot()).baseLength,null); assert.equal((await snapshot()).history.undo,1);
+  await mouse.click(...at([265, 277]), {button:'right'});
   await page.locator('#editValue').fill('55');
   await page.getByRole('button', { name: '应用', exact: true }).click();
   assert.equal((await snapshot()).baseLength, 55);
@@ -363,6 +362,46 @@ try {
   await page.getByRole('button',{name:'\u6807\u6ce8\u7a7a\u95f4\u5939\u89d2',exact:true}).click();
   await page.locator('#editValue').fill('120'); await page.locator('#editor button[type=submit]').click();
   assert.ok(await page.locator('#editor').isHidden()); assert.equal((await snapshot()).definition.dof,3);
+
+  // Distant tips with the same short name: actual hit testing, both inspector
+  // directions, canvas glyphs, undo/redo, reopen and replace a relation.
+  await page.evaluate(()=>{
+    const P=Poge3D, run=(...args)=>{const r=P.run(...args); if (!r.ok) throw Error(JSON.stringify(r)); return r.data;};
+    run('file.new'); run('tool.set','draw'); const a=run('draw.start',[-25,0,0]), b=run('draw.extend',{path:[]},[25,0,0]);
+    run('draw.extend',a,[-30,0,20]); run('draw.extend',b,[34,0,15]); run('view.fit'); run('tool.set','select');
+  });
+  const tipAt=async name=>at(await page.evaluate(name=>{
+    drawScene(); const [[x,y],[u,v]]=picks.segments.find(s=>refPath(s.ref.ref[1])===name+'.B1').line;
+    return [(x+u)/2,(y+v)/2];
+  },name));
+  const chooseTips=async()=>{
+    await mouse.click(...await tipAt('A1')); await page.keyboard.down('Control');
+    await mouse.click(...await tipAt('A2')); await page.keyboard.up('Control');
+    await mouse.click(...await tipAt('A2'),{button:'right'});
+  };
+  const glyphs=async symbol=>page.evaluate(symbol=>{
+    const original=ctx.fillText; let count=0;
+    ctx.fillText=function(t,...args){ if (t===symbol) count++; return original.call(this,t,...args); };
+    try {drawScene();return count;} finally {ctx.fillText=original;}
+  },symbol);
+  await chooseTips(); await page.locator('#menu').getByText('平行（同向）',{exact:true}).click();
+  const parallelSave=await page.evaluate(()=>Poge3D.run('file.save').data);
+  assert.equal(await glyphs('∥'),2);
+  const dims=page.locator('#dimensions');
+  for (const [name,peer] of [['A1','A2'],['A2','A1']]) {
+    await mouse.click(...await tipAt(name));
+    assert.ok(await dims.getByRole('button',{name:`与 ${peer}.B1：平行（同向） · 解除`}).isVisible());
+  }
+  await dims.getByText(/平行.*解除/).click(); assert.equal(await glyphs('∥'),0);
+  await page.keyboard.press('Control+z'); assert.equal(await glyphs('∥'),2);
+  await page.keyboard.press('Control+y'); assert.equal(await glyphs('∥'),0);
+  await page.evaluate(d=>Poge3D.run('file.open',d),parallelSave);
+  assert.equal(await glyphs('∥'),2); await chooseTips();
+  await page.locator('#menu').getByText('解除平行（同向）约束',{exact:true}).click();
+  await mouse.click(...await tipAt('A2'),{button:'right'});
+  await page.locator('#menu').getByText('垂直',{exact:true}).click();
+  assert.equal(await glyphs('⊥'),2); assert.equal(await glyphs('∥'),0);
+  await mouse.click(...await tipAt('A1')); assert.match(await dims.innerText(),/与 A2.B1：垂直/);
 
   const mobile = await browser.newPage({ viewport: {width: 375, height: 650}, isMobile: true, hasTouch: true, offline: true });
   watch(mobile);

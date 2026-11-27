@@ -21,6 +21,9 @@ Poge3D · AI 调用规范 / Agent API
    方法限制：定长单角屏幕拖动会搜索相位；联动失败可能二分退回后提交。完全度用带类型的约束图归约；未覆盖的块给出 issues，不用数值秩补判。
 6. 两线用 rel.perpendicular(s,t)、rel.parallel(s,t,"same"|"opposite")、rel.equalLength(s,t)。
    平行需指定同向/反向分支。垂直和对应角度标注走同一算式；加关系不覆盖不相容的已有标注。
+   snapshot().relations 列出显式两线角关系（含母子折角）；lines 是两条完整线引用，kind 是角的定义，value 是其弧度。
+   type 为 parallel / perpendicular / angle，平行另有 side。按任一端查询，run(remove.action,...remove.args) 解除。
+   点快照 equalLengths 给出同组其他线；退出一条线用 rel.detachLength，不删除整组。
    dim.removeAngle(s,t) 解除两线角；rel.detachLength(s) 让这一条线退出等长组。等角尚未支持。
 
 典型调用（P = window.Poge3D）：
@@ -61,7 +64,7 @@ Poge3D · AI 调用规范 / Agent API
     <div class="side-title"><strong>结构树</strong><span id="count">0 点</span></div>
     <div id="tree"></div>
     <section class="properties" aria-label="尺寸和参考显示">
-      <strong>尺寸</strong><div id="dimensions"></div>
+      <strong>尺寸与约束</strong><div id="dimensions"></div>
       <div class="checks"><label><input type="checkbox" id="zeroLine" checked> 零度线</label><label><input type="checkbox" id="rightAngle" checked> 直角标记</label></div>
     </section>
   </aside>

@@ -786,3 +786,23 @@ test('latitude cycle and two pins: verify every chord, never accept a half-solve
   for (const n of doc.nodes.slice(1)) n.a.value=.2;
   reject('E-CONFLICT','file.open',doc);
 });
+
+for (const flip of [false,true]) test(`distant perpendicular through a signed parent, reversed=${flip}`,()=>{
+  const {api,ok,reject}=fixture(), doc=field120(), parent=[O,{path:['A2']}], child=childLine('A1','B1');
+  ok('file.open',doc); const before=ok('file.save'), args=flip?[parent,child]:[child,parent];
+  ok('model.preview','rel.perpendicular',...args); assert.equal(ok('file.save'),before);
+  ok('rel.perpendicular',...args); checkWorld(api,JSON.parse(ok('file.save')));
+  assert.equal(ok('model.definition').state,'over'); // already entailed by fold and antiparallel
+  const rel=api.snapshot().relations.find(r=>r.kind==='space' && r.type==='perpendicular');
+  assert.ok(rel); reject('E-CONFLICT','rel.parallel',...args,'same');
+  ok(rel.remove.action,...rel.remove.args); checkWorld(api,doc);
+  assert.equal(api.snapshot().relations.some(r=>r.kind==='space' && r.type==='perpendicular'),false);
+});
+test('a tree of perpendiculars between distant free tips uses independent world directions',()=>{
+  const {api,ok}=fixture(), parents=[ok('draw.start',[3,0,0]),ok('draw.extend',O,[0,4,0]),ok('draw.extend',O,[0,0,5]),ok('draw.extend',O,[2,2,2])];
+  const tips=parents.map((p,i)=>[p,ok('draw.extend',p,[[4,1,0],[3,4,0],[0,3,5],[2,2,6]][i])]);
+  const dof=ok('model.definition').dof;
+  for (const tip of tips.slice(1)) ok('rel.perpendicular',tips[0],tip);
+  assert.equal(ok('model.definition').dof,dof-3);
+  const saved=ok('file.save'); checkWorld(api,JSON.parse(saved)); ok('file.open',saved); checkWorld(api,JSON.parse(saved));
+});

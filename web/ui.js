@@ -8,7 +8,7 @@ const format = value => number.format(value);
 const key = ref => serialize(ref?.path ?? null);
 const same = (a, b) => key(a) === key(b);
 const refPath = ref => ref.path.join('.') || 'O';
-let state, byPath, selectionKeys, picks, gesture, hover, formAction, multi = false, dpr = 1;
+let state, byPath, byLine, selectionKeys, picks, gesture, hover, formAction, multi = false, dpr = 1;
 let scheduled = false, treeKey, lastClick;
 
 const errors = {
@@ -136,10 +136,23 @@ function drawDimensions(ordered) {
       const at = project(add(parent.position, mul(add(mul(x, Math.cos(b.value/2)), mul(y, Math.sin(b.value/2))), 39/state.view.scale)));
       label(`零 ${degrees(b.value)}`, at);
     }
-    p.angles.forEach((rel, i) => {
-      ink = accents(p.ref, rel.ref[1]);
-      arc(parent, getPoint(rel.ref[1]).frame[2], p.frame[2], rel.value, 31 + 13*i);
-    });
+  }
+  const offsets=new Map(), badges=new Map();
+  for (const rel of state.relations) {
+    const [a,b]=rel.lines.map(line=>getPoint(line[1]));
+    ink=accents(a.ref,b.ref);
+    if (rel.type==='angle' && rel.kind==='sibling') {
+      const i=offsets.get(key(a.parent)) ?? 0; offsets.set(key(a.parent),i+1);
+      arc(getPoint(a.parent),a.frame[2],b.frame[2],rel.value,31+13*i);
+    } else if (rel.kind!=='fold' || rel.type==='parallel') {
+      if (rel.type==='perpendicular' && !state.display.rightAngle) continue;
+      const symbol=relationSymbol(rel);
+      for (const p of [a,b]) {
+        const [x,y]=project(p.position), [px,py]=project(getPoint(p.parent).position);
+        const k=key(p.ref), i=badges.get(k) ?? 0; badges.set(k,i+1);
+        label(symbol,[.64*x+.36*px+8,.64*y+.36*py+12+12*i]);
+      }
+    }
   }
 }
 
@@ -322,15 +335,32 @@ function renderPanels() {
   }
   state.points.forEach((p, i) => tree.children[i].setAttribute('aria-pressed', selected({ t: 'point', ref: p.ref })));
   dims.replaceChildren();
-  if (!seg) { dims.textContent = '选中线段后右键标注'; return; }
+  if (!seg) { dims.textContent = '单击线段查看约束；在线上右键编辑长度。'; return; }
   const p = getPoint(seg.ref[1]), {r, a, b} = p.params;
   const parts = [`长度 ${format(r.value)}`];
   if (p.parent.path.length) parts.push(`折角 ${degrees(PI - a.value)}`, `零位线角 ${degrees(b.value)}`);
-  dims.textContent = parts.join(' · ') + '（右键标注）';
+  dims.textContent = `${refPath(p.ref)}：${parts.join(' · ')}`;
+  const row=(label,action,args)=>dims.append(button(label,()=>act(action,...args)));
+  if (p.parent.path.length) {
+    const edit=(label,value,action,args)=>dims.append(button(`标注${label}`,()=>editForm(`${label}（度）`,value*180/PI,true,[12,12],v=>act(action,...args,v*PI/180))));
+    edit('折角',PI-a.value,'dim.setAngle',[segOf(getPoint(p.parent)),seg.ref]);
+    edit('零位线角',b.value,'dim.setDihedral',[seg.ref]);
+  }
+  if (r.kind==='dim') row('解除长度约束','dim.remove',[seg.ref,'r']);
+  if (b.kind==='dim' && p.parent.path.length) row('解除零位线角约束','dim.remove',[seg.ref,'b']);
+  for (const rel of byLine.get(key(p.ref)) ?? []) {
+    const peer=rel.lines.find(line=>!same(line[1],p.ref))[1];
+    row(`与 ${refPath(peer)}：${relationName(rel)} · 解除`,rel.remove.action,rel.remove.args);
+  }
+  if (p.equalLengths.length) row(`与 ${p.equalLengths.map(line=>refPath(line[1])).join('、')} 等长 · 退出等长组`,'rel.detachLength',[seg.ref]);
 }
 function update(panels = true) {
   state = app.api.snapshot();
   byPath = new Map(state.points.map(p => [key(p.ref), p]));
+  byLine=new Map();
+  for (const rel of state.relations) for (const [,ref] of rel.lines) {
+    const k=key(ref); if (!byLine.has(k)) byLine.set(k,[]); byLine.get(k).push(rel);
+  }
   selectionKeys = new Set(state.selection.map(serialize));
   if (panels) renderPanels();
   else {
@@ -365,6 +395,8 @@ function editForm(label, value, numeric, at, action) {
   show(editor, at); editValue.focus(); editValue.select();
 }
 const angleNames = {fold: '折角', sibling: '兄弟夹角', space: '空间夹角', zero: '零位线角'};
+const relationSymbol = r => r.type==='parallel'?'∥':r.type==='perpendicular'?'⊥':degrees(r.value);
+const relationName = r => r.type==='parallel'?`平行（${r.side==='same'?'同向':'反向'}）`:r.type==='perpendicular'?'垂直':`${angleNames[r.kind]} ${degrees(r.value)}`;
 function context(hit, at) {
   closePopups();
   const ref = hit?.ref;
@@ -382,18 +414,26 @@ function context(hit, at) {
     const label = angleNames[data.kind];
     item(`标注${label}`, () => editForm(`${label}（度）`, data.value * 180 / PI, true, at,
       v => act('dim.setAngle', first, second, v * PI / 180)));
-    if (data.constrained) item(`解除${label}约束`, () => act('dim.removeAngle', first, second));
+    if (data.constrained) {
+      const rel=Array.isArray(first) && Array.isArray(second) && byLine.get(key(first[1]))?.find(r=>r.lines.some(line=>same(line[1],second[1])));
+      item(`解除${rel?relationName(rel):label}约束`, () => act('dim.removeAngle', first, second));
+    }
     return true;
   };
-  if (segments.length === 2 && !guides.length) {
+  const onSelection=ref?.t!=='segment' || selected(ref);
+  if (onSelection && segments.length === 2 && !guides.length) {
     const [a,b]=segments.map(s=>s.ref);
     angle(a,b);
     item('等长',()=>act('rel.equalLength',a,b));
     item('垂直',()=>act('rel.perpendicular',a,b));
     item('平行（同向）',()=>act('rel.parallel',a,b,'same'));
     item('平行（反向）',()=>act('rel.parallel',a,b,'opposite'));
-  } else if (segments.length === 1 && guides.length === 1) {
+  } else if (onSelection && segments.length === 1 && guides.length === 1) {
     if (!angle(segments[0].ref, guides[0])) report('请选择该线段母点的零位线。', true);
+  } else if (ref?.t==='segment') {
+    const seg=ref.ref;
+    editForm(`线段长度 · ${refPath(seg[1])}`,getPoint(seg[1]).params.r.value,true,at,v=>act('dim.setLength',seg,v));
+    return;
   } else if (segments.length === 1 && !guides.length && (!ref || selected(ref))) {
     const seg = segments[0].ref, p = getPoint(seg[1]), {r, b} = p.params;
     if (p.equalLengths.length) item('此线退出等长组',()=>act('rel.detachLength',seg));
