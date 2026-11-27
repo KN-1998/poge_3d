@@ -38,7 +38,7 @@ try {
   await drag([170, 295], [365, 258]);
   assert.equal((await snapshot()).points.length, 2);
   assert.equal((await snapshot()).history.undo, 1);
-  assert.match(await page.locator('#definition').innerText(),/不完全约束 · 3 个位姿自由度/);
+  assert.match(await page.locator('#definition').innerText(),/不完全约束 · 1 个内部自由度/);
   await mouse.click(...at([265, 277]), {button: 'right'});
   assert.ok(await page.locator('#editor').isVisible(), 'right-click an unselected highlighted line');
   await page.locator('#editValue').fill('99'); await page.locator('#cancel').click();
@@ -362,7 +362,7 @@ try {
   await mouse.click(...at([12,12]),{button:'right'});
   await page.getByRole('button',{name:'\u6807\u6ce8\u7a7a\u95f4\u5939\u89d2',exact:true}).click();
   await page.locator('#editValue').fill('120'); await page.locator('#editor button[type=submit]').click();
-  assert.ok(await page.locator('#editor').isHidden()); assert.equal((await snapshot()).definition.dof,3);
+  assert.ok(await page.locator('#editor').isHidden()); assert.equal((await snapshot()).definition.placement.dof,3);
 
   // Distant tips with the same short name: actual hit testing, both inspector
   // directions, canvas glyphs, undo/redo, reopen and replace a relation.
@@ -441,7 +441,7 @@ try {
     run('dim.remove',[A,B],'r'); const released=ink();
     return {geometry,full,released,diagnostics:run('model.diagnostics')};
   },liveDoc);
-  assert.equal(checked.geometry.definition.dof,6);
+  assert.equal(checked.geometry.definition.placement.dof,6);
   const axes=checked.geometry.points.slice(1).map(p=>{
     const parent=checked.geometry.points.find(q=>JSON.stringify(q.ref)===JSON.stringify(p.parent));
     const d=p.position.map((v,i)=>v-parent.position[i]); const length=Math.hypot(...d);return d.map(v=>v/length);
@@ -496,7 +496,26 @@ try {
   await page.locator('#undo').click(); assert.equal((await snapshot()).muscles.length,1);
   await page.locator('#redo').click(); assert.equal((await snapshot()).muscles.length,0);
   await page.locator('#undo').click();
-  await drag(await pointScreen('A2'),await pointScreen('A3'));
+  const snapAt=await pointScreen('A3');
+  await drag(await pointScreen('A2'),[snapAt[0]+3,snapAt[1]+2],'left',async()=>{
+    const feedback=await page.evaluate(()=>{
+      const circles=[],paths=[];let path=[];
+      const old={arc:ctx.arc,fill:ctx.fill,beginPath:ctx.beginPath,moveTo:ctx.moveTo,lineTo:ctx.lineTo,stroke:ctx.stroke};
+      ctx.arc=function(x,y,r,...args){circles.push({x,y,r});return old.arc.call(this,x,y,r,...args);};
+      ctx.fill=function(...args){if(circles.length)circles.at(-1).color=this.fillStyle;return old.fill.apply(this,args);};
+      ctx.beginPath=function(){path=[];return old.beginPath.call(this);};
+      ctx.moveTo=function(x,y){path.push([x,y]);return old.moveTo.call(this,x,y);};
+      ctx.lineTo=function(x,y){path.push([x,y]);return old.lineTo.call(this,x,y);};
+      ctx.stroke=function(){paths.push({path:[...path],color:this.strokeStyle});return old.stroke.call(this);};
+      try{drawScene();}finally{Object.assign(ctx,old);}
+      const p=state.points.find(p=>p.ref.path[0]==='A3'), at=project(p.position).slice(0,2);
+      return {at,circles,paths,snap:gesture.snap?.ref.ref,preview:gesture.preview};
+    });
+    assert.deepEqual(feedback.snap,{path:['A3']});
+    assert.deepEqual(feedback.preview[1].slice(0,2),feedback.at,'preview ends at the point, not the nearby cursor');
+    assert.ok(feedback.circles.some(c=>c.r===8 && c.color==='#cce7ec' && Math.hypot(c.x-feedback.at[0],c.y-feedback.at[1])<1e-9),'snap target halo was actually painted');
+    assert.ok(feedback.paths.some(p=>p.color==='#278496' && p.path.length===2 && p.path[1].every((v,i)=>v===feedback.at[i])));
+  });
   assert.equal((await snapshot()).muscles.length,2);
   assert.deepEqual((await snapshot()).points,boneState.points,'muscle drag never drags the skeleton');
   assert.deepEqual((await snapshot()).view,boneState.view);
@@ -504,6 +523,15 @@ try {
   await page.keyboard.press('Delete');
   assert.equal((await snapshot()).muscles.length,1);
   assert.deepEqual((await snapshot()).points,boneState.points);
+  await mouse.move(...at(await pointScreen('A2'))); await mouse.down();
+  await mouse.move(...at(await pointScreen('A3')),{steps:5});
+  assert.ok(await page.evaluate(()=>!!gesture?.snap));
+  await mouse.move(...at([20,40]),{steps:5});
+  assert.equal(await page.evaluate(()=>gesture?.snap ?? null),null);
+  await mouse.move(...at(await pointScreen('A3')),{steps:5});
+  await page.keyboard.press('Escape'); await mouse.up();
+  assert.equal(await page.evaluate(()=>gesture),null);
+  assert.equal((await snapshot()).muscles.length,1,'cancel never creates the snapped edge');
   const muscleSaved=await page.evaluate(()=>Poge3D.run('file.save').data);
   await mouse.click(...at(await pointScreen('A1')));
   // Reopening a document with the same references must discard the old start.
@@ -523,6 +551,18 @@ try {
   await page.waitForTimeout(30);
   assert.equal(await page.evaluate(()=>Poge3D.run('file.save').data),muscleSaved);
   assert.deepEqual((await snapshot()).points,boneState.points);
+
+  await page.locator('#file').setInputFiles(fileURLToPath(new URL('./fixtures/relative-tetrahedron.json',import.meta.url)));
+  await page.waitForFunction(()=>Poge3D.snapshot().points.length===4);
+  assert.match(await page.locator('#definition').innerText(),/全约束 · 0 个内部自由度/);
+  const rigid=await snapshot(); assert.equal(rigid.definition.placement.dof,3);
+  const rigidInk=await page.evaluate(()=>{
+    const colors=[],old=ctx.stroke;ctx.stroke=function(){colors.push(this.strokeStyle);return old.call(this);};
+    try{drawScene();}finally{ctx.stroke=old;}return colors;
+  });
+  assert.ok(rigid.points.slice(1).every(p=>p.fixed && !p.worldFixed));
+  assert.ok(rigidInk.filter(c=>c==='#000000').length>=3);
+  assert.ok(rigidInk.includes('#a9cbd2'));
 
   const mobile = await browser.newPage({ viewport: {width: 375, height: 650}, isMobile: true, hasTouch: true, offline: true });
   watch(mobile);

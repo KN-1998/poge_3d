@@ -23,6 +23,7 @@ const errors = {
 const constraintNames = { length: '长度', fold: '母子折角', zero: '零位线角', sibling: '兄弟夹角', space: '空间夹角' };
 const definitionNames = {empty:'空骨架', under:'不完全约束', full:'全约束', over:'过定义（冗余）', undetermined:'约束待判'};
 const conflictReasons = {
+  'relative-domain-not-certified':'此类坐标架约束的相对刚性尚未获得证明',
   'shared-length-dimensions':'等长组有多个相同的定长标注', 'implied-angle':'夹角已由同轴关系确定',
   'invariant-angle':'已有约束已确定该夹角', 'dependent-branch':'角度条件在当前解支不独立',
   'unreduced-angle-block':'此组角度尚无已验证的拓扑归约规则', 'polar-boundary':'自由折角处于极点边界',
@@ -220,7 +221,7 @@ function drawScene() {
   drawDimensions(ordered);
   for (const p of ordered) {
     const at = project(p.position), ref = { t: 'point', ref: p.ref };
-    const [x, y] = at, active = selected(ref), over = hover?.ref?.t === 'point' && same(hover.ref.ref, p.ref);
+    const [x, y] = at, active = selected(ref), over = (gesture?.snap ?? hover)?.ref?.t === 'point' && same((gesture?.snap ?? hover).ref.ref, p.ref);
     if (active || over) dotAt(at, 8, active ? '#a9d8e2' : '#cce7ec');
     dotAt(at, active ? 4.3 : p.parent ? 3.8 : 4.7, active ? '#07596d' : '#fff', '#335b68');
     if (x < -12 || x > w + 12 || y < -12 || y > h + 12) continue;
@@ -314,9 +315,9 @@ function renderPanels() {
   $('viewName').textContent = ({ '3d': '三维视图', base: '基面视图', zero: '零位面视图' })[state.view.mode];
   for (const [name, on] of Object.entries(state.display)) $(name).checked = on;
   const {state:definition,mobility,dof,redundant,issues,solution}=state.definition;
-  $('definition').textContent = definitionNames[definition] + (definition==='empty' || dof===null ? '' : ` · ${dof} 个位姿自由度`);
-  const solutionText={one:'构型唯一',finite:'存在多个离散构型；全约束不等于唯一解',continuous:'存在连续可动范围',undetermined:'解集结构尚待判定'};
-  $('definition').title = [`骨架位姿：${definitionNames[mobility]}`, `方程：当前构型满足约束；${solutionText[solution.cardinality]}`, ...[...redundant,...issues].map(item=>
+  $('definition').textContent = definitionNames[definition] + (definition==='empty' || dof===null ? '' : ` · ${dof} 个内部自由度`);
+  const solutionText={one:'构型唯一',finite:'内部形状仅有离散可能；不据此宣称全局唯一',continuous:'存在连续可动范围',undetermined:'解集结构尚待判定'};
+  $('definition').title = [`相对结构：${definitionNames[mobility]}`, `世界位姿自由度：${state.definition.placement.dof ?? "未判定"}（不等于内部变形）`, `方程：当前构型满足约束；${solutionText[solution.cardinality]}`, ...[...redundant,...issues].map(item=>
     `${item.refs.map(refPath).join('、')}：${conflictReasons[item.reason]}`)].join('\n');
   $('measurement').textContent = state.baseLength === null ? '未设基准长度' : `基准长度  ${format(state.baseLength)}`;
   // Keep rows attached across selection, so both clicks reach the same DOM target.
@@ -496,6 +497,11 @@ const locationInCanvas = e => {
   return [e.clientX-r.left, e.clientY-r.top];
 };
 const pointerHit = (e, at) => hit(at, state.settings.hit[e.pointerType === 'touch' ? 'touch' : 'point'], e.type === 'contextmenu');
+// One hit policy drives preview, highlight and commit; never snap to the start.
+const muscleTarget=(e,at,start)=>{
+  const hit=pointerHit(e,at);
+  return hit?.ref.t==='point' && !same(hit.ref.ref,start) ? hit : null;
+};
 canvas.onpointerdown = e => {
   const previous = lastClick;
   lastClick = null;
@@ -528,7 +534,10 @@ canvas.onpointermove = e => {
       if (!state.points.length) g.preview = [g.at, at];
       else if (p) g.preview = [project(p.position), at];
     } else if (state.tool === 'muscle') {
-      if (p) g.preview=[project(p.position),at];
+      if (p) {
+        g.snap=muscleTarget(e,at,p.ref); hover=null;
+        g.preview=[project(p.position),g.snap ? project(g.snap.point.position) : at];
+      }
     } else if (!g.target) g.box = [g.at, at];
     else if (p) {
       if (first && !selected({ t: 'point', ref: p.ref })) selectHit({ t: 'point', ref: p.ref }, false);
@@ -566,7 +575,7 @@ canvas.onpointerup = e => {
         }
       } else selectHit(ref, g.ctrl);
     } else if (!g.ctrl && state.tool === 'muscle') {
-      const end=pointerHit(e,at)?.ref, start=g.target?.ref;
+      const start=g.target?.ref, end=muscleTarget(e,at,start?.ref)?.ref;
       if (start?.t==='point' && end?.t==='point') {
         if (act('muscle.add',start.ref,end.ref).ok) muscleAnchor=null;
       } else report('肌线必须连接两个已有点。',true);

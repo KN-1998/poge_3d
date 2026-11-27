@@ -1,3 +1,5 @@
+// Legacy direction/pose assertions below intentionally target definition.placement.
+// Relative-structure regressions are separate and do not reuse world-pose expectations.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInThisContext } from 'node:vm';
@@ -293,7 +295,7 @@ test('undirected triangle closes without a dependency cycle; invalid repeated ro
   ok('dim.setAngle', b, c, h);
   ok('dim.setAngle', c, a, h);
   for (const pair of [[a,b],[b,c],[a,c]]) near([ok('dim.angleInfo', ...pair).value], [h]);
-  assert.equal(ok('model.definition').dof,6); // three free lengths and three frame rotations, including a polar axis
+  assert.equal(ok('model.definition').placement.dof,6); // three free lengths and three frame rotations, including a polar axis
   const model=JSON.parse(ok('file.save'));
   assert.deepEqual(model.pairs.map(r=>r.lines),[[1,2],[1,3],[2,3]]);
   model.pairs.push(model.pairs[0]);
@@ -310,16 +312,16 @@ test('direct angle slots, real remaining freedom, and complete-segment state', (
   for (const slot of ['r','a','b']) locked.nodes[1][slot].kind = 'dim';
   locked.format = 'Poge3D.skeleton/1';
   ok('file.open', locked); // old documents remain readable
-  assert.ok(api.snapshot().points[1].fixed);
+  assert.ok(api.snapshot().points[1].worldFixed);
   ok('view.toBase', A);
   assert.equal(ok('dim.angleInfo', guide, b).kind, 'zero');
   ok('dim.setAngle', b, guide, Math.PI/2);
   assert.equal(api.snapshot().points[2].params.b.kind, 'dim');
   ok('dim.setLength', b, 3);
-  assert.ok(api.snapshot().points[2].fixed);
+  assert.ok(api.snapshot().points[2].worldFixed);
   reject('E-LOCKED', 'edit.move', [B], [10, 0, 3]);
   ok('dim.remove', b, 'b');
-  assert.equal(api.snapshot().points[2].fixed, false);
+  assert.equal(api.snapshot().points[2].worldFixed, false);
   const pixel = project([10, 3, 0]).slice(0,2);
   const preview = ok('edit.movePreview', [B], {at:pixel});
   assert.ok(Math.abs(preview[1] - 3) < 1e-5);
@@ -580,64 +582,64 @@ function dimensioned(ok, locks) {
   ok('file.open',doc);
 }
 test('definition counts pose, not dimensions on screen; endpoint and twist are distinct',()=>{
-  const {ok,api}=fixture(), info=()=>ok('model.definition');
+  const {ok,api}=fixture(), info=()=>ok('model.definition').placement;
   assert.equal(info().state,'empty');
   const a=[O,ok('draw.start',[0,0,5])], b=[a[1],ok('draw.extend',a[1],[2,0,5])];
   dimensioned(ok,['ra','rab']);
   assert.equal(info().dof,1); assert.equal(info().state,'under');
-  assert.deepEqual(api.snapshot().points.map(e=>[e.fixed,e.frameFixed]),[[true,true],[true,false],[false,false]]);
+  assert.deepEqual(api.snapshot().points.map(e=>[e.worldFixed,e.frameFixed]),[[true,true],[true,false],[false,false]]);
   dimensioned(ok,['b','']); assert.equal(info().state,'full'); assert.equal(info().dof,0);
   ok('dim.remove',b,'r'); assert.equal(info().lengthDof,1); assert.equal(info().angularDof,0);
-  assert.deepEqual(api.snapshot().points.map(e=>e.fixed),[true,true,false]);
+  assert.deepEqual(api.snapshot().points.map(e=>e.worldFixed),[true,true,false]);
   ok('dim.setLength',b,2); ok('dim.remove',a,'a'); assert.equal(info().dof,1);
-  assert.equal(api.snapshot().points[2].fixed,false);
+  assert.equal(api.snapshot().points[2].worldFixed,false);
 });
 test('equal length has one scalar; redundant dimensions and contradictory requests are separate from freedom',()=>{
   const {ok,api}=fixture(), a=[O,ok('draw.start',[2,0,0])], b=[O,ok('draw.extend',O,[0,2,0])];
-  ok('rel.equalLength',a,b); assert.equal(ok('model.definition').lengthDof,1);
+  ok('rel.equalLength',a,b); assert.equal(ok('model.definition').placement.lengthDof,1);
   ok('dim.setLength',b,2); const before=api.snapshot(), open=ok('file.save');
-  const {definition}=ok('model.preview','dim.setLength',a,2);
+  const {placement:definition}=ok('model.preview','dim.setLength',a,2).definition;
   assert.equal(definition.state,'over'); assert.equal(definition.mobility,'under'); assert.equal(definition.dof,4);
   assert.deepEqual(definition.redundant,[{reason:'shared-length-dimensions',refs:[a[1],b[1]],excess:1}]);
   assert.deepEqual(api.snapshot(),before); assert.equal(ok('file.save'),open);
   const failure=api.run('model.preview','dim.setLength',a,3); assert.equal(failure.params.candidateState,'infeasible');
   assert.deepEqual(api.run('dim.setLength',a,3),failure); assert.deepEqual(api.snapshot(),before);
-  ok('dim.setLength',a,2); assert.deepEqual(ok('model.definition'),definition);
-  ok('history.undo'); assert.deepEqual(ok('model.definition'),before.definition);
-  ok('history.redo'); ok('file.open',ok('file.save')); assert.deepEqual(api.snapshot().definition,definition);
-  ok('dim.remove',b,'r'); assert.equal(ok('model.definition').state,'under');
+  ok('dim.setLength',a,2); assert.deepEqual(ok('model.definition').placement,definition);
+  ok('history.undo'); assert.deepEqual(ok('model.definition').placement,before.definition.placement);
+  ok('history.redo'); ok('file.open',ok('file.save')); assert.deepEqual(api.snapshot().definition.placement,definition);
+  ok('dim.remove',b,'r'); assert.equal(ok('model.definition').placement.state,'under');
 });
 test('free references carry their own motion; a right angle costs one direction and parallel costs two',()=>{
   for (const reverse of [false,true]) {
     const {api,ok}=fixture(), a=[O,ok('draw.start',[2,0,0])], b=[O,ok('draw.extend',O,[0,2,0])];
-    const pair=reverse?[b,a]:[a,b], info=()=>ok('model.definition');
+    const pair=reverse?[b,a]:[a,b], info=()=>ok('model.definition').placement;
     ok('dim.setAngle',...pair,Math.PI/2); assert.equal(info().dof,5);
     const steps=api.snapshot().history.undo; ok('rel.perpendicular',...pair.toReversed());
     assert.equal(api.snapshot().history.undo,steps); assert.deepEqual(info().redundant,[]);
     for (const gamma of [0,Math.PI]) {
       ok('dim.setAngle',...pair,gamma); assert.equal(info().dof,4); assert.equal(info().state,'under');
-      dimensioned(ok,['r','r']); assert.equal(info().angularDof,2); assert.ok(api.snapshot().points.slice(1).every(p=>!p.fixed));
+      dimensioned(ok,['r','r']); assert.equal(info().angularDof,2); assert.ok(api.snapshot().points.slice(1).every(p=>!p.worldFixed));
       ok('dim.remove',a,'r'); ok('dim.remove',b,'r');
     }
-    dimensioned(ok,['rab','r']); assert.equal(info().state,'full'); assert.ok(api.snapshot().points.every(p=>p.fixed));
+    dimensioned(ok,['rab','r']); assert.equal(info().state,'full'); assert.ok(api.snapshot().points.every(p=>p.worldFixed));
   }
 });
 test('fixed latitudes have one phase difference even at a tangent; near singular is not proof of redundancy',()=>{
   const {ok}=fixture(), a=[O,ok('draw.start',[2,0,0])], b=[O,ok('draw.extend',O,[2,0,0])];
   dimensioned(ok,['ra','ra']); ok('rel.parallel',a,b,'same');
-  assert.equal(ok('model.definition').dof,1); assert.equal(ok('model.definition').state,'under');
+  assert.equal(ok('model.definition').placement.dof,1); assert.equal(ok('model.definition').placement.state,'under');
   const doc=JSON.parse(ok('file.save')); doc.nodes[1].a.kind=doc.nodes[2].a.kind='free';
   doc.nodes[1].a.value=doc.nodes[2].a.value=0; ok('file.open',doc);
-  const info=ok('model.definition'); assert.equal(info.state,'undetermined'); assert.equal(info.dof,null);
+  const info=ok('model.definition').placement; assert.equal(info.state,'undetermined'); assert.equal(info.dof,null);
   assert.deepEqual(info.redundant,[]); assert.ok(info.issues.some(i=>i.reason==='polar-boundary'));
 });
 test('independent fixed reference planes isolate a tangent without inventing a redundant constraint',()=>{
   const {ok,api}=fixture(); const a=[O,ok('draw.start',[1,0,0])], b=[O,ok('draw.extend',O,[0,1,0])];
   const c=[O,ok('draw.extend',O,[1,1,0])]; dimensioned(ok,['rab','rab','r']);
   ok('dim.setAngle',c,a,Math.PI/4); ok('dim.setAngle',c,b,Math.PI/4);
-  assert.equal(ok('model.definition').state,'full'); assert.equal(ok('model.definition').dof,0);
-  assert.ok(api.snapshot().points.every(p=>p.fixed));
-  ok('rel.perpendicular',a,b); const d=ok('model.definition');
+  assert.equal(ok('model.definition').placement.state,'full'); assert.equal(ok('model.definition').placement.dof,0);
+  assert.ok(api.snapshot().points.every(p=>p.worldFixed));
+  ok('rel.perpendicular',a,b); const d=ok('model.definition').placement;
   assert.equal(d.state,'over'); assert.equal(d.mobility,'full'); assert.equal(d.redundant[0].reason,'invariant-angle');
 });
 
@@ -646,7 +648,7 @@ test('a transitive antiparallel chain implies its closing angle regardless of in
     const {ok}=fixture(), lines=[[O,ok('draw.start',[3,0,0])],[O,ok('draw.extend',O,[-3,0,0])],[O,ok('draw.extend',O,[3,0,0])]];
     const doc=JSON.parse(ok('file.save')), pairs=[{lines:[1,2],angle:Math.PI},{lines:[1,3],angle:0},{lines:[2,3],angle:Math.PI}];
     doc.pairs=reverse?pairs.toReversed():pairs; ok('file.open',doc);
-    const d=ok('model.definition'); assert.equal(d.state,'over'); assert.equal(d.dof,5);
+    const d=ok('model.definition').placement; assert.equal(d.state,'over'); assert.equal(d.dof,5);
     assert.deepEqual(d.redundant,[{reason:'implied-angle',refs:lines.slice(1).map(l=>l[1])}]);
   }
 });
@@ -664,22 +666,22 @@ test('a coplanar angular triangle is still rigid up to three rotations, independ
   dimensioned(ok,['r','r','r']); const doc=JSON.parse(ok('file.save'));
   doc.pairs=[{lines:[1,2],angle:Math.PI/2},{lines:[2,3],angle:Math.PI/4},{lines:[3,1],angle:Math.PI/4}];
   for (const pairs of [doc.pairs,doc.pairs.toReversed()]) {
-    ok('file.open',{...doc,pairs}); const d=ok('model.definition');
+    ok('file.open',{...doc,pairs}); const d=ok('model.definition').placement;
     assert.deepEqual([d.state,d.dof,d.redundant,d.issues],['under',3,[],[]]);
   }
 });
 test('a meridian against its normal is invariant, not a dimension at zero derivative',()=>{
   const {ok}=fixture(), a=[O,ok('draw.start',[1,0,0])], b=[O,ok('draw.extend',O,[0,1,0])];
   dimensioned(ok,['rb','rab']); ok('rel.perpendicular',a,b);
-  const d=ok('model.definition'); assert.deepEqual([d.state,d.dof,d.redundant[0].reason],['over',1,'invariant-angle']);
+  const d=ok('model.definition').placement; assert.deepEqual([d.state,d.dof,d.redundant[0].reason],['over',1,'invariant-angle']);
 });
 test('A4 triangle closes on its meridian/latitude base without using a rank at the drag boundary',()=>{
-  const {ok,api}=fixture(), {refs}=openA4(ok), initial=ok('model.definition');
+  const {ok,api}=fixture(), {refs}=openA4(ok), initial=ok('model.definition').placement;
   assert.deepEqual([initial.dof,initial.angularDof,initial.issues],[3,3,[]]);
   const parent=api.snapshot().points[1], target=parent.position.map((x,i)=>x+30*parent.frame[2][i]);
-  const preview=ok('model.preview','edit.move',[refs[0]],target); assert.deepEqual(preview.definition,initial);
+  const preview=ok('model.preview','edit.move',[refs[0]],target); assert.deepEqual(preview.definition.placement,initial);
   ok('edit.move',[refs[0]],target); near([api.snapshot().points[2].params.a.value],[50*Math.PI/180]);
-  assert.deepEqual(ok('model.definition'),initial);
+  assert.deepEqual(ok('model.definition').placement,initial);
 });
 test('adding a later root child does not replace the first naturally formed plane',()=>{
   const {ok}=fixture(); ok('draw.start',[1,0,0]); ok('draw.extend',A,[1,1,0]);
@@ -691,7 +693,7 @@ test('a four-cycle without a proved diagonal returns its refs, never a generic r
   for (const xyz of [[0,1,0],[-1,0,0],[0,-1,0]]) ok('draw.extend',O,xyz);
   dimensioned(ok,['r','r','r','r']); const doc=JSON.parse(ok('file.save'));
   doc.pairs=[[1,2],[2,3],[3,4],[1,4]].map(lines=>({lines,angle:Math.PI/2}));
-  ok('file.open',doc); const d=ok('model.definition');
+  ok('file.open',doc); const d=ok('model.definition').placement;
   assert.deepEqual([d.state,d.dof,d.redundant],['undetermined',null,[]]);
   assert.equal(d.issues[0].reason,'unreduced-angle-block'); assert.equal(d.issues[0].refs.length,4);
 });
@@ -706,9 +708,9 @@ test('live A1/A2 model: editing through a parallel copy closes the same phase tr
     if (opposite) d.pairs.find(r=>r.lines.includes(6)).angle=Math.PI;
     ok('file.open',d); const before=ok('file.save'), args=reverse?[other,lines[2]]:[lines[2],other];
     const target=opposite?Math.PI-h:h, pre=ok('model.preview','dim.setAngle',...args,target);
-    assert.equal(before,ok('file.save')); assert.equal(ok('model.definition').dof,4);
-    ok('dim.setAngle',...args,target); const saved=ok('file.save'), info=ok('model.definition');
-    assert.deepEqual(info,pre.definition); assert.deepEqual([info.state,info.dof,info.redundant,info.issues],['under',3,[],[]]);
+    assert.equal(before,ok('file.save')); assert.equal(ok('model.definition').placement.dof,4);
+    ok('dim.setAngle',...args,target); const saved=ok('file.save'), info=ok('model.definition').placement;
+    assert.deepEqual(info,pre.definition.placement); assert.deepEqual([info.state,info.dof,info.redundant,info.issues],['under',3,[],[]]);
     const measured=(a,b)=>ok('dim.angleInfo',a,b).value;
     near(lines.map((l,i)=>measured(l,lines[(i+1)%3])),[h,h,h]);
     near(lines.map(l=>measured(l,[O,l[0]])),Array(3).fill(Math.PI/2));
@@ -718,16 +720,16 @@ test('live A1/A2 model: editing through a parallel copy closes the same phase tr
     const alternative=other===copy?lines[1]:copy;
     reject('E-CONFLICT','dim.setAngle',lines[2],alternative,Math.PI/4);
     ok('history.undo'); assert.equal(ok('file.save'),before); ok('history.redo'); assert.equal(ok('file.save'),saved);
-    ok('file.open',saved); assert.deepEqual(ok('model.definition'),info); near([measured(...args)],[target]);
+    ok('file.open',saved); assert.deepEqual(ok('model.definition').placement,info); near([measured(...args)],[target]);
   }
 });
 test('the same 120-degree edit fully locks a skeleton with its global orientation pinned',()=>{
   const {ok,api}=fixture(), d=field120();
   for (const [id,k] of [[1,'a'],[1,'b'],[2,'b']]) d.nodes[id][k].kind='dim';
-  ok('file.open',d); assert.equal(ok('model.definition').dof,1);
+  ok('file.open',d); assert.equal(ok('model.definition').placement.dof,1);
   ok('dim.setAngle',childLine('A1','B3'),childLine('A2','B1'),2*Math.PI/3);
-  assert.equal(ok('model.definition').state,'full'); assert.equal(ok('model.definition').dof,0);
-  assert.ok(api.snapshot().points.every(p=>p.fixed));
+  assert.equal(ok('model.definition').placement.state,'full'); assert.equal(ok('model.definition').placement.dof,0);
+  assert.ok(api.snapshot().points.every(p=>p.worldFixed));
 });
 
 // Oracle uses only exported world-frame axes; never reads a solve pivot or its residual.
@@ -755,9 +757,9 @@ for (const shape of ['chain','star','fork']) for (const anchor of [0,1,4]) for (
     if (reverse) doc.pairs.reverse().forEach(r=>r.lines.reverse());
     if (anchor) for (const k of ['a','b']) doc.nodes[anchor][k].kind='dim';
     doc.equalLengths=[[1,2,3,4,5]]; doc.nodes[1].r.kind='dim';
-    ok('file.open',doc); checkWorld(api,doc); const def=ok('model.definition'); assert.equal(def.dof,anchor?1:3);
+    ok('file.open',doc); checkWorld(api,doc); const def=ok('model.definition').placement; assert.equal(def.dof,anchor?1:3);
     const args=[lineAt(1),lineAt(5)]; reject('E-CONFLICT','dim.setAngle',...args,h+.1);
-    const before=ok('file.save'); ok('dim.setAngle',...args,h); assert.equal(ok('model.definition').state,'over');
+    const before=ok('file.save'); ok('dim.setAngle',...args,h); assert.equal(ok('model.definition').placement.state,'over');
     ok('history.undo'); assert.equal(ok('file.save'),before); ok('history.redo'); ok('file.open',ok('file.save'));
     checkWorld(api,JSON.parse(ok('file.save')));
     const closing=shape==='star'?[2,4]:[1,3]; reject('E-CONFLICT','dim.setAngle',...closing.map(lineAt),sign[closing[0]]===sign[closing[1]]?Math.PI:0);
@@ -772,9 +774,9 @@ for (const free of [true,false]) for (const root of [0,2,4]) for (const shape of
     const edges=shape==='star'?[[3,1],[3,2],[3,4],[3,5]]:[[1,4],[4,3],[3,2],[2,5]];
     doc.pairs=edges.map((lines,i)=>({lines,angle:h[i]})); ok('file.open',doc); checkWorld(api,doc);
     const count=free?(root?4:6):(root?0:1);
-    assert.equal(ok('model.definition').dof,count); const pair=edges[2].map(lineAt), val=1.07;
-    const p=ok('model.preview','dim.setAngle',...pair,val); ok('dim.setAngle',...pair,val); assert.deepEqual(p.definition,ok('model.definition'));
-    checkWorld(api,JSON.parse(ok('file.save'))); assert.equal(p.definition.dof,count);
+    assert.equal(ok('model.definition').placement.dof,count); const pair=edges[2].map(lineAt), val=1.07;
+    const p=ok('model.preview','dim.setAngle',...pair,val); ok('dim.setAngle',...pair,val); assert.deepEqual(p.definition.placement,ok('model.definition').placement);
+    checkWorld(api,JSON.parse(ok('file.save'))); assert.equal(p.definition.placement.dof,count);
   });
 test('latitude cycle and two pins: verify every chord, never accept a half-solved candidate',()=>{
   const {api,ok,reject}=fixture(), doc=matrixDocument(4), b=[.12,.91,1.86,2.24];
@@ -793,7 +795,7 @@ for (const flip of [false,true]) test(`distant perpendicular through a signed pa
   ok('file.open',doc); const before=ok('file.save'), args=flip?[parent,child]:[child,parent];
   ok('model.preview','rel.perpendicular',...args); assert.equal(ok('file.save'),before);
   ok('rel.perpendicular',...args); checkWorld(api,JSON.parse(ok('file.save')));
-  assert.equal(ok('model.definition').state,'over'); // already entailed by fold and antiparallel
+  assert.equal(ok('model.definition').placement.state,'over'); // already entailed by fold and antiparallel
   const rel=api.snapshot().relations.find(r=>r.kind==='space' && r.type==='perpendicular');
   assert.ok(rel); reject('E-CONFLICT','rel.parallel',...args,'same');
   ok(rel.remove.action,...rel.remove.args); checkWorld(api,doc);
@@ -802,9 +804,9 @@ for (const flip of [false,true]) test(`distant perpendicular through a signed pa
 test('a tree of perpendiculars between distant free tips uses independent world directions',()=>{
   const {api,ok}=fixture(), parents=[ok('draw.start',[3,0,0]),ok('draw.extend',O,[0,4,0]),ok('draw.extend',O,[0,0,5]),ok('draw.extend',O,[2,2,2])];
   const tips=parents.map((p,i)=>[p,ok('draw.extend',p,[[4,1,0],[3,4,0],[0,3,5],[2,2,6]][i])]);
-  const dof=ok('model.definition').dof;
+  const dof=ok('model.definition').placement.dof;
   for (const tip of tips.slice(1)) ok('rel.perpendicular',tips[0],tip);
-  assert.equal(ok('model.definition').dof,dof-3);
+  assert.equal(ok('model.definition').placement.dof,dof-3);
   const saved=ok('file.save'); checkWorld(api,JSON.parse(saved)); ok('file.open',saved); checkWorld(api,JSON.parse(saved));
 });
 
@@ -842,7 +844,7 @@ test('closed triangle with a fourth arm: all input orders, at every prefix and a
 test('a complete nonparallel direction block retains three rotations; four lengths stay free',()=>{
   const {ok,api}=fixture(); const doc=matrixDocument(4); ok('file.open',doc); const pts=api.snapshot().points;
   for (let i=1;i<=4;i++) for(let j=i+1;j<=4;j++) ok('dim.setAngle',lineAt(i),lineAt(j),Math.acos(dot(pts[i].frame[2],pts[j].frame[2])));
-  const d=ok('model.definition'); assert.deepEqual([d.dof,d.angularDof,d.issues],[7,3,[]]);
+  const d=ok('model.definition').placement; assert.deepEqual([d.dof,d.angularDof,d.issues],[7,3,[]]);
 });
 test('undo and redo invert only the calibration, preserving a later camera orbit',()=>{
   const {api,ok}=fixture();ok('draw.start',[10,0,0]);ok('view.pan',{dx:12,dy:-3});
@@ -861,12 +863,12 @@ test('live browser: a fold closes the same world dot-product triangle across par
   assert.equal(ok('file.save'),saved); assert.deepEqual(api.snapshot(),before);
   ok('rel.perpendicular',a,b);
   for(const pair of [[a,b],[a,c],[b,c]]) near([ok('dim.angleInfo',...pair).value],[Math.PI/2]);
-  assert.equal(ok('model.definition').dof,6);
+  assert.equal(ok('model.definition').placement.dof,6);
   const after=api.snapshot().points;
   for(const i of [1,3]) near(after[i].position,before.points[i].position);
   ok('file.open',ok('file.save'));
   api.snapshot().points.forEach((p,i)=>near(p.position,after[i].position));
-  assert.deepEqual(preview.definition,ok('model.definition'));
+  assert.deepEqual(preview.definition.placement,ok('model.definition').placement);
 });
 
 function* permutations(xs){ if (!xs.length) yield []; for (const x of xs) for(const tail of permutations(xs.filter(i=>i!==x))) yield [x,...tail]; }
@@ -890,12 +892,15 @@ test('second audit: world angle equations ignore parent topology, insertion and 
         for (const j of applied) {const [u,v]=edges[j]; near([dot(pts[u+1].frame[2],pts[v+1].frame[2])],[Math.cos(values[j])]);}
         ok('file.open',ok('file.save'));
       }
-      assert.equal(ok('model.definition').dof,6);
+      assert.equal(ok('model.definition').placement.dof,6);
       const pts=api.snapshot().points;
-      assert.ok(pts.slice(1).every(p=>!p.fixed),'a rigid direction triangle still has world rotations and free radii');
+      assert.ok(pts.slice(1).every(p=>!p.worldFixed),'a rigid direction triangle still has world rotations and free radii');
       for (const line of lines) ok('dim.setLength',line,4);
-      assert.equal(ok('model.definition').dof,3);
-      assert.ok(api.snapshot().points.slice(1).every(p=>!p.fixed));
+      assert.equal(ok('model.definition').placement.dof,3);
+      assert.ok(api.snapshot().points.slice(1).every(p=>!p.worldFixed));
+      assert.equal(ok('model.definition').dof,0);
+      assert.equal(ok('model.definition').mobility,'full');
+      assert.ok(api.snapshot().points.slice(1).every(p=>p.fixed));
     }
 });
 test('second audit: anchored cross-parent triangle certifies each fixed segment and unlocks on removal',()=>{
@@ -906,12 +911,12 @@ test('second audit: anchored cross-parent triangle certifies each fixed segment 
   for(const n of doc.nodes.slice(1)) n.r.kind='dim';
   for(const n of [doc.nodes[1],doc.nodes[3]]) {n.a.kind='dim';n.b.kind='dim';}
   ok('file.open',doc);
-  assert.equal(ok('model.definition').dof,0);
-  assert.ok(api.snapshot().points.every(p=>p.fixed));
-  ok('dim.remove',b,'r'); assert.equal(api.snapshot().points[2].fixed,false);
+  assert.equal(ok('model.definition').placement.dof,0);
+  assert.ok(api.snapshot().points.every(p=>p.worldFixed));
+  ok('dim.remove',b,'r'); assert.equal(api.snapshot().points[2].worldFixed,false);
   const kept=api.snapshot().points.map(p=>p.position); ok('dim.removeAngle',b,c);
   api.snapshot().points.forEach((p,i)=>near(p.position,kept[i]));
-  assert.equal(api.snapshot().points[2].fixed,false);
+  assert.equal(api.snapshot().points[2].worldFixed,false);
 });
 
 test('third audit: exact joint translation validates the new equation set, not stale axes',()=>{
@@ -919,7 +924,7 @@ test('third audit: exact joint translation validates the new equation set, not s
   ok('rel.perpendicular',[O,a],[O,b]);
   ok('edit.translate',[a,b],[-10,-10,0],'exact');
   near(api.snapshot().points[1].position,[0,-10,0]); near(api.snapshot().points[2].position,[-10,0,0]);
-  assert.equal(ok('model.definition').dof,5);
+  assert.equal(ok('model.definition').placement.dof,5);
 });
 test('third audit: equivalent perpendicular annotations share equations and diagnostics are read-only',()=>{
   const {ok,api,reject}=fixture(); ok('file.open',liveCrossParent());
@@ -944,20 +949,20 @@ test('solution certificates separate isolated mirror roots, tangency and inconsi
     const {ok,api}=fixture(), a=[O,ok('draw.start',[1,0,0])], b=[O,ok('draw.extend',O,[0,1,0])];
     const c=[O,ok('draw.extend',O,[1,1,mirror])]; dimensioned(ok,['rab','rab','r']);
     ok('dim.setAngle',c,a,Math.PI/3); ok('dim.setAngle',c,b,Math.PI/3);
-    let d=ok('model.definition');
+    let d=ok('model.definition').placement;
     assert.equal(d.mobility,'full'); assert.equal(d.dof,0);
-    assert.deepEqual(d.solution,{existence:'satisfied',uniqueness:'multiple',cardinality:'finite',proof:'sphere-elimination',binaryChoices:1});
-    assert.ok(api.snapshot().points.every(p=>p.fixed));
+    assert.deepEqual(d.solution,{existence:'satisfied',consistency:'consistent',uniqueness:'multiple',cardinality:'finite',proof:'sphere-elimination',binaryChoices:1});
+    assert.ok(api.snapshot().points.every(p=>p.worldFixed));
     const before=api.snapshot(), saved=ok('file.save');
     const impossible=api.run('model.preview','dim.setAngle',c,a,Math.PI/9);
     assert.equal(impossible.code,'E-CONFLICT'); assert.equal(impossible.params.candidateSolution.consistency,'inconsistent');
     assert.deepEqual(api.snapshot(),before); assert.equal(ok('file.save'),saved);
     ok('dim.setAngle',c,a,Math.PI/4); ok('dim.setAngle',c,b,Math.PI/4);
-    d=ok('model.definition'); assert.equal(d.solution.uniqueness,'unique');
+    d=ok('model.definition').placement; assert.equal(d.solution.uniqueness,'unique');
     assert.equal(d.solution.cardinality,'one');
-    ok('history.undo'); assert.equal(ok('model.definition').solution.uniqueness,'multiple');
-    ok('history.redo'); assert.equal(ok('model.definition').solution.uniqueness,'unique');
-    ok('rel.perpendicular',a,b); d=ok('model.definition');
+    ok('history.undo'); assert.equal(ok('model.definition').placement.solution.uniqueness,'multiple');
+    ok('history.redo'); assert.equal(ok('model.definition').placement.solution.uniqueness,'unique');
+    ok('rel.perpendicular',a,b); d=ok('model.definition').placement;
     assert.equal(d.state,'over'); assert.equal(d.solution.existence,'satisfied');
     assert.equal(d.solution.uniqueness,'unique','a redundant equation does not make the set empty');
   }
@@ -974,7 +979,7 @@ test('a witnessed nonchordal closure crosses mother chains without dependency fa
   doc.nodes.slice(2).forEach(n=>n.a.kind='dim');
   doc.pairs=[{lines:[1,4],angle:Math.acos(dot(axes[1],axes[4]))}];
   ok('file.open',doc); const snapshot=api.snapshot();
-  const d=ok('model.definition'); assert.equal(d.solution.existence,'satisfied');
+  const d=ok('model.definition').placement; assert.equal(d.solution.existence,'satisfied');
   assert.equal(d.solution.uniqueness,'undetermined'); assert.equal(d.dof,null);
   assert.deepEqual(ok('model.diagnostics').solver.blocks,[[1,2,3,4]]);
   snapshot.points.forEach((p,i)=>near(p.position,positions[i]));
@@ -998,24 +1003,24 @@ test('fixed-frame meridians share sphere equations and retain the oriented half-
     near([dot(u,dir),u[2]],[Math.sqrt(3)/2,side/2]);
     near(snap.points[2].position,fixed);
     assert.equal(ok('model.diagnostics').solver.domain,'world-dot-products');
-    assert.equal(snap.definition.mobility,'full'); assert.equal(snap.definition.solution.uniqueness,'unique');
-    assert.deepEqual(preview.definition,snap.definition);
+    assert.equal(snap.definition.placement.mobility,'full'); assert.equal(snap.definition.placement.solution.uniqueness,'unique');
+    assert.deepEqual(preview.definition.placement,snap.definition.placement);
     ok('file.open',ok('file.save')); near(api.snapshot().points[1].frame[2],u);
-    ok('dim.removeAngle',a,b); assert.equal(ok('model.definition').dof,1);
+    ok('dim.removeAngle',a,b); assert.equal(ok('model.definition').placement.dof,1);
   }
 });
 
 test('one equation compiler is used before and after adding pair annotations; pinned lines cannot drag',()=>{
   const {ok,reject}=fixture(), a=[O,ok('draw.start',[3,1,2])], b=[O,ok('draw.extend',O,[1,3,1])];
   dimensioned(ok,['rab','rab']);
-  const before=ok('model.definition'); assert.equal(before.solution.uniqueness,'unique');
+  const before=ok('model.definition').placement; assert.equal(before.solution.uniqueness,'unique');
   assert.equal(ok('model.diagnostics').solver.domain,'world-dot-products');
   reject('E-LOCKED','edit.move',[a[1]],[1,1,1]);
   const angle=ok('dim.angleInfo',a,b).value; ok('dim.setAngle',a,b,angle);
-  const after=ok('model.definition'); assert.equal(after.state,'over');
+  const after=ok('model.definition').placement; assert.equal(after.state,'over');
   assert.deepEqual(after.solution,before.solution);
   reject('E-LOCKED','edit.move',[a[1]],[1,1,1]);
-  ok('dim.removeAngle',a,b); assert.deepEqual(ok('model.definition'),before);
+  ok('dim.removeAngle',a,b); assert.deepEqual(ok('model.definition').placement,before);
 });
 
 test('parallel substitution preserves the meridian half-space and diagnoses its contradiction',()=>{
@@ -1024,8 +1029,8 @@ test('parallel substitution preserves the meridian half-space and diagnoses its 
   const no=api.run('rel.parallel',a,b,'same');
   assert.equal(no.code,'E-CONFLICT'); assert.equal(no.params.candidateSolution.consistency,'inconsistent');
   assert.deepEqual(api.snapshot(),before);
-  ok('rel.parallel',a,b,'opposite'); assert.equal(ok('model.definition').mobility,'full');
-  assert.equal(ok('model.definition').solution.uniqueness,'unique');
+  ok('rel.parallel',a,b,'opposite'); assert.equal(ok('model.definition').placement.mobility,'full');
+  assert.equal(ok('model.definition').placement.solution.uniqueness,'unique');
   api.snapshot().points.forEach((p,i)=>near(p.position,before.points[i].position));
 });
 
@@ -1033,11 +1038,11 @@ test('parallel substitution preserves the meridian half-space and diagnoses its 
 test('muscle edges close graph cycles without secretly adding equations or changing skeleton freedom',()=>{
   const {api,ok,reject}=fixture();
   const a=ok('draw.start',[4,0,0]), b=ok('draw.extend',O,[0,4,0]), c=ok('draw.extend',O,[0,0,4]);
-  const before=ok('model.definition');
+  const before=ok('model.definition').placement;
   ok('muscle.add',a,b); ok('muscle.add',b,c); ok('muscle.add',c,a);
   const graph=ok('model.graph');
   assert.deepEqual([graph.vertices,graph.edges,graph.components,graph.cycleRank],[4,6,1,3]);
-  assert.equal(ok('model.definition').dof,before.dof);
+  assert.equal(ok('model.definition').placement.dof,before.dof);
   assert.equal(api.snapshot().muscles.length,3);
   reject('E-PRECOND','muscle.add',b,a);
   const saved=ok('file.save'); ok('file.open',saved); assert.equal(ok('file.save'),saved);
@@ -1150,14 +1155,100 @@ test('muscle topology remains independent of supported bone constraint completen
     const before=api.snapshot(), nodes=JSON.parse(ok('file.save')).nodes;
     for(const edge of [[a,b],[b,c],[O,c]]) ok('muscle.add',...edge);
     const after=api.snapshot();
-    assert.deepEqual(after.definition,before.definition);
+    assert.deepEqual(after.definition.placement,before.definition.placement);
     assert.deepEqual(JSON.parse(ok('file.save')).nodes,nodes,'no stored bone equation or parameter changes');
     after.points.forEach((p,i)=>{
       near(p.position,before.points[i].position);
       p.frame.forEach((axis,j)=>near(axis,before.points[i].frame[j]));
-      assert.equal(p.fixed,before.points[i].fixed);
+      assert.equal(p.worldFixed,before.points[i].worldFixed);
     });
     assert.equal(ok('model.graph').cycleRank,3);
-    if(locked) assert.ok(after.points.slice(1).every(p=>p.fixed));
+    if(locked) assert.ok(after.points.slice(1).every(p=>p.worldFixed));
   }
+});
+
+const tetrahedron=()=>JSON.parse(readFileSync(new URL('./fixtures/relative-tetrahedron.json',import.meta.url),'utf8'));
+test('live relative tetrahedron: rigid structure, three world rotations, no geometry mutation',()=>{
+  const {ok,api}=fixture(); ok('file.open',tetrahedron()); const saved=ok('file.save');
+  const d=ok('model.definition');
+  assert.deepEqual([d.scope,d.mobility,d.dof,d.lengthDof,d.angularDof],['relative-structure','full',0,0,0]);
+  assert.deepEqual([d.placement.mobility,d.placement.dof],['under',3]);
+  assert.ok(api.snapshot().points.slice(1).every(p=>p.fixed && !p.worldFixed));
+  assert.equal(d.solution.proof,'intrinsic-sphere-graph-quotient');
+  assert.equal(ok('model.diagnostics').definition.dof,0);
+  assert.deepEqual(ok('model.preview','dim.setLength',[O,A],60).definition,d);
+  assert.equal(ok('file.save'),saved);
+  for(const m of api.snapshot().muscles) near([m.length],[60]);
+});
+test('relative rigidity unlocks by angle or length, and undo/save reopen restore the same proof',()=>{
+  const {ok,api}=fixture(); ok('file.open',tetrahedron());
+  const lines=api.snapshot().points.slice(1).map(p=>[p.parent,p.ref]);
+  ok('dim.removeAngle',lines[0],lines[1]);
+  assert.deepEqual([ok('model.definition').mobility,ok('model.definition').dof],['under',1]);
+  assert.ok(api.snapshot().points.slice(1).every(p=>!p.fixed));
+  ok('history.undo'); assert.equal(ok('model.definition').dof,0);
+  ok('rel.detachLength',lines[1]); assert.equal(ok('model.definition').lengthDof,1);
+  assert.equal(ok('model.definition').mobility,'under');
+  ok('history.undo'); const d=ok('model.definition');
+  ok('file.open',ok('file.save')); assert.deepEqual(ok('model.definition'),d);
+});
+test('muscle cycles alone do not certify rigidity; removal does not erase driving dimensions',()=>{
+  const {ok}=fixture(), doc=tetrahedron(); delete doc.pairs;
+  ok('file.open',doc); assert.equal(ok('model.graph').cycleRank,3);
+  assert.deepEqual([ok('model.definition').mobility,ok('model.definition').dof],['under',3]);
+  ok('file.open',tetrahedron()); const d=ok('model.definition');
+  const bare=tetrahedron(); delete bare.muscles; ok('file.open',bare);
+  assert.deepEqual(ok('model.definition'),d);
+});
+test('relative single rod and signed collinear bundles use a two-dimensional rotation orbit',()=>{
+  for(const angle of [0,Math.PI]) {
+    const {ok,api}=fixture(), a=[O,ok('draw.start',[3,0,0])]; ok('dim.setLength',a,3);
+    assert.equal(ok('model.definition').dof,0); assert.equal(ok('model.definition').placement.dof,2);
+    const b=[O,ok('draw.extend',O,[0,4,0])]; ok('dim.setLength',b,4);
+    assert.equal(ok('model.definition').dof,1);
+    ok('dim.setAngle',a,b,angle);
+    assert.equal(ok('model.definition').dof,0); assert.ok(api.snapshot().points.every(p=>p.fixed));
+    ok('dim.removeAngle',a,b); assert.equal(ok('model.definition').dof,1);
+  }
+});
+test('relative Gram rigidity survives planar tangency, whole rotations and node relabeling',()=>{
+  for(const angle of [Math.PI/3,Math.PI/2,2*Math.PI/3]) {
+    const {ok,api}=fixture(), lines=[O];
+    for(const pos of [[1,0,0],[0,1,0],[0,0,1]]) {
+      const ref=lines.length===1?ok('draw.start',pos):ok('draw.extend',O,pos);
+      const line=[O,ref]; lines.push(line); ok('dim.setLength',line,1);
+    }
+    for(const [i,j] of [[1,2],[1,3],[2,3]]) ok('dim.setAngle',lines[i],lines[j],angle);
+    assert.equal(ok('model.definition').dof,0);
+    const doc=JSON.parse(ok('file.save'));
+    doc.seedFrame=[[0,1,0],[0,0,1],[1,0,0]];
+    for(const n of doc.nodes) if(n.id) {n.name='A'+(4-n.id);n.label=n.name;}
+    ok('file.open',doc); assert.equal(ok('model.definition').dof,0);
+    assert.ok(api.snapshot().points.every(p=>p.fixed));
+  }
+});
+test('relative hinge and separate rigid direction pairs retain internal freedom',()=>{
+  const {ok}=fixture(), lines=[];
+  for(const pos of [[2,1,0],[0,2,1],[-1,0,2],[1,-2,0]]) {
+    const ref=lines.length?ok('draw.extend',O,pos):ok('draw.start',pos);
+    const line=[O,ref]; lines.push(line); ok('dim.setLength',line,3);
+  }
+  ok('dim.setAngle',lines[0],lines[1],Math.PI/2);
+  ok('dim.setAngle',lines[2],lines[3],Math.PI/2);
+  assert.equal(ok('model.definition').dof,3);
+  ok('dim.setAngle',lines[1],lines[2],Math.PI/2);
+  assert.equal(ok('model.definition').dof,2);
+  ok('dim.setAngle',lines[0],lines[2],Math.PI/2);
+  assert.equal(ok('model.definition').dof,1);
+  ok('dim.setAngle',lines[1],lines[3],Math.PI/3);
+  assert.equal(ok('model.definition').dof,0);
+});
+test('mixed frame restrictions are not declared flexible from a relaxed graph',()=>{
+  const {ok}=fixture(), a=[O,ok('draw.start',[3,0,1])], b=[O,ok('draw.extend',O,[1,3,1])];
+  dimensioned(ok,['ra','r']);
+  const d=ok('model.definition');
+  assert.equal(d.dof,null); assert.equal(d.mobility,'undetermined');
+  assert.ok(d.issues.some(i=>i.reason==='relative-domain-not-certified'));
+  assert.ok(d.placement.dof>0);
+  ok('dim.setAngle',a,b,Math.PI/3); assert.equal(ok('model.definition').dof,0);
 });

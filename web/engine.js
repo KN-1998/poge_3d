@@ -722,8 +722,8 @@ function validateDocument(input) {
   return clean;
 }
 
-// Definition is a property of the accepted equations, never of the chosen solve pivot.
-// Count pose (position AND frame). Lengths and angles are disjoint variables.
+// World placement is separate from structural rigidity. Neither depends on the
+// chosen solve pivot. Count position AND frame; lengths and angles are disjoint.
 const pole = a => a === 0 || a === PI;
 function components() {
   const parent = new Map();
@@ -785,7 +785,7 @@ function analyzeSpheres(doc, cache) {
   return {result:{state:redundant.length?'over':issues.length?'undetermined':mobility,mobility,dof,lengthDof,angularDof:exact?angular:null,redundant,issues},poses};
 }
 
-function analyzeDefinition(doc, cache) {
+function analyzePlacement(doc, cache) {
   if (cache.sphere) return analyzeSpheres(doc,cache);
   const issues=[], redundant=[], parallel=components(), blocks=components(), rows=[], locked=new Set();
   const key=(e,s)=>`${e.n.id}:${s}`, refs=ids=>ids.map(id=>cache.get(id).ref);
@@ -971,6 +971,48 @@ function analyzeDefinition(doc, cache) {
   return {result,poses};
 }
 
+// Structural rigidity is defined modulo a common rigid motion, NOT by world
+// endpoint coordinates. Analyze the intrinsic direction graph, with the same
+// signed parallel quotient and simplicial elimination used by the solver.
+// Removing frame dimensions is a relaxation: rigidity of that graph is a proof,
+// but flexibility of the relaxation is not a proof for a frame-constrained model.
+function relativeDefinition(doc, cache, placement) {
+  const bones=doc.nodes.filter(n=>n.id), lengthDof=placement.lengthDof;
+  let angularDof=null, proof='relative-domain-not-certified', issues=[];
+  if (!bones.length) angularDof=0;
+  else if (placement.dof===0) { angularDof=0; proof='world-rigidity-implies-relative-rigidity'; }
+  else {
+    const relaxed={...doc,nodes:doc.nodes.map(n=>!n.id?n:{...n,
+      a:n.parent ? n.a : param(n.a.value), b:param(n.b.value)})};
+    const program=sphereProgram(relaxed);
+    if (program && !program.unresolved.length) {
+      const axes=[...program.groups.values()].filter(ids=>ids.some(id=>id>0)).length;
+      // One signed axis has an SO(2) stabilizer: its orbit is 2D, not 3D.
+      // Distinct independent axes have a 3D generic orbit. A certified rigid
+      // graph cannot reach rank one: its nonpolar edges prevent that collapse.
+      const orbit=axes>1?3:axes?2:0;
+      const relaxedDof=program.plan.reduce((n,p)=>n+Math.max(0,2-p.rows.length),0)-orbit;
+      const intrinsic=bones.every(n=>n.b.kind==='free' && (n.parent || n.a.kind==='free'));
+      if (!relaxedDof || intrinsic) {
+        angularDof=Math.max(0,relaxedDof); proof='intrinsic-sphere-graph-quotient';
+      }
+    }
+    if (angularDof===null) issues=[{reason:proof,refs:bones.map(n=>cache.get(n.id).ref)}];
+  }
+  const dof=angularDof===null?null:lengthDof+angularDof;
+  const mobility=dof===0?'full':dof>0 || lengthDof>0?'under':'undetermined';
+  const redundant=placement.redundant;
+  const state=!bones.length?'empty':redundant.length?'over':mobility;
+  // Full means no continuous internal deformation. It is NOT a declaration
+  // that all disconnected mirror assemblies are the same global solution.
+  const solution={existence:'satisfied',consistency:'consistent',
+    uniqueness:placement.solution.uniqueness==='unique'?'unique':dof>0?'multiple':'undetermined',
+    cardinality:placement.solution.uniqueness==='unique'?'one':dof===null?'undetermined':dof>0?'continuous':'finite',
+    proof,equivalence:'common-rigid-motion'};
+  return {state,mobility,dof,lengthDof,angularDof,redundant,issues,solution,
+    equation:'consistent',scope:'relative-structure',placement};
+}
+
 // Solution-set information is separate from local mobility and redundant input.
 // Only a verified model reaches this function. No Jacobian or branch enumeration.
 function solutionCertificate(doc, cache, definition) {
@@ -983,7 +1025,7 @@ function solutionCertificate(doc, cache, definition) {
     if (fibers.every(s=>s.dof===0 && s.branches!==null)) {
       const binaryChoices=fibers.filter(s=>s.branches===2).length;
       uniqueness=binaryChoices?'multiple':'unique'; cardinality=binaryChoices?'finite':'one';
-      return {existence:'satisfied',uniqueness,cardinality,proof:'sphere-elimination',binaryChoices};
+      return {existence:'satisfied',consistency:'consistent',uniqueness,cardinality,proof:'sphere-elimination',binaryChoices};
     }
   } else if (doc.nodes.every(n=>!n.id || cache.get(n.id).fixedR && n.a.kind==='dim' && n.b.kind==='dim')) {
     uniqueness='unique'; cardinality='one'; proof='fixed-relative-frames';
@@ -1044,10 +1086,10 @@ function createWorkbench() {
   const analyses=new WeakMap();
   const definition=(doc=model, solved=cache)=>{
     if (!analyses.has(solved)) {
-      const analysis=analyzeDefinition(doc,solved);
+      const analysis=analyzePlacement(doc,solved);
       analysis.result.solution=solutionCertificate(doc,solved,analysis.result);
-      analysis.result.equation=analysis.result.solution.consistency==='undetermined'?'undetermined':
-        analysis.result.solution.consistency==='consistent'?'consistent':analysis.result.solution.consistency;
+      analysis.result.equation='consistent'; // only verified accepted models reach this query
+      analysis.result=relativeDefinition(doc,solved,analysis.result);
       analyses.set(solved,analysis);
     }
     return analyses.get(solved);
@@ -1724,7 +1766,7 @@ function createWorkbench() {
         e.n[slot].kind==='free' && (i ? e.related ?? e.rels.length : e.fixedR) ? 'derived' : e.n[slot].kind)])) : null,
       angles: owned.get(e.n.id) ?? [],
       equalLengths: e.lengthGroup?.filter(id=>id!==e.n.id).map(id=>segRef(cache.get(id))) ?? [],
-      freedom: e.n.id ? { direction: e.localDof ?? e.dof, length: !e.fixedR } : null, fixed: poses.get(e.n.id).fixed, frameFixed:poses.get(e.n.id).frame,
+      freedom: e.n.id ? { direction: e.localDof ?? e.dof, length: !e.fixedR } : null, fixed: poses.get(e.n.id).fixed || result.mobility==='full', worldFixed:poses.get(e.n.id).fixed, frameFixed:poses.get(e.n.id).frame,
       marker: display.rightAngle && rightAngle(e.n) ? marker(e) : null }));
     const muscles=(model.muscles??[]).map(ids=>({refs:ids.map(id=>cache.get(id).ref),length:norm(sub(cache.get(ids[0]).p,cache.get(ids[1]).p))}));
     return structuredClone({ points, relations, muscles, definition:result, baseLength: cache.get(1)?.n.r.kind === 'dim' ? cache.get(1).n.r.value : null,

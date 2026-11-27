@@ -1,0 +1,113 @@
+{
+  "format": "Poge3D.skeleton/4",
+  "nextId": 4,
+  "nodes": [
+    {
+      "id": 0,
+      "parent": null,
+      "name": "O",
+      "label": "O",
+      "issued": 3
+    },
+    {
+      "id": 1,
+      "parent": 0,
+      "name": "A1",
+      "label": "A1",
+      "issued": 0,
+      "r": {
+        "kind": "dim",
+        "value": 60
+      },
+      "a": {
+        "kind": "free",
+        "value": 1.2447539809126134
+      },
+      "b": {
+        "kind": "free",
+        "value": 0
+      }
+    },
+    {
+      "id": 2,
+      "parent": 0,
+      "name": "A2",
+      "label": "A2",
+      "issued": 0,
+      "r": {
+        "kind": "free",
+        "value": 60
+      },
+      "a": {
+        "kind": "free",
+        "value": 2.2919515321092114
+      },
+      "b": {
+        "kind": "free",
+        "value": 0
+      }
+    },
+    {
+      "id": 3,
+      "parent": 0,
+      "name": "A3",
+      "label": "A3",
+      "issued": 0,
+      "r": {
+        "kind": "dim",
+        "value": 60
+      },
+      "a": {
+        "kind": "free",
+        "value": 1.684359039414448
+      },
+      "b": {
+        "kind": "free",
+        "value": 5.318639877510835
+      }
+    }
+  ],
+  "muscles": [
+    [
+      1,
+      2
+    ],
+    [
+      1,
+      3
+    ],
+    [
+      2,
+      3
+    ]
+  ],
+  "equalLengths": [
+    [
+      1,
+      2
+    ]
+  ],
+  "pairs": [
+    {
+      "lines": [
+        1,
+        2
+      ],
+      "angle": 1.0471975511965976
+    },
+    {
+      "lines": [
+        1,
+        3
+      ],
+      "angle": 1.0471975511965976
+    },
+    {
+      "lines": [
+        2,
+        3
+      ],
+      "angle": 1.0471975511965976
+    }
+  ]
+}

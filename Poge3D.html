@@ -1,5 +1,14 @@
 <!--
 AI diagnostics: before editing call Poge3D.run("model.diagnostics").
+Definition scope is "relative-structure": mobility/dof describe INTERNAL
+shape variation, modulo common rigid motion. World pose is reported separately
+in definition.placement; its rotational freedom does NOT imply a flexible shape.
+points[].fixed is the bone's structural/display lock; worldFixed and frameFixed
+retain the world endpoint/frame facts. Do not use black color to forbid moving
+a rigid assembly. The intrinsic graph quotient reuses signed-axis elimination;
+it is not a blanket subtraction of 3 or 6. A single signed axis has a 2D orbit.
+For frame-constrained or non-eliminable graphs without a structural proof,
+dof remains null with an issue; never turn missing proof into full or conflict.
 It returns normalized explicit direction rows (not a complete canonical form),
 definition, solver domain/unresolved
 blocks, and the last 64 action/error events (runtime only, not persisted).
@@ -50,7 +59,7 @@ Poge3D · AI 调用规范 / Agent API
    requested、constraints 和实际数值（按情形提供）。constraints 是相关尺寸，不是最小矛盾集。
    E-CYCLE 仅用于旧档中的有向依赖环。不要删约束或翻换选序重试。
    只读 run("model.definition")、snapshot().definition、成功预演的 data.definition 共用判定。state 为
-   empty / under / full / over / undetermined；mobility 单列位姿可动性，dof=null 是不能确定，不是零。
+   empty / under / full / over / undetermined；mobility/dof 表示相对结构可动性；placement 单列世界位姿。dof=null 是不能确定，不是零。
    redundant 给出已证冗余；issues 给出待判原因与点引用。失败的 params.candidateState 仅指候选，不是当前骨架。
    方法限制：定长单角屏幕拖动会搜索相位；联动失败可能二分退回后提交。完全度用带类型的约束图归约；未覆盖的块给出 issues，不用数值秩补判。
    常规拖动可由任一自由平行成员驱动共享方向；跟随端在其可达圆上取距旧端点最近的位置。exact 模式不会授权未选点跟随。
@@ -848,8 +857,8 @@ function validateDocument(input) {
   return clean;
 }
 
-// Definition is a property of the accepted equations, never of the chosen solve pivot.
-// Count pose (position AND frame). Lengths and angles are disjoint variables.
+// World placement is separate from structural rigidity. Neither depends on the
+// chosen solve pivot. Count position AND frame; lengths and angles are disjoint.
 const pole = a => a === 0 || a === PI;
 function components() {
   const parent = new Map();
@@ -911,7 +920,7 @@ function analyzeSpheres(doc, cache) {
   return {result:{state:redundant.length?'over':issues.length?'undetermined':mobility,mobility,dof,lengthDof,angularDof:exact?angular:null,redundant,issues},poses};
 }
 
-function analyzeDefinition(doc, cache) {
+function analyzePlacement(doc, cache) {
   if (cache.sphere) return analyzeSpheres(doc,cache);
   const issues=[], redundant=[], parallel=components(), blocks=components(), rows=[], locked=new Set();
   const key=(e,s)=>`${e.n.id}:${s}`, refs=ids=>ids.map(id=>cache.get(id).ref);
@@ -1097,6 +1106,48 @@ function analyzeDefinition(doc, cache) {
   return {result,poses};
 }
 
+// Structural rigidity is defined modulo a common rigid motion, NOT by world
+// endpoint coordinates. Analyze the intrinsic direction graph, with the same
+// signed parallel quotient and simplicial elimination used by the solver.
+// Removing frame dimensions is a relaxation: rigidity of that graph is a proof,
+// but flexibility of the relaxation is not a proof for a frame-constrained model.
+function relativeDefinition(doc, cache, placement) {
+  const bones=doc.nodes.filter(n=>n.id), lengthDof=placement.lengthDof;
+  let angularDof=null, proof='relative-domain-not-certified', issues=[];
+  if (!bones.length) angularDof=0;
+  else if (placement.dof===0) { angularDof=0; proof='world-rigidity-implies-relative-rigidity'; }
+  else {
+    const relaxed={...doc,nodes:doc.nodes.map(n=>!n.id?n:{...n,
+      a:n.parent ? n.a : param(n.a.value), b:param(n.b.value)})};
+    const program=sphereProgram(relaxed);
+    if (program && !program.unresolved.length) {
+      const axes=[...program.groups.values()].filter(ids=>ids.some(id=>id>0)).length;
+      // One signed axis has an SO(2) stabilizer: its orbit is 2D, not 3D.
+      // Distinct independent axes have a 3D generic orbit. A certified rigid
+      // graph cannot reach rank one: its nonpolar edges prevent that collapse.
+      const orbit=axes>1?3:axes?2:0;
+      const relaxedDof=program.plan.reduce((n,p)=>n+Math.max(0,2-p.rows.length),0)-orbit;
+      const intrinsic=bones.every(n=>n.b.kind==='free' && (n.parent || n.a.kind==='free'));
+      if (!relaxedDof || intrinsic) {
+        angularDof=Math.max(0,relaxedDof); proof='intrinsic-sphere-graph-quotient';
+      }
+    }
+    if (angularDof===null) issues=[{reason:proof,refs:bones.map(n=>cache.get(n.id).ref)}];
+  }
+  const dof=angularDof===null?null:lengthDof+angularDof;
+  const mobility=dof===0?'full':dof>0 || lengthDof>0?'under':'undetermined';
+  const redundant=placement.redundant;
+  const state=!bones.length?'empty':redundant.length?'over':mobility;
+  // Full means no continuous internal deformation. It is NOT a declaration
+  // that all disconnected mirror assemblies are the same global solution.
+  const solution={existence:'satisfied',consistency:'consistent',
+    uniqueness:placement.solution.uniqueness==='unique'?'unique':dof>0?'multiple':'undetermined',
+    cardinality:placement.solution.uniqueness==='unique'?'one':dof===null?'undetermined':dof>0?'continuous':'finite',
+    proof,equivalence:'common-rigid-motion'};
+  return {state,mobility,dof,lengthDof,angularDof,redundant,issues,solution,
+    equation:'consistent',scope:'relative-structure',placement};
+}
+
 // Solution-set information is separate from local mobility and redundant input.
 // Only a verified model reaches this function. No Jacobian or branch enumeration.
 function solutionCertificate(doc, cache, definition) {
@@ -1109,7 +1160,7 @@ function solutionCertificate(doc, cache, definition) {
     if (fibers.every(s=>s.dof===0 && s.branches!==null)) {
       const binaryChoices=fibers.filter(s=>s.branches===2).length;
       uniqueness=binaryChoices?'multiple':'unique'; cardinality=binaryChoices?'finite':'one';
-      return {existence:'satisfied',uniqueness,cardinality,proof:'sphere-elimination',binaryChoices};
+      return {existence:'satisfied',consistency:'consistent',uniqueness,cardinality,proof:'sphere-elimination',binaryChoices};
     }
   } else if (doc.nodes.every(n=>!n.id || cache.get(n.id).fixedR && n.a.kind==='dim' && n.b.kind==='dim')) {
     uniqueness='unique'; cardinality='one'; proof='fixed-relative-frames';
@@ -1170,10 +1221,10 @@ function createWorkbench() {
   const analyses=new WeakMap();
   const definition=(doc=model, solved=cache)=>{
     if (!analyses.has(solved)) {
-      const analysis=analyzeDefinition(doc,solved);
+      const analysis=analyzePlacement(doc,solved);
       analysis.result.solution=solutionCertificate(doc,solved,analysis.result);
-      analysis.result.equation=analysis.result.solution.consistency==='undetermined'?'undetermined':
-        analysis.result.solution.consistency==='consistent'?'consistent':analysis.result.solution.consistency;
+      analysis.result.equation='consistent'; // only verified accepted models reach this query
+      analysis.result=relativeDefinition(doc,solved,analysis.result);
       analyses.set(solved,analysis);
     }
     return analyses.get(solved);
@@ -1850,7 +1901,7 @@ function createWorkbench() {
         e.n[slot].kind==='free' && (i ? e.related ?? e.rels.length : e.fixedR) ? 'derived' : e.n[slot].kind)])) : null,
       angles: owned.get(e.n.id) ?? [],
       equalLengths: e.lengthGroup?.filter(id=>id!==e.n.id).map(id=>segRef(cache.get(id))) ?? [],
-      freedom: e.n.id ? { direction: e.localDof ?? e.dof, length: !e.fixedR } : null, fixed: poses.get(e.n.id).fixed, frameFixed:poses.get(e.n.id).frame,
+      freedom: e.n.id ? { direction: e.localDof ?? e.dof, length: !e.fixedR } : null, fixed: poses.get(e.n.id).fixed || result.mobility==='full', worldFixed:poses.get(e.n.id).fixed, frameFixed:poses.get(e.n.id).frame,
       marker: display.rightAngle && rightAngle(e.n) ? marker(e) : null }));
     const muscles=(model.muscles??[]).map(ids=>({refs:ids.map(id=>cache.get(id).ref),length:norm(sub(cache.get(ids[0]).p,cache.get(ids[1]).p))}));
     return structuredClone({ points, relations, muscles, definition:result, baseLength: cache.get(1)?.n.r.kind === 'dim' ? cache.get(1).n.r.value : null,
@@ -1886,6 +1937,7 @@ const errors = {
 const constraintNames = { length: '长度', fold: '母子折角', zero: '零位线角', sibling: '兄弟夹角', space: '空间夹角' };
 const definitionNames = {empty:'空骨架', under:'不完全约束', full:'全约束', over:'过定义（冗余）', undetermined:'约束待判'};
 const conflictReasons = {
+  'relative-domain-not-certified':'此类坐标架约束的相对刚性尚未获得证明',
   'shared-length-dimensions':'等长组有多个相同的定长标注', 'implied-angle':'夹角已由同轴关系确定',
   'invariant-angle':'已有约束已确定该夹角', 'dependent-branch':'角度条件在当前解支不独立',
   'unreduced-angle-block':'此组角度尚无已验证的拓扑归约规则', 'polar-boundary':'自由折角处于极点边界',
@@ -2083,7 +2135,7 @@ function drawScene() {
   drawDimensions(ordered);
   for (const p of ordered) {
     const at = project(p.position), ref = { t: 'point', ref: p.ref };
-    const [x, y] = at, active = selected(ref), over = hover?.ref?.t === 'point' && same(hover.ref.ref, p.ref);
+    const [x, y] = at, active = selected(ref), over = (gesture?.snap ?? hover)?.ref?.t === 'point' && same((gesture?.snap ?? hover).ref.ref, p.ref);
     if (active || over) dotAt(at, 8, active ? '#a9d8e2' : '#cce7ec');
     dotAt(at, active ? 4.3 : p.parent ? 3.8 : 4.7, active ? '#07596d' : '#fff', '#335b68');
     if (x < -12 || x > w + 12 || y < -12 || y > h + 12) continue;
@@ -2177,9 +2229,9 @@ function renderPanels() {
   $('viewName').textContent = ({ '3d': '三维视图', base: '基面视图', zero: '零位面视图' })[state.view.mode];
   for (const [name, on] of Object.entries(state.display)) $(name).checked = on;
   const {state:definition,mobility,dof,redundant,issues,solution}=state.definition;
-  $('definition').textContent = definitionNames[definition] + (definition==='empty' || dof===null ? '' : ` · ${dof} 个位姿自由度`);
-  const solutionText={one:'构型唯一',finite:'存在多个离散构型；全约束不等于唯一解',continuous:'存在连续可动范围',undetermined:'解集结构尚待判定'};
-  $('definition').title = [`骨架位姿：${definitionNames[mobility]}`, `方程：当前构型满足约束；${solutionText[solution.cardinality]}`, ...[...redundant,...issues].map(item=>
+  $('definition').textContent = definitionNames[definition] + (definition==='empty' || dof===null ? '' : ` · ${dof} 个内部自由度`);
+  const solutionText={one:'构型唯一',finite:'内部形状仅有离散可能；不据此宣称全局唯一',continuous:'存在连续可动范围',undetermined:'解集结构尚待判定'};
+  $('definition').title = [`相对结构：${definitionNames[mobility]}`, `世界位姿自由度：${state.definition.placement.dof ?? "未判定"}（不等于内部变形）`, `方程：当前构型满足约束；${solutionText[solution.cardinality]}`, ...[...redundant,...issues].map(item=>
     `${item.refs.map(refPath).join('、')}：${conflictReasons[item.reason]}`)].join('\n');
   $('measurement').textContent = state.baseLength === null ? '未设基准长度' : `基准长度  ${format(state.baseLength)}`;
   // Keep rows attached across selection, so both clicks reach the same DOM target.
@@ -2359,6 +2411,11 @@ const locationInCanvas = e => {
   return [e.clientX-r.left, e.clientY-r.top];
 };
 const pointerHit = (e, at) => hit(at, state.settings.hit[e.pointerType === 'touch' ? 'touch' : 'point'], e.type === 'contextmenu');
+// One hit policy drives preview, highlight and commit; never snap to the start.
+const muscleTarget=(e,at,start)=>{
+  const hit=pointerHit(e,at);
+  return hit?.ref.t==='point' && !same(hit.ref.ref,start) ? hit : null;
+};
 canvas.onpointerdown = e => {
   const previous = lastClick;
   lastClick = null;
@@ -2391,7 +2448,10 @@ canvas.onpointermove = e => {
       if (!state.points.length) g.preview = [g.at, at];
       else if (p) g.preview = [project(p.position), at];
     } else if (state.tool === 'muscle') {
-      if (p) g.preview=[project(p.position),at];
+      if (p) {
+        g.snap=muscleTarget(e,at,p.ref); hover=null;
+        g.preview=[project(p.position),g.snap ? project(g.snap.point.position) : at];
+      }
     } else if (!g.target) g.box = [g.at, at];
     else if (p) {
       if (first && !selected({ t: 'point', ref: p.ref })) selectHit({ t: 'point', ref: p.ref }, false);
@@ -2429,7 +2489,7 @@ canvas.onpointerup = e => {
         }
       } else selectHit(ref, g.ctrl);
     } else if (!g.ctrl && state.tool === 'muscle') {
-      const end=pointerHit(e,at)?.ref, start=g.target?.ref;
+      const start=g.target?.ref, end=muscleTarget(e,at,start?.ref)?.ref;
       if (start?.t==='point' && end?.t==='point') {
         if (act('muscle.add',start.ref,end.ref).ok) muscleAnchor=null;
       } else report('肌线必须连接两个已有点。',true);
