@@ -39,6 +39,13 @@ expression and drivingConstraints. model.graph.cycles exposes each chord
 as a signed sum of tree-edge vectors.
 These are vector identities, not additional driving constraints. tool.set accepts "bone",
 "muscle", "select" (legacy "draw" remains accepted).
+Relative definition may include solution.certificate (rigid-direction-blocks):
+seeds are signed-quotient direction edges; triangles and joins are replayable
+finite-fibre proofs, not additional dimensions or a closure-solving plan.
+A full structure can still have placement.dof=null and solver.complete=false:
+certifying a stored assembly does not certify solving a changed closure.
+Single-axis-frame-gauge discards only root-frame restrictions on one signed
+axis; it does not discard zero-angle dimensions attached to moving parents.
 Global least-movement optimality and arbitrary equivalent-system normalization
 are NOT certified by this version; do not present local projections as either.
 
@@ -1106,6 +1113,49 @@ function analyzePlacement(doc, cache) {
   return {result,poses};
 }
 
+// Finite-fibre certificates for non-chordal direction blocks. A single
+// direction edge is only an incidence seed; it never starts a rigid block.
+// A nonpolar triangle is the first certified finite-fibre block. Two certified
+// blocks can merge only across a shared nonpolar direction edge. The closure
+// uses graph incidence only; it never treats an unproved seed as a rigid body.
+function directionClosure(program) {
+  const ids=[...program.groups.keys()].filter(id=>program.groups.get(id).some(k=>k>0));
+  const adj=new Map(ids.map(id=>[id,new Map()])), edges=[], seeds=[], joins=[];
+  for (const a of ids) for (const [b,row] of program.graph.get(a)) if (a<b && adj.has(b)) {
+    const index=edges.length; edges.push({pair:[a,b],row});
+    adj.get(a).set(b,index); adj.get(b).set(a,index);
+  }
+  // A nonpolar triangle fixes its three unit directions up to a finite set
+  // modulo common rotation: its pairwise dot products fix its Gram matrix.
+  // Pole rows were removed by sphereProgram's signed quotient.
+  let blocks=[];
+  for (const [edge,{pair:[a,b]}] of edges.entries()) for (const [c] of adj.get(a))
+    if (c>b && adj.get(b).has(c)) {
+      seeds.push([a,b,c]);
+      blocks.push(new Set([a,b,c]));
+    }
+  // Two finite-fibre blocks sharing two nonparallel directions have only a
+  // finite relative placement: the shared pair removes their continuous twist.
+  // This is a sufficient proof closure, not a complete rigidity test.
+  let changed=true;
+  while(changed){
+    changed=false;
+    blocks.sort((a,b)=>Math.min(...a)-Math.min(...b));
+    outer: for(let i=0;i<blocks.length;i++) for(let j=i+1;j<blocks.length;j++) {
+      const left=blocks[i],right=blocks[j];
+      const shared=edges.find(({pair:[a,b]})=>left.has(a)&&left.has(b)&&right.has(a)&&right.has(b));
+      if(!shared) continue;
+      const merged=new Set([...left,...right]);
+      joins.push({left:[...left].sort((a,b)=>a-b),right:[...right].sort((a,b)=>a-b),
+        shared:shared.pair,result:[...merged].sort((a,b)=>a-b)});
+      blocks.splice(j,1); blocks.splice(i,1,merged); changed=true; break outer;
+    }
+  }
+  const result=blocks.find(block=>ids.every(id=>block.has(id)));
+  return result ? {kind:'finite-fibre-direction-closure',seeds,joins,
+    vertices:[...result].sort((a,b)=>a-b),complete:false} : null;
+}
+
 // Structural rigidity is defined modulo a common rigid motion, NOT by world
 // endpoint coordinates. Analyze the intrinsic direction graph, with the same
 // signed parallel quotient and simplicial elimination used by the solver.
@@ -1113,12 +1163,12 @@ function analyzePlacement(doc, cache) {
 // but flexibility of the relaxation is not a proof for a frame-constrained model.
 function relativeDefinition(doc, cache, placement) {
   const bones=doc.nodes.filter(n=>n.id), lengthDof=placement.lengthDof;
-  let angularDof=null, proof='relative-domain-not-certified', issues=[];
+  let angularDof=null, proof='relative-domain-not-certified', issues=[], certificate;
   if (!bones.length) angularDof=0;
   else if (placement.dof===0) { angularDof=0; proof='world-rigidity-implies-relative-rigidity'; }
   else {
-    const relaxed={...doc,nodes:doc.nodes.map(n=>!n.id?n:{...n,
-      a:n.parent ? n.a : param(n.a.value), b:param(n.b.value)})};
+    const relaxed={...doc,nodes:doc.nodes.map(n=>!n.id || n.parent ? n :
+      {...n,a:param(n.a.value),b:param(n.b.value)})};
     const program=sphereProgram(relaxed);
     if (program && !program.unresolved.length) {
       const axes=[...program.groups.values()].filter(ids=>ids.some(id=>id>0)).length;
@@ -1127,10 +1177,14 @@ function relativeDefinition(doc, cache, placement) {
       // graph cannot reach rank one: its nonpolar edges prevent that collapse.
       const orbit=axes>1?3:axes?2:0;
       const relaxedDof=program.plan.reduce((n,p)=>n+Math.max(0,2-p.rows.length),0)-orbit;
-      const intrinsic=bones.every(n=>n.b.kind==='free' && (n.parent || n.a.kind==='free'));
-      if (!relaxedDof || intrinsic) {
-        angularDof=Math.max(0,relaxedDof); proof='intrinsic-sphere-graph-quotient';
+      // Only exact elimination counts topology here. Internal a/b dimensions
+      // remain in the document; moving-parent meridians stop this certificate.
+      if (!program.unresolved.length && relaxedDof>=0) {
+        angularDof=relaxedDof; proof='intrinsic-sphere-graph-quotient';
       }
+    }
+    if (angularDof===null && program && (certificate=directionClosure(program))) {
+      angularDof=0; proof='intrinsic-rigid-block-closure';
     }
     if (angularDof===null) issues=[{reason:proof,refs:bones.map(n=>cache.get(n.id).ref)}];
   }
@@ -1143,7 +1197,7 @@ function relativeDefinition(doc, cache, placement) {
   const solution={existence:'satisfied',consistency:'consistent',
     uniqueness:placement.solution.uniqueness==='unique'?'unique':dof>0?'multiple':'undetermined',
     cardinality:placement.solution.uniqueness==='unique'?'one':dof===null?'undetermined':dof>0?'continuous':'finite',
-    proof,equivalence:'common-rigid-motion'};
+    proof,equivalence:'common-rigid-motion',...(certificate?{certificate}:{})};
   return {state,mobility,dof,lengthDof,angularDof,redundant,issues,solution,
     equation:'consistent',scope:'relative-structure',placement};
 }

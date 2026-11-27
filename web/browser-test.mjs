@@ -564,6 +564,24 @@ try {
   assert.ok(rigidInk.filter(c=>c==='#000000').length>=3);
   assert.ok(rigidInk.includes('#a9cbd2'));
 
+  await page.locator('#file').setInputFiles(fileURLToPath(new URL('./fixtures/rigid-direction-wheel.json',import.meta.url)));
+  await page.waitForFunction(()=>Poge3D.snapshot().points.length===6);
+  const closure=await snapshot();
+  assert.equal(closure.definition.dof,0); assert.equal(closure.definition.placement.dof,null);
+  assert.equal(closure.definition.solution.proof,'intrinsic-rigid-block-closure');
+  const closureInk=await page.evaluate(()=>{
+    const colors=[],old=ctx.stroke;ctx.stroke=function(){colors.push(this.strokeStyle);return old.call(this);};
+    try{drawScene();}finally{ctx.stroke=old;}return colors;
+  });
+  assert.ok(closureInk.filter(c=>c==='#000000').length>=5);
+  assert.ok(closure.points.every(p=>p.fixed));
+  const closureSaved=await page.evaluate(()=>Poge3D.run('file.save').data);
+  const unsupported=await page.evaluate(()=>Poge3D.run('dim.setAngle',
+    [{path:[]},{path:['A2']}],[{path:[]},{path:['A3']}],.7));
+  assert.equal(unsupported.ok,false); assert.equal(unsupported.code,'E-SOLVE');
+  assert.equal(unsupported.params.candidateState,'undetermined');
+  assert.equal(await page.evaluate(()=>Poge3D.run('file.save').data),closureSaved);
+
   const mobile = await browser.newPage({ viewport: {width: 375, height: 650}, isMobile: true, hasTouch: true, offline: true });
   watch(mobile);
   await mobile.goto(target);

@@ -39,6 +39,13 @@ expression and drivingConstraints. model.graph.cycles exposes each chord
 as a signed sum of tree-edge vectors.
 These are vector identities, not additional driving constraints. tool.set accepts "bone",
 "muscle", "select" (legacy "draw" remains accepted).
+Relative definition may include solution.certificate (rigid-direction-blocks):
+seeds are signed-quotient direction edges; triangles and joins are replayable
+finite-fibre proofs, not additional dimensions or a closure-solving plan.
+A full structure can still have placement.dof=null and solver.complete=false:
+certifying a stored assembly does not certify solving a changed closure.
+Single-axis-frame-gauge discards only root-frame restrictions on one signed
+axis; it does not discard zero-angle dimensions attached to moving parents.
 Global least-movement optimality and arbitrary equivalent-system normalization
 are NOT certified by this version; do not present local projections as either.
 
