@@ -336,8 +336,8 @@ test('zero and straight sibling angles collapse direction without incorrectly lo
     ok('dim.setAngle', a, b, angle);
     near([ok('dim.angleInfo', a, b).value], [angle]);
     assert.deepEqual(api.snapshot().points[1].freedom, {direction:0, length:true});
-    const expected = angle === 0 ? [0, 8, 0] : [0, -8, 0];
-    ok('edit.move', [a[1]], [4, expected[1], 3]);
+    const expected = [4, angle === 0 ? 8 : -8, 3];
+    ok('edit.move', [a[1]], expected);
     near(api.snapshot().points[1].position, expected);
   }
   const lock = JSON.parse(ok('file.save'));
@@ -805,4 +805,48 @@ test('a tree of perpendiculars between distant free tips uses independent world 
   for (const tip of tips.slice(1)) ok('rel.perpendicular',tips[0],tip);
   assert.equal(ok('model.definition').dof,dof-3);
   const saved=ok('file.save'); checkWorld(api,JSON.parse(saved)); ok('file.open',saved); checkWorld(api,JSON.parse(saved));
+});
+
+test('driving either parallel end reaches the target and moves no unrelated point',()=>{
+  for (const side of ['same','opposite']) for (const id of [1,2]) {
+    const {ok,api}=fixture(), doc=matrixDocument(3); ok('file.open',doc);
+    ok('rel.parallel',lineAt(1),lineAt(2),side);
+    for (const [i,r] of [[1,5],[2,6]]) ok('dim.setLength',lineAt(i),r);
+    const before=api.snapshot().points, [x,y,z]=before[id].position, target=[-y,x,z];
+    const args=[[before[id].ref],target], preview=ok('model.preview','edit.move',...args);
+    near(ok('edit.movePreview',...args),target); ok('edit.move',...args);
+    const pts=api.snapshot().points; near(pts[id].position,target); near(pts[3].position,before[3].position);
+    near(pts[3-id].position,target.map(v=>v*(side==='same'?1:-1)*(id===1?6/5:5/6)));
+    assert.equal(preview.moved.length,2); ok('file.open',ok('file.save')); near(api.snapshot().points[id].position,target);
+  }
+});
+test('free follower stays put if possible, otherwise picks the nearest point on its angle circle',()=>{
+  for (const target of [[0,0,4],[0,3,4]]) {
+    const {ok,api}=fixture(); const a=ok('draw.start',[4,0,0]), b=ok('draw.extend',O,[0,5,0]);
+    ok('rel.perpendicular',[O,a],[O,b]); ok('dim.setLength',[O,b],5);
+    ok('edit.move',[a],target); const pts=api.snapshot().points; near(pts[1].position,target);
+    // Orthogonal projection of old +Y onto the plane normal to the new driver.
+    near(pts[2].position,target[1]===0?[0,5,0]:[0,4,-3]);
+  }
+});
+test('closed triangle with a fourth arm: all input orders, at every prefix and after reopen',()=>{
+  function* permutations(xs){ if (!xs.length) yield []; for (const x of xs) for(const tail of permutations(xs.filter(i=>i!==x))) yield [x,...tail]; }
+  const pairs=[[1,2],[1,3],[2,3],[1,4]], doc=matrixDocument(4);
+  for(const values of [[Math.PI/2,Math.PI/2,Math.PI/2,Math.acos(1/Math.sqrt(3))],[1.2,1.3,1.4,.8]]) for(const order of permutations([0,1,2,3])) {
+    const {ok,api}=fixture(); ok('file.open',doc); const rows=[];
+    for(const i of order){ const lines=pairs[i], angle=values[i]; ok('dim.setAngle',...lines.map(lineAt),angle); rows.push({lines,angle}); checkWorld(api,{pairs:rows}); }
+    ok('file.open',ok('file.save')); checkWorld(api,{pairs:rows});
+  }
+});
+test('a complete nonparallel direction block retains three rotations; four lengths stay free',()=>{
+  const {ok,api}=fixture(); const doc=matrixDocument(4); ok('file.open',doc); const pts=api.snapshot().points;
+  for (let i=1;i<=4;i++) for(let j=i+1;j<=4;j++) ok('dim.setAngle',lineAt(i),lineAt(j),Math.acos(dot(pts[i].frame[2],pts[j].frame[2])));
+  const d=ok('model.definition'); assert.deepEqual([d.dof,d.angularDof,d.issues],[7,3,[]]);
+});
+test('undo and redo invert only the calibration, preserving a later camera orbit',()=>{
+  const {api,ok}=fixture();ok('draw.start',[10,0,0]);ok('view.pan',{dx:12,dy:-3});
+  const initial=api.snapshot().view;ok('dim.setLength',lineAt(1),100);ok('view.orbit',{dyaw:.31,dpitch:.22});
+  const after=api.snapshot().view;ok('history.undo');const undone=api.snapshot().view;
+  near([undone.scale],[initial.scale]);near(undone.center,initial.center);assert.deepEqual(undone.frame,after.frame);
+  ok('history.redo');assert.deepEqual(api.snapshot().view,after);
 });

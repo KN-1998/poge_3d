@@ -128,11 +128,9 @@ function angularSpace(n, rows, frames, uncertain) {
     const pole = dot(hint, Z) || dot(fallback, Z);
     return pole < 0 ? mul(Z, -1) : Z;
   };
-  const branch = normals.length === 2 ? cross(normals[0], normals[1]) : null;
-  return { pick, center, normal: normals[0], branch, dof: radius <= EPS ? 0 : Math.max(0, 2 - normals.length) };
+  return { pick, center, normal: normals[0], dof: radius <= EPS ? 0 : Math.max(0, 2 - normals.length) };
 }
 
-const phaseOf = (basis, v, fallback = 0) => azimuth(dot(v, basis[0]), dot(v, basis[1]), fallback);
 const phaseDirection = (basis, phase) => world(basis, [Math.cos(phase), Math.sin(phase), 0]);
 function writeDirection(n, d) {
   const [a, b] = anglesOf(d, n.b.value);
@@ -165,8 +163,8 @@ function directionGraph(doc,nodes,prefer) {
     // With multiple structural anchors keep their actual forest rows;
     // the signed component still proves implied and contradictory angles.
     if (anchors.length>1) continue;
-    const movable=ids.length===2 && prefer?.lines.every(id=>ids.includes(id)) ? prefer.first : null;
-    const base=anchors[0] ?? ids.reduce((a,b)=>a===movable?b:b===movable?a:Math.max(a,b));
+    const movable=ids.length===2 && prefer?.lines?.every(id=>ids.includes(id)) ? prefer.first : null;
+    const base=anchors[0] ?? (ids.includes(prefer?.drive) ? prefer.drive : null) ?? ids.reduce((a,b)=>a===movable?b:b===movable?a:Math.max(a,b));
     for (const id of ids) if (id!==base) aliases.set(id,{base,angle:signed.get(id).sign===signed.get(base).sign?0:PI});
   }
   const axisOf=id=>signed.get(id) ?? {axis:id,sign:1};
@@ -199,7 +197,7 @@ function directionGraph(doc,nodes,prefer) {
 // In one parent frame, fixed nonpolar latitudes leave signed phase offsets.
 // Transport the current mirror branch on a spanning forest, then verify every
 // original edge (including chords/pins). Never try combinations of signs.
-function directionForest(rows,nodes) {
+function directionForest(rows,nodes,prefer) {
   const adj=new Map(), pivots=new Map(), visited=new Set(), parents=new Set([...nodes.values()].map(n=>n.parent));
   for (const r of rows) {
     const [a,b]=r.lines.map(id=>nodes.get(id));
@@ -215,18 +213,45 @@ function directionForest(rows,nodes) {
       edges.add(r); const peer=r.lines[0]===k?r.lines[1]:r.lines[0];
       if (!visited.has(peer)) { visited.add(peer); ids.push(peer); }
     }
-    if (edges.size<2) continue;
+    if (edges.size<2 && !ids.includes(prefer?.drive)) continue;
     const members=ids.map(k=>nodes.get(k)), same=members.every(n=>n.parent===members[0].parent);
     // Across unrelated leaf frames, a free direction is still a world sphere.
     // Never use this reduction when an endpoint also carries another endpoint's frame.
     if (!same && ids.some(k=>parents.has(k))) continue;
     const latitude=same && members.every(n=>n.a.kind==='dim' && !pole(n.a.value));
     const queue=ids.filter(k=>nodes.get(k).b.kind==='dim');
+    // Peel leaves and triangles in a common free frame. Each peeled vertex has
+    // one circle or a finite intersection about an already constrained edge.
+    if (same && edges.size>=ids.length && members.every(n=>n.a.kind==='free' && n.b.kind==='free') && [...edges].every(r=>!pole(r.angle))) {
+      const live=new Map(ids.map(k=>[k,new Map(adj.get(k).map(r=>[r.lines.find(j=>j!==k),r]))]));
+      const order=ids.toSorted((a,b)=>Number(b===prefer?.first)-Number(a===prefer?.first) || Number(a===prefer?.drive)-Number(b===prefer?.drive) || b-a);
+      const plan=new Map();
+      for (let i=0;i<order.length;i++) {
+        const k=order[i], links=live.get(k); if (!links) continue;
+        const peers=[...links.keys()];
+        // A complete neighbour set has a known shape; all of its planes can
+        // be intersected together, without guessing an unmarked diagonal.
+        if (peers.some((a,i)=>peers.some((b,j)=>j>i && !live.get(a).has(b)))) continue;
+        live.delete(k);
+        for (const [j,r] of links) { plan.set(r,k); live.get(j).delete(k); order.push(j); }
+      }
+      if (!live.size) { for (const [r,k] of plan) pivots.set(r,k); continue; }
+    }
     // A free spherical child has a circle about its parent. One pinned root
     // suffices on a tree; a spherical chord is not a phase check.
     if (!latitude && (edges.size!==ids.length-1 || queue.length>1 ||
         members.some(n=>n.a.kind!==n.b.kind) || [...edges].some(r=>pole(r.angle)))) continue;
-    if (!queue.length) queue.push(ids.reduce((a,b)=>Math.min(a,b)));
+    if (!queue.length && prefer?.lines && edges.size===ids.length-1) {
+      const edge=[...edges].find(r=>(r.source ?? r.lines).every((k,i)=>k===prefer.lines[i]));
+      if (edge) {
+        // Cutting the edited bridge leaves two already feasible sides. Keep
+        // the larger side still; use the edit preference only to break a tie.
+        const [a,b]=edge.lines, side=new Set([a]);
+        for (const k of side) for (const r of adj.get(k)) if (r!==edge) side.add(r.lines.find(j=>j!==k));
+        queue.push(2*side.size===ids.length ? (prefer.first===a?b:a) : 2*side.size>ids.length?a:b);
+      }
+    }
+    if (!queue.length) queue.push(ids.includes(prefer?.drive) ? prefer.drive : ids.reduce((a,b)=>Math.min(a,b)));
     const reached=new Set(queue);
     for (const k of queue) for (const r of adj.get(k)) if (!pivots.has(r)) {
       const peer=r.lines[0]===k?r.lines[1]:r.lines[0];
@@ -246,7 +271,7 @@ function directionalRows(doc, nodes, prefer) {
   const frames = new Map([[0,doc.seedFrame ?? I]]);
   for (const n of nodes.values()) if (n.id) frames.set(n.id,relative(frames.get(n.parent),n.a.value,n.b.value));
   const chain = n => { const out = []; for (; n.id; n=nodes.get(n.parent)) out.push(n); return out; };
-  const graph=directionGraph(doc,nodes,prefer), pivots=directionForest(graph.rows,nodes);
+  const graph=directionGraph(doc,nodes,prefer), pivots=directionForest(graph.rows,nodes,prefer);
   for (const [id,{base,angle}] of graph.aliases) rows.set(id,[{base,angle,lines:pairIds(id,base)}]);
   for (const row of graph.rows) {
     const {lines:[i,j],angle,source}=row, follower=pivots.get(row);
@@ -271,7 +296,7 @@ function directionalRows(doc, nodes, prefer) {
           // When choosing the yielding side of this edit, exclude slots whose
           // entire reachable arc misses the requested value (not just its current tangent).
           let reachable = true;
-          if (prefer && (source ?? row.lines).every((id,k)=>id===prefer.lines[k]) && free===1) {
+          if (prefer && (source ?? row.lines).every((id,k)=>id===prefer.lines?.[k]) && free===1) {
             const target=Math.cos(angle), c=Math.cos(n.b.value), s=Math.sin(n.b.value);
             if (movingB && !movableA) {
               reachable=Math.abs(target-v[2]*tz)<=Math.hypot(v[0],v[1])*Math.hypot(tx,ty)+TOL;
@@ -368,11 +393,10 @@ function evaluate(model, continuity, targets, prefer) {
       let hint = direction(polar,n.b.value);
       const previous = continuity?.cache.get(n.id);
       if (legacy && basis) hint=phaseDirection(basis,n.phase);
-      else if (basis && previous?.basis && previous.rels[0]?.base===rels[0].base &&
+      else if (basis && previous &&
           previous.n.a.value===n.a.value && previous.n.b.value===n.b.value) {
-        hint=phaseDirection(basis,phaseOf(previous.basis,previous.localFrame[2]));
-        if (space.branch && previous.branch && dot(previous.branch,previous.localFrame[2])*dot(space.branch,hint)<0)
-          hint=mul(space.branch,Math.sign(dot(previous.branch,previous.localFrame[2])));
+        // Project the previous endpoint, not its old azimuth in a rotating basis.
+        hint=local(parent.f,sub(previous.p,parent.p));
       }
       let d = space.pick(hint, basis?.[0] ?? hint);
       const target = targets?.get(n.id);
@@ -403,7 +427,7 @@ function evaluate(model, continuity, targets, prefer) {
       const axisFixed = space.dof === 0 && sources.every(e => e.n.parent===n.parent ? e.axisFixed : e.oriented && parent.oriented);
       const oriented = parent.oriented && axisFixed && (Math.sin(a) > EPS || n.b.kind === 'dim');
       cache.set(n.id, { n, p, f, ref: { path: [...parent.ref.path, n.name] }, values, localFrame,
-        axisFixed, oriented, fixedR, lengthGroup:length?.group, ...space, basis, rels });
+        axisFixed, oriented, fixedR, lengthGroup:length?.group, ...space, rels });
     }
     for (const next of wait.get(n.id) ?? []) {
       const count = pending.get(next.id) - 1;
@@ -613,6 +637,12 @@ function analyzeDefinition(doc, cache) {
       const forest=components();
       if (vertices.some(nearPole)) unknown='polar-boundary';
       else if (group.every(r=>forest.join(...r.lines))) count=cols.size-group.length;
+    } else if (sameParent && vertices.every(bothFree) && vertices.length>=4 &&
+        group.length===vertices.length*(vertices.length-1)/2 && group.every(r=>!pole(r.angle)) && !vertices.some(e=>nearPole(e) && parents.has(e.n.id))) {
+      // evaluate() verified every pair. Their complete Gram matrix fixes the
+      // shape up to O(3); two nonparallel axes leave three common rotations.
+      count=3;
+      // Extra dots can still distinguish mirror branches: not proof of redundancy.
     } else if (sameParent) {
       const loose=vertices.filter(e=>free(e,'a') || free(e,'b'));
       if (loose.length===1 && bothFree(loose[0])) {
@@ -853,7 +883,7 @@ function createWorkbench() {
       // Calibrate the first segment without shifting its screen endpoints.
       const ratio = v / entry.n.r.value;
       const scale = view.scale / ratio, center = mul(view.center, ratio);
-      if (finite(scale) && scale > 0 && vector(center, 3)) change.nextView = { ...view, scale, center };
+      if (finite(scale) && scale > 0 && vector(center, 3)) { change.nextView = { ...view, scale, center }; change.calibration=ratio; }
     }
     return change;
   });
@@ -950,10 +980,10 @@ function createWorkbench() {
     setGroups(draft,(draft.equalLengths ?? []).map(g=>g.filter(id=>!deleted.has(id))));
     return { data: target.ref };
   });
-  function moveTarget(entries, to) {
+  function moveTarget(entries, to, poses=cache) {
     const roots = selectionRoots(entries);
     assert(roots.length === 1, 'E-UNSUPPORTED', { reason: 'multiple-selection-roots' });
-    const entry = roots[0], {n} = entry;
+    const entry = poses.get(roots[0].n.id), {n} = entry;
     assert(n.id && (entry.dof || !entry.fixedR), 'E-LOCKED', { node: n.id, reason: n.id ? 'no-local-freedom' : 'root' });
     const parent = cache.get(n.parent), screen = vector(to?.at, 2);
     if (screen) to = onScreenPlane(to.at, entry.p);
@@ -993,7 +1023,7 @@ function createWorkbench() {
         if (ca < cb) hi = b; else lo = a;
       }
     }
-    const rAt = v => fixedR ? n.r.value : Math.max(EPS, dot(hint, v));
+    const rAt = v => fixedR ? entry.values[0] : Math.max(EPS, dot(hint, v));
     return { entry, d, rAt, parent };
   }
   function writeMove(n, entry, d, r) {
@@ -1039,7 +1069,9 @@ function createWorkbench() {
       const { solved } = translateExact(draft ?? structuredClone(model), entries, sub(to, entry.p), scope);
       return { entry, position: solved.get(entry.n.id).p, solved };
     }
-    const { entry, d, rAt, parent } = moveTarget(entries, to), start = entry.localFrame[2];
+    const drive=selectionRoots(entries)[0].n.id, prefer={drive};
+    const poses=model.pairs?.length ? evaluate(model,null,null,prefer) : cache;
+    const { entry, d, rAt, parent } = moveTarget(entries, to, poses), start = entry.localFrame[2];
     const positionOf = v => {
       const p = add(parent.p, world(parent.f, mul(v, rAt(v))));
       assert(vector(p, 3), 'E-RANGE', { slot: 'position' });
@@ -1059,7 +1091,7 @@ function createWorkbench() {
     let blocker, warning;
     const solve = v => {
       writeMove(n, entry, v, rAt(v));
-      try { return evaluate(draft, continuity); }
+      try { return evaluate(draft, continuity,null,prefer); }
       catch (error) { if (!['E-CONFLICT','E-SOLVE'].includes(error.code)) throw error; blocker ??= error; return null; }
     };
     let solved = solve(d);
@@ -1226,9 +1258,11 @@ function createWorkbench() {
   }
   function restore(from, into) {
     assert(from.length, 'E-PRECOND', { need: 'history' });
-    const next = from.pop();
-    into.push(model);
-    install(next, evaluate(next));
+    const {next,ratio}=from.at(-1), solved=evaluate(next);
+    from.pop(); into.push({next:model,ratio:1/ratio});
+    const camera=view;
+    install(next, solved);
+    if (ratio!==1) view={...view,scale:camera.scale/ratio,center:mul(camera.center,ratio)};
   }
   bind('history.undo', 'history', () => restore(undo, redo));
   bind('history.redo', 'history', () => restore(redo, undo));
@@ -1292,7 +1326,7 @@ function createWorkbench() {
         ({ data, info, warning } = change);
         effects = [];
         if (changed || change.reset) {
-          if (changed) { undo.push(model); redo.length = 0; }
+          if (changed) { undo.push({next:model,ratio:1/(change.calibration ?? 1)}); redo.length = 0; }
           if (change.reset) { selection = []; selectionScope = 'exact'; view = front(); tool = 'draw'; }
           install(next, solved);
           if (change.nextView) view = change.nextView;

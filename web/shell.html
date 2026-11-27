@@ -19,6 +19,7 @@ Poge3D · AI 调用规范 / Agent API
    empty / under / full / over / undetermined；mobility 单列位姿可动性，dof=null 是不能确定，不是零。
    redundant 给出已证冗余；issues 给出待判原因与点引用。失败的 params.candidateState 仅指候选，不是当前骨架。
    方法限制：定长单角屏幕拖动会搜索相位；联动失败可能二分退回后提交。完全度用带类型的约束图归约；未覆盖的块给出 issues，不用数值秩补判。
+   常规拖动可由任一自由平行成员驱动共享方向；跟随端在其可达圆上取距旧端点最近的位置。exact 模式不会授权未选点跟随。
 6. 两线用 rel.perpendicular(s,t)、rel.parallel(s,t,"same"|"opposite")、rel.equalLength(s,t)。
    平行需指定同向/反向分支。垂直和对应角度标注走同一算式；加关系不覆盖不相容的已有标注。
    snapshot().relations 列出显式两线角关系（含母子折角）；lines 是两条完整线引用，kind 是角的定义，value 是其弧度。

@@ -403,6 +403,18 @@ try {
   assert.equal(await glyphs('⊥'),2); assert.equal(await glyphs('∥'),0);
   await mouse.click(...await tipAt('A1')); assert.match(await dims.innerText(),/与 A2.B1：垂直/);
 
+  // A modeless UI editor must not outlive the model it was opened against.
+  await page.evaluate(()=>{Poge3D.run('file.new'); Poge3D.run('draw.start',[35,0,10]); Poge3D.run('draw.extend',{path:[]},[-15,0,30]); Poge3D.run('tool.set','select');});
+  const origin=await pointScreen('O'), first=await pointScreen('A1');
+  const mid=at(first.map((v,i)=>(v+origin[i])/2));
+  await mouse.click(...mid); await mouse.click(...at(await pointScreen('A2')),{button:'right'});
+  assert.deepEqual((await snapshot()).selection,[{t:'point',ref:{path:['A2']}}]);
+  await mouse.click(...mid,{button:'right'}); await page.locator('#editValue').fill('77');
+  await page.evaluate(()=>{Poge3D.run('file.new');Poge3D.run('draw.start',[3,5,7]);});
+  assert.equal(await page.locator('#editor').isVisible(),false);
+  const fresh=await snapshot(); await page.locator('#editor').evaluate(form=>form.requestSubmit());
+  assert.deepEqual(await snapshot(),fresh);
+
   const mobile = await browser.newPage({ viewport: {width: 375, height: 650}, isMobile: true, hasTouch: true, offline: true });
   watch(mobile);
   await mobile.goto(target);

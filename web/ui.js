@@ -370,7 +370,7 @@ function update(panels = true) {
   scheduleDraw();
 }
 app.subscribe(effects => {
-  if (effects.includes('model')) lastClick = null;
+  if (effects.includes('model')) { lastClick = null; closePopups(); }
   update(!gesture && effects.some(effect => effect === 'model' || effect === 'session'));
 });
 new ResizeObserver(() => {
@@ -386,7 +386,7 @@ function show(popup, at) {
   popup.style.left = `${clamp(at[0], 6, Math.max(6, stage.clientWidth-popup.offsetWidth-6))}px`;
   popup.style.top = `${clamp(at[1], 6, Math.max(6, stage.clientHeight-popup.offsetHeight-6))}px`;
 }
-const closePopups = () => { menu.hidden = true; editor.hidden = true; };
+const closePopups = () => { menu.hidden = true; editor.hidden = true; formAction = null; };
 function editForm(label, value, numeric, at, action) {
   menu.hidden = true; formAction = action; $('editLabel').textContent = label;
   editValue.type = numeric ? 'number' : 'text';
@@ -420,7 +420,7 @@ function context(hit, at) {
     }
     return true;
   };
-  const onSelection=ref?.t!=='segment' || selected(ref);
+  const onSelection=!ref || selected(ref);
   if (onSelection && segments.length === 2 && !guides.length) {
     const [a,b]=segments.map(s=>s.ref);
     angle(a,b);
@@ -445,7 +445,7 @@ function context(hit, at) {
         v => act('dim.setDihedral', seg, v * PI / 180)));
       if (b.kind === 'dim') item('解除零位线角约束', () => act('dim.remove', seg, 'b'));
     }
-  } else if (!segments.length && ref?.t === 'point' && (!multi || !state.selection.length)) {
+  } else if (ref?.t === 'point' && (!multi || !state.selection.length)) {
     multi = false;
     act('select.set', ref);
   }
@@ -588,6 +588,7 @@ $('save').onclick = () => {
 $('cancel').onclick = closePopups;
 editor.onsubmit = e => {
   e.preventDefault();
+  if (!formAction) return;
   const result = formAction(editValue.type === 'number' ? editValue.valueAsNumber : editValue.value);
   if (result.ok) closePopups(); else $('editMessage').textContent = conflictText(result);
 };
