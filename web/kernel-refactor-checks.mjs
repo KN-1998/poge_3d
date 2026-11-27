@@ -1,0 +1,169 @@
+// Second-round acceptance: new equation families and counterexamples, not
+// compiler-plan snapshots. Every accepted action is checked in Cartesian space.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fixture, O, near, star, expectDefinition, pairCosine, geometry, norm, facts } from './test-support.mjs';
+const angle=(f,a,b)=>f.ok('dim.angleInfo',a,b).value;
+const positions=[[3,0,1],[0,4,1],[1,0,3],[1,4,1],[2,3,5],[3,2,4]];
+
+for(const n of [4,5,7,10,12]) test(`[重构/环族-${n}] 图纤维投影对多阶闭环及插入顺序一致`,()=>{
+  const ps=Array.from({length:n},(_,i)=>[1,i+1,(i+1)**2]);
+  for(const reverse of [false,true]) {
+    const f=fixture(), lines=star(f,ps), edges=lines.map((_,i)=>[i,(i+1)%n]);
+    if(reverse) edges.reverse();
+    for(const [a,b] of edges) f.ok('dim.setAngle',lines[a],lines[b],angle(f,lines[a],lines[b]));
+    expectDefinition(f,{dof:n-3});
+    const saved=f.ok('file.save');f.ok('file.open',saved);expectDefinition(f,{dof:n-3});
+  }
+});
+test('[重构/开图族] 任意孤立轴、开放角链和不相交分量使用相同规则',()=>{
+  for(const edges of [[],[[0,1]],[[0,1],[1,2],[2,3]],[[0,1],[2,3],[3,4]],[[0,1],[1,2],[3,4],[4,5]]]) {
+    const f=fixture(), lines=star(f,positions);
+    for(const [a,b] of edges)f.ok('dim.setAngle',lines[a],lines[b],angle(f,lines[a],lines[b]));
+    expectDefinition(f,{dof:2*lines.length-3-edges.length});
+  }
+});
+test('[重构/世界支架] 两个不平行固定轴加一自由轴只有两个内部自由量',()=>{
+  const f=fixture();star(f,positions.slice(0,3));
+  const doc=JSON.parse(f.ok('file.save'));
+  for(const n of doc.nodes.filter(n=>n.id && n.id<=2)) {n.a.kind='dim';n.b.kind='dim';}
+  f.ok('file.open',doc);expectDefinition(f,{dof:2});
+});
+for(const n of [2,3,5]) test(`[重构/单世界轴-${n}] 固定纬度不能被当成可随意删除的世界姿态`,()=>{
+  const f=fixture();star(f,positions.slice(0,n));
+  const doc=JSON.parse(f.ok('file.save'));for(const node of doc.nodes)if(node.id)node.a.kind='dim';
+  f.ok('file.open',doc);expectDefinition(f,{dof:n-1});
+});
+test('[重构/偶然重合] 固定纬度的两条自由射线偶然重合，不得误报完全',()=>{
+  const f=fixture();star(f,[[3,0,1],[3,0,1]]);
+  const doc=JSON.parse(f.ok('file.save'));for(const n of doc.nodes)if(n.id)n.a.kind='dim';
+  f.ok('file.open',doc);
+  assert.notEqual(f.ok('model.definition').mobility,'full');
+});
+test('[重构/距离生命周期] 距离是持续方程；编辑、撤销、预览、重开、解除一致',()=>{
+  const f=fixture(), [a,b,c]=star(f,[[3,0,0],[0,4,0],[1,1,3]]), support=geometry(f.api).point(3).position;
+  f.ok('dim.setSibDist',a[1],b[1],5);
+  const before=f.api.snapshot(), preview=f.ok('model.preview','dim.setLength',a,6);
+  assert.deepEqual(f.api.snapshot(),before);
+  f.ok('dim.setLength',a,6);near(pairCosine(f,a,b),27/48);
+  assert.deepEqual(f.ok('model.definition'),preview.definition);
+  assert.deepEqual(geometry(f.api).point(3).position,support);
+  f.ok('history.undo');near(pairCosine(f,a,b),0);
+  f.ok('history.redo');near(pairCosine(f,a,b),27/48);
+  const saved=f.ok('file.save');f.ok('file.open',saved);assert.equal(f.ok('file.save'),saved);
+  const remove=f.api.snapshot().siblingDistances[0].remove;f.ok(remove.action,...remove.args);
+  assert.equal(f.api.snapshot().siblingDistances.length,0);
+  f.ok('dim.setLength',a,7);near(pairCosine(f,a,b),27/48,'removed distance must not keep driving');
+});
+test('[重构/距离冲突] 不可能三角形和已有角矛盾均完整回滚且列出关系式',()=>{
+  const f=fixture(),[a,b]=star(f,[[3,0,0],[0,4,0]]);
+  const rejected=f.reject('E-CONFLICT','dim.setSibDist',a[1],b[1],9);
+  assert.ok(rejected.params.constraints.some(c=>c.kind==='siblingDistance'));
+  f.ok('dim.setSibDist',a[1],b[1],5);
+  f.reject('E-CONFLICT','dim.setAngle',a,b,Math.PI/3);
+  expectDefinition(f,{dof:0});
+});
+test('[重构/距离删点] 删除分支不得留下悬空距离方程',()=>{
+  const f=fixture(),[a,b]=star(f,[[3,0,0],[0,4,0]]);f.ok('dim.setSibDist',a[1],b[1],5);
+  f.ok('edit.delete',{t:'point',ref:a[1]});assert.equal(f.api.snapshot().siblingDistances.length,0);
+  f.ok('history.undo');expectDefinition(f,{dof:0});
+});
+test('[重构/等角自由度] 未定值等角只消除一个相对参数；加值、去值、脱离再逐一变化',()=>{
+  const f=fixture(), [a,b,c,d]=star(f,positions.slice(0,4));
+  expectDefinition(f,{dof:5});
+  f.ok('rel.equalAngle',a,b,c,d);expectDefinition(f,{dof:4});
+  f.ok('dim.setAngle',c,d,Math.PI/3);expectDefinition(f,{dof:3});near(pairCosine(f,a,b),.5);
+  f.ok('dim.removeAngle',c,d);expectDefinition(f,{dof:4});
+  const remove=f.api.snapshot().angleEqualities[0].terms[0].remove;f.ok(remove.action,...remove.args);
+  expectDefinition(f,{dof:5});
+});
+test('[重构/等角规范类] 三对角的链式、星式生成及后续任一端驱动等价',()=>{
+  const run=chain=>{
+    const f=fixture(), lines=star(f,positions), pairs=[[lines[0],lines[1]],[lines[2],lines[3]],[lines[4],lines[5]]];
+    for(let i=1;i<3;i++) f.ok('rel.equalAngle',...pairs[chain?i-1:0],...pairs[i]);
+    const groups=JSON.parse(f.ok('file.save')).equalAngles;
+    f.ok('dim.setAngle',...pairs[2],Math.PI/3);
+    for(const [a,b] of pairs)near(pairCosine(f,a,b),.5);
+    const saved=f.ok('file.save');f.ok('file.open',saved);assert.equal(f.ok('file.save'),saved);
+    return {groups,definition:facts(f),equations:f.ok('model.constraints')};
+  };
+  assert.deepEqual(run(true),run(false));
+});
+test('[重构/折角等角] 母子内角与两射线夹角用有符号余弦联动',()=>{
+  const f=fixture(),[a,c,d]=star(f,positions.slice(0,3));
+  const tip=f.ok('draw.extend',a[1],[4,2,3]), b=[a[1],tip];f.ok('dim.setLength',b,norm([1,2,2]));
+  f.ok('rel.equalAngle',a,b,c,d);f.ok('dim.setAngle',a,b,Math.PI/3);
+  near(angle(f,a,b),Math.PI/3);near(pairCosine(f,c,d),.5);
+  near(pairCosine(f,a,b),-.5,'fold label supplements the direction dot product');
+});
+test('[重构/等角冲突] 不相等的已定两角不得被等角命令偷偷改写',()=>{
+  const f=fixture(),[a,b,c,d]=star(f,positions.slice(0,4));
+  f.ok('dim.setAngle',a,b,Math.PI/3);f.ok('dim.setAngle',c,d,Math.PI/2);
+  const r=f.reject('E-CONFLICT','rel.equalAngle',a,b,c,d);
+  assert.ok(r.params.constraints.some(c=>c.kind==='equalAngle'));
+});
+test('[重构/新关系格式] 错误距离、悬空等角、非法符号不得进入内核',()=>{
+  const f=fixture();star(f,positions.slice(0,4));const doc=JSON.parse(f.ok('file.save'));
+  for(const patch of [
+    {siblingDistances:[{points:[1,99],value:3}]},
+    {siblingDistances:[{points:[1,2],value:-1}]},
+    {equalAngles:[{terms:[{lines:[1,2],sign:0},{lines:[3,4],sign:1}]}]},
+    {equalAngles:[{terms:[{lines:[1,99],sign:1}]}]},
+  ]) f.reject('E-FORMAT','file.open',{...doc,...patch});
+});
+
+test('[重构/距离冗余] 两臂定长和夹角已定后再加相容距离，报告冗余但保持相对全约束',()=>{
+  const f=fixture(),[a,b]=star(f,[[3,0,0],[0,4,0]]);
+  f.ok('dim.setAngle',a,b,Math.PI/2);f.ok('dim.setSibDist',a[1],b[1],5);
+  expectDefinition(f,{dof:0,over:true});
+  const relation=f.ok('model.definition').redundant;
+  assert.ok(relation.some(r=>r.reason==='distance-implied-by-lengths-and-angle'));
+  f.ok('dim.removeAngle',a,b);expectDefinition(f,{dof:0});
+});
+test('[重构/等角冗余] 两个独立角已给相同尺寸时，等角关系是冗余，不增加锁定量',()=>{
+  const f=fixture(),[a,b,c,d]=star(f,positions.slice(0,4));
+  f.ok('dim.setAngle',a,b,Math.PI/3);f.ok('dim.setAngle',c,d,Math.PI/3);
+  f.ok('rel.equalAngle',a,b,c,d);expectDefinition(f,{dof:3,over:true});
+  f.ok('dim.removeAngle',c,d);expectDefinition(f,{dof:3});
+});
+test('[重构/距离自由臂] 等距关系不能把未定臂长偷偷当作固定值',()=>{
+  const f=fixture(),[a,b]=star(f,[[3,0,0],[0,4,0]],{lengths:false});
+  f.ok('dim.setSibDist',a[1],b[1],5);
+  const d=f.ok('model.definition');assert.notEqual(d.mobility,'full');assert.equal(d.redundant.length,0);
+  const saved=f.ok('file.save'), s=f.api.snapshot();
+  const result=f.api.run('edit.move',[a[1]],[6,0,0],{scope:'follow'});
+  if(result.ok) geometry(f.api);
+  else { assert.equal(result.code,'E-SOLVE');assert.deepEqual(f.api.snapshot(),s);assert.equal(f.ok('file.save'),saved); }
+});
+
+test('[边界/径向耦合] 合并角目标不能吞掉距离对自由臂长的剩余方程',()=>{
+  for(const equal of [false,true]) {
+    const f=fixture(),[a,b]=star(f,[[3,0,0],[0,4,0]],{lengths:false});
+    f.ok('dim.setAngle',a,b,Math.PI/2);
+    if(equal) f.ok('rel.equalLength',a,b);
+    const {point}=geometry(f.api), distance=norm(point(1).position.map((v,i)=>v-point(2).position[i]));
+    f.ok('dim.setSibDist',a[1],b[1],distance);
+    const d=f.ok('model.definition');
+    assert.equal(d.dof,null,'unsupported coupled radial dimensions must not be invented');
+    assert.equal(d.mobility,'undetermined');
+    assert.ok(d.issues.some(r=>r.reason==='coupled-length-angle-block'));
+    assert.equal(d.solution.uniqueness,'undetermined');
+  }
+});
+
+for(const file of ['relative-tetrahedron','rigid-direction-wheel']) test(`[实模/${file}] 用户模型副本按相对结构判定，不把整体转动计为形变`,()=>{
+  const f=fixture(),doc=JSON.parse(readFileSync(new URL(`./fixtures/${file}.json`,import.meta.url),'utf8'));
+  f.ok('file.open',doc);expectDefinition(f,{dof:0});
+  assert.ok(f.api.snapshot().points.slice(1).every(p=>p.fixed));
+  const saved=f.ok('file.save');f.ok('file.open',saved);expectDefinition(f,{dof:0});
+});
+
+test('[边界/自由极角] 自由等角在当前值为零时不能把临时同轴商当成永久拓扑',()=>{
+  const f=fixture(),[a,b,c,d]=star(f,[[3,0,0],[6,0,0],[0,4,0],[0,2,0]]);
+  f.ok('rel.equalAngle',a,b,c,d);
+  const state=f.ok('model.definition');
+  assert.equal(state.dof,null,'splitting a free polar quotient needs a varying-target proof');
+  assert.notEqual(state.mobility,'full');
+  f.ok('dim.setAngle',a,b,Math.PI/3);expectDefinition(f,{dof:3});
+});

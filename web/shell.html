@@ -1,53 +1,26 @@
 <!--
-AI diagnostics: before editing call Poge3D.run("model.diagnostics").
-Definition scope is "relative-structure": mobility/dof describe INTERNAL
-shape variation, modulo common rigid motion. World pose is reported separately
-in definition.placement; its rotational freedom does NOT imply a flexible shape.
-points[].fixed is the bone's structural/display lock; worldFixed and frameFixed
-retain the world endpoint/frame facts. Do not use black color to forbid moving
-a rigid assembly. The intrinsic graph quotient reuses signed-axis elimination;
-it is not a blanket subtraction of 3 or 6. A single signed axis has a 2D orbit.
-For frame-constrained or non-eliminable graphs without a structural proof,
-dof remains null with an issue; never turn missing proof into full or conflict.
-It returns normalized explicit direction rows (not a complete canonical form),
-definition, solver domain/unresolved
-blocks, and the last 64 action/error events (runtime only, not persisted).
-Use model.preview before commit. E-SOLVE is NOT proof of inconsistency.
-solver.complete is false: moving-frame meridians and general non-eliminable
-closed blocks are not covered by the world-direction compiler. Do not claim
-universal coverage or retry constraint orders to hide an unsupported block.
-Definition.solution separates existence, uniqueness and cardinality from local
-mobility. "full" can have two isolated mirror solutions; "over" can be a
-consistent redundant system. existence="satisfied" means the stored witness was
-verified within floating-point tolerances, NOT an exact symbolic certificate.
-A failed candidate reports candidateSolution.consistency: "inconsistent" only for a proven conflict
-in the supported domain; E-SOLVE means "undetermined", never "no solution".
-Unresolved blocks can retain a verified witness without solving a new closure.
-Fixed-frame zero angles use a meridian plane AND its oriented half-space.
-No nonlinear iterative search or branch-combination enumeration was added.
-Muscles are stored as visual/topological links between existing points. They do
-not add a geometric equation or lock length merely by being drawn. Muscle distance/angle driving equations are not implemented; bone constraints
-still use the existing dimension/relation APIs. Do not claim that muscle
-constraints are supported. model.graph reports
-vertices, edges, connected components and cycleRank (E-V+C) as topology only;
-cycleRank is NOT a rigidity or DOF certificate. API: muscle.add(pointRefA,
-pointRefB), muscle.remove(pointRefA,pointRefB), model.graph; snapshot().muscles
-contains endpoint refs and derived current lengths; select using
-{t:"muscle",ref:[pointRefA,pointRefB]}. edit.delete removes only the link.
-line.info([pointRefA,pointRefB]) returns kind, vector, derived length,
-expression and drivingConstraints. model.graph.cycles exposes each chord
-as a signed sum of tree-edge vectors.
-These are vector identities, not additional driving constraints. tool.set accepts "bone",
-"muscle", "select" (legacy "draw" remains accepted).
-Relative definition may include solution.certificate (rigid-direction-blocks):
-seeds are signed-quotient direction edges; triangles and joins are replayable
-finite-fibre proofs, not additional dimensions or a closure-solving plan.
-A full structure can still have placement.dof=null and solver.complete=false:
-certifying a stored assembly does not certify solving a changed closure.
-Single-axis-frame-gauge discards only root-frame restrictions on one signed
-axis; it does not discard zero-angle dimensions attached to moving parents.
-Global least-movement optimality and arbitrary equivalent-system normalization
-are NOT certified by this version; do not present local projections as either.
+生产内核调用边界（先读，再调用）
+- 先查询 model.diagnostics：system 是原始类型化关系，equations 是本次求值后的方向行；
+  两者不能混淆。model.constraints 返回前者，存档不保存临时派生角。
+- definition 的 scope 为 relative-structure：mobility/dof 表示相对结构活动量；
+  placement 单独报告世界姿态。共同运动按已证明的运动纤维取商，不是统一减 3 或 6。
+  完全约束骨线纯黑，但刚性整体仍可移动。points[].worldFixed/frameFixed 是世界事实。
+- state=over 表示已证明的冗余，mobility 可同时为 under；有解、连续自由度、冗余和
+  离散唯一性分别读取，不互相替代。full 不意味着排除了镜像分支。
+- 当前判定包括有符号平行商、球面交纤维、开放投影及非极点母树坐标证书。
+  solution.certificate 给出证明域；未证明的块保留 dof=null 和 issues，不猜 full。
+  existence=satisfied 仅表示当前几何在浮点容差内满足原式，并非精确符号证明。
+- solver.complete=false：任意非可消闭合块的新目标、部分移动混合坐标架、自由长度与
+  距离/角的普遍耦合仍未完整求解。E-SOLVE 表示能力不足，不是无解；不能翻换选序掩盖。
+  E-CONFLICT 仅用于当前支持域内已证不相容；失败事务不改模型和撤销历史。
+- 长度、等长、两线角、零位角、兄弟距离、等角共用关系编译器。兄弟距离保留余弦
+  定理原式；等角保留有符号余弦等式。没有定值的等角组不能当作固定角尺寸。
+- 肌线连接已有点，仅为显示/拓扑边；画肌线不加方程。muscle.add/remove、model.graph、
+  line.info 可查询/操作。graph.cycles 给出树路径有符号和；cycleRank 不能判断刚性。
+  tool.set 接受 bone/muscle/select（旧 draw 兼容）。肌线驱动约束尚未实现。
+- 本轮没有添加非线性迭代、位姿组合枚举或当前位形 Jacobian 数值秩。
+  局部投影不代表已证明任意联动的全局最小移动；任意等价约束集的完整规范式尚未完成。
+- 使用 model.preview 后再提交。diagnostics.events 保留最近 64 次动作/错误，运行时有效。
 
 Poge3D · AI 调用规范 / Agent API
 
@@ -75,7 +48,12 @@ Poge3D · AI 调用规范 / Agent API
    snapshot().relations 列出显式两线角关系（含母子折角）；lines 是两条完整线引用，kind 是角的定义，value 是其弧度。
    type 为 parallel / perpendicular / angle，平行另有 side。按任一端查询，run(remove.action,...remove.args) 解除。
    点快照 equalLengths 给出同组其他线；退出一条线用 rel.detachLength，不删除整组。
-   dim.removeAngle(s,t) 解除两线角；rel.detachLength(s) 让这一条线退出等长组。等角尚未支持。
+   dim.removeAngle(s,t) 解除两线角；rel.detachLength(s) 让这一条线退出等长组。
+7. dim.setSibDist(aPoint,bPoint,d) 设置同母两子点距离，dim.removeSibDist(aPoint,bPoint) 解除。
+   rel.equalAngle(s,t,u,v) 设置两对骨线等角；rel.detachAngle(s,t) 让这一角退出组。
+   母子折角自动使用补角符号；零位线等角域尚未支持，会返回 E-UNSUPPORTED。
+   snapshot().siblingDistances / angleEqualities 列出原始关系和 remove.action/args。
+   新关系已接入 API、预览、拖动、冲突、存档及历史；面板尚无其专用编辑/标注入口。
 
 典型调用（P = window.Poge3D）：
   P.run("tool.set", "draw"); P.run("draw.start", [10,0,0]);

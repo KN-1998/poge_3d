@@ -17,12 +17,23 @@ const errors = {
   'E-NOTFOUND': '找不到目标，或标记已隐藏。', 'E-PRECOND': '当前状态无法执行此操作。',
   'E-NO-PARENT': '请从已有点开始画线。', 'E-FORMAT': '无法读取此骨架 JSON 文件。',
   'E-LABEL-DUP': '同一母点下已使用该名称。', 'E-UNSUPPORTED': '本版尚未实现这个动作。',
-  'E-CONFLICT': '当前求解未找到满足这些约束的结果。', 'E-CYCLE': '这会让算式互相依赖，无法闭合。',
+  'E-CONFLICT': '已证明这些约束或目标不相容，此次操作未提交。', 'E-CYCLE': '这会让算式互相依赖，无法闭合。',
   'E-SOLVE': '当前闭式求解未覆盖该组合；不是已证明的几何冲突。', 'E-INTERNAL': '执行出错。'
 };
 const constraintNames = { length: '长度', fold: '母子折角', zero: '零位线角', sibling: '兄弟夹角', space: '空间夹角' };
 const definitionNames = {empty:'空骨架', under:'不完全约束', full:'全约束', over:'过定义（冗余）', undetermined:'约束待判'};
 const conflictReasons = {
+  'distance-implied-by-lengths-and-angle':'距离已由定长和夹角确定',
+  'equal-angle-fixed-values':'等角关系已由相同的定值角确定',
+  'triangle-inequality':'距离不满足两臂长度的三角不等式',
+  'coupled-length-distance-block':'自由臂长与距离的耦合尚未覆盖',
+  'coupled-length-angle-block':'自由长度与角度的耦合尚未覆盖',
+  'shared-angle-placement-domain':'共享自由角的世界姿态维数尚未证明',
+  'moving-frame-coupled-block':'移动坐标架的耦合块尚未覆盖',
+  'polar-frame-domain':'极点处的坐标架自由度尚未证明',
+  'uncertified-reference-shape':'参考方向间的形状尚未获得独立性证明',
+  'distance-equation-residual':'重建坐标未满足原始距离方程',
+  'equal-angle-equation-residual':'重建坐标未满足原始等角方程',
   'relative-domain-not-certified':'此类坐标架约束的相对刚性尚未获得证明',
   'shared-length-dimensions':'等长组有多个相同的定长标注', 'implied-angle':'夹角已由同轴关系确定',
   'invariant-angle':'已有约束已确定该夹角', 'dependent-branch':'角度条件在当前解支不独立',
@@ -42,7 +53,7 @@ const conflictReasons = {
 function conflictText(result) {
   const params = result.params ?? {};
   if (params.reason==='muscle-constraints-not-implemented') return '肌线驱动约束尚未完成，此次操作未提交。';
-  const head = params.candidateState==='over' ? '此操作会造成过定义（冲突），未提交。' : errors[result.code] ?? result.code;
+  const head = errors[result.code] ?? result.code;
   const describe = p => {
     const notes = [];
     if (p.cycle?.length) notes.push([...p.cycle, p.cycle[0]].map(refPath).join(' → '));
@@ -51,6 +62,8 @@ function conflictText(result) {
     if (p.reason === 'fixed-length') notes.push(`目标距离 ${format(p.required)}，固定长度 ${format(p.available)}`);
     const constraints = p.constraints?.filter(c => c.kind !== 'length' || ['fixed-length', 'no-local-freedom','unequal-fixed-lengths','unequal-target-lengths'].includes(p.reason));
     if (constraints?.length) notes.push('相关尺寸：' + constraints.map(c => {
+      if (c.kind==='siblingDistance') return `兄弟距离（${c.refs.map(refPath).join('、')}） ${format(c.value)}`;
+      if (c.kind==='equalAngle') return `等角（${c.terms.map(t=>t.refs.map(refPath).join('–')).join(' = ')}）`;
       if (c.kind==='equalLength') return `等长（${c.refs.map(refPath).join('、')}）`;
       const refs = c.base ? `${refPath(c.ref)}–${refPath(c.base)}` : refPath(c.ref);
       return `${refs} ${constraintNames[c.kind]} ${c.kind === 'length' ? format(c.value) : degrees(c.value)}`;
@@ -318,7 +331,7 @@ function renderPanels() {
   $('definition').textContent = definitionNames[definition] + (definition==='empty' || dof===null ? '' : ` · ${dof} 个内部自由度`);
   const solutionText={one:'构型唯一',finite:'内部形状仅有离散可能；不据此宣称全局唯一',continuous:'存在连续可动范围',undetermined:'解集结构尚待判定'};
   $('definition').title = [`相对结构：${definitionNames[mobility]}`, `世界位姿自由度：${state.definition.placement.dof ?? "未判定"}（不等于内部变形）`, `方程：当前构型满足约束；${solutionText[solution.cardinality]}`, ...[...redundant,...issues].map(item=>
-    `${item.refs.map(refPath).join('、')}：${conflictReasons[item.reason]}`)].join('\n');
+    `${item.refs.map(refPath).join('、')}：${conflictReasons[item.reason] ?? item.reason}`)].join('\n');
   $('measurement').textContent = state.baseLength === null ? '未设基准长度' : `基准长度  ${format(state.baseLength)}`;
   // Keep rows attached across selection, so both clicks reach the same DOM target.
   const nextTreeKey = serialize(state.points.map(p => [p.ref, p.label]));

@@ -159,6 +159,107 @@ function directionEquations(doc) {
     ...(doc.pairs ?? [])].sort(orderPairs);
 }
 
+// Equality is a signed quotient of angle quantities, not a list of copied values.
+// sign=-1 means supplementary direction angles (mother/child labels use pi-a).
+const angleKey = lines => pairIds(...lines).join(':');
+function setAngleGroups(doc, groups) {
+  const graph=new Map(), terms=new Map(), zeros=new Set();
+  const put=t=>{const k=angleKey(t.lines);terms.set(k,{lines:pairIds(...t.lines)});if(!graph.has(k))graph.set(k,[]);return k;};
+  for(const g of groups) {
+    const first=g.terms[0]; if(!first) continue;
+    const a=put(first); if(g.zero) zeros.add(a);
+    for(const t of g.terms.slice(1)) {
+      const b=put(t), sign=first.sign*t.sign;
+      graph.get(a).push({key:b,sign});graph.get(b).push({key:a,sign});
+    }
+  }
+  const seen=new Map(), result=[];
+  for(const start of [...terms.keys()].sort((a,b)=>orderPairs(terms.get(a),terms.get(b)))) if(!seen.has(start)) {
+    const keys=[start]; seen.set(start,1); let zero=false;
+    for(const a of keys) {
+      zero ||= zeros.has(a);
+      for(const {key:b,sign} of graph.get(a)) {
+        const value=seen.get(a)*sign;
+        if(!seen.has(b)) {seen.set(b,value);keys.push(b);}
+        else if(seen.get(b)!==value) zero=true; // q=-q fixes the cosine to zero.
+      }
+    }
+    const entries=keys.map(k=>({...terms.get(k),sign:seen.get(k)})).sort(orderPairs);
+    if(entries.length>1 || zero) result.push({terms:entries,...(zero?{zero:true}:{})});
+  }
+  if(result.length) doc.equalAngles=result; else delete doc.equalAngles;
+}
+
+// One compiler feeds reconstruction, definition and diagnostics. Derived angular
+// targets are an evaluation of expressions, NEVER dimensions written to the file.
+function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(n=>[n.id,n]))), targets) {
+  const nodes=new Map(doc.nodes.map(n=>[n.id,n])), rows=new Map(), freeAngles=[], redundant=[], couplings=[];
+  let parameterRegular=true;
+  const length=id=>lengths.get(id)?.value ?? (targets && nodes.get(id).r.kind==='free'?
+    norm(sub(targets.get(id),targets.get(nodes.get(id).parent)??O)):nodes.get(id).r.value);
+  const fixedLength=id=>lengths.get(id)?.fixed ?? nodes.get(id).r.kind==='dim';
+  const put=(lines,angle,source,provisional=false)=>{
+    const key=angleKey(lines), old=rows.get(key);
+    if(provisional && pole(angle)) parameterRegular=false;
+    assert(!old || Math.abs(old.angle-angle)<=TOL, old?.provisional || provisional?'E-SOLVE':'E-CONFLICT',
+      {reason:old?.provisional || provisional?'coupled-length-angle-block':'inconsistent-equations',related:lines,sources:[old?.source,source],required:angle,available:old?.angle});
+    // Two defining equations collapsing to one angular target can still
+    // constrain free radial quantities. Never discard that remaining equation.
+    if(old && source==='sibling-distance' && (old.provisional || provisional))
+      couplings.push({reason:'coupled-length-angle-block',lines:pairIds(...lines)});
+    if(old && source==='sibling-distance' && !old.provisional && !provisional)
+      redundant.push({reason:'distance-implied-by-lengths-and-angle',lines:pairIds(...lines),excess:1});
+    if(!old) rows.set(key,{lines:pairIds(...lines),angle,source,provisional});
+  };
+  for(const row of directionEquations(doc)) put(row.lines,row.angle,'angle');
+  for(const {points,value} of doc.siblingDistances ?? []) {
+    const [a,b]=points.map(length), lo=Math.abs(a-b), hi=a+b, provisional=!points.every(fixedLength);
+    assert(value>=lo-TOL && value<=hi+TOL,provisional?'E-SOLVE':'E-CONFLICT',
+      {reason:provisional?'coupled-length-distance-block':'triangle-inequality',related:points,required:value,range:[lo,hi]});
+    put(points,Math.acos(clamp((a*a+b*b-value*value)/(2*a*b),-1,1)),'sibling-distance',provisional);
+  }
+  const frames=new Map([[0,doc.seedFrame ?? I]]);
+  for(const n of doc.nodes) if(n.id) frames.set(n.id,relative(frames.get(n.parent),n.a.value,n.b.value));
+  for(const group of doc.equalAngles ?? []) {
+    const pins=group.terms.flatMap(t=>{
+      const row=rows.get(angleKey(t.lines));return row?[{...row,value:t.sign===1?row.angle:PI-row.angle}]:[];
+    });
+    // With k independently fixed angle quantities, k-1 equality rows
+    // follow from their values. A signed odd cycle adds q=0 as one more row.
+    // Free/provisional targets are witnesses, never redundancy certificates.
+    if(pins.length>1 && pins.some(p=>p.provisional))
+      couplings.push({reason:'coupled-length-angle-block',lines:group.terms.flatMap(t=>t.lines)});
+    const fixed=pins.filter(p=>!p.provisional), excess=Math.max(0,fixed.length-1+(group.zero?1:0));
+    if(excess) redundant.push({reason:'equal-angle-fixed-values',lines:group.terms.flatMap(t=>t.lines),excess});
+    const first=group.terms[0], seed=siblingAngle(...first.lines.map(id=>frames.get(id)[2]));
+    const value=group.zero?PI/2:pins[0]?.value ?? (first.sign===1?seed:PI-seed);
+    for(const t of group.terms) put(t.lines,t.sign===1?value:PI-value,'equal-angle',pins.some(p=>p.provisional));
+    if(!pins.length && !group.zero) {
+      freeAngles.push(group);
+      // A free polar target can split a temporary signed-axis quotient. Its
+      // fixed-target fibre dimension cannot certify the varying-target system.
+      if(pole(value)) parameterRegular=false;
+    }
+  }
+  const compiledNodes=doc.nodes.map(n=>{
+    const row=n.id && rows.get(angleKey([n.parent,n.id]));
+    return row?{...n,a:param(row.angle,'dim')}:n;
+  });
+  const pairs=[...rows.values()].filter(r=>{
+    const [a,b]=r.lines;return nodes.get(a)?.parent!==b && nodes.get(b)?.parent!==a;
+  }).map(({lines,angle})=>({lines,angle})).sort(orderPairs);
+  return {document:{...doc,nodes:compiledNodes,pairs},rows:[...rows.values()].sort(orderPairs),freeAngles,redundant,couplings,parameterRegular,
+    // These rows preserve the defining equations independently of the witness.
+    equations:[
+      ...doc.nodes.filter(n=>n.id && n.r.kind==='dim').map(n=>({kind:'length',line:n.id,value:n.r.value})),
+      ...(doc.equalLengths??[]).map(lines=>({kind:'equal-length',lines})),
+      ...directionEquations(doc).map(({lines,angle})=>({kind:'dot',lines,value:Math.cos(angle)})),
+      ...doc.nodes.filter(n=>n.id && n.b.kind==='dim').map(n=>({kind:'meridian',line:n.id,parent:n.parent,value:n.b.value})),
+      ...(doc.siblingDistances??[]).map(({points,value})=>({kind:'distance',lines:points,value,
+        expression:'r[u]^2+r[v]^2-2*r[u]*r[v]*dot(u,v)=value^2'})),
+      ...(doc.equalAngles??[]).map(g=>({kind:'equal-angle',...g}))]};
+}
+
 // Compile a coordinate-free direction block by exact graph elimination.
 // Parallel edges are signed equalities; a simplicial vertex sees a fully known
 // neighbour shape. Its unit sphere meets affine dot-product planes. No search
@@ -518,12 +619,14 @@ function evaluate(model, continuity, targets, prefer) {
       assert(norm(sub(frame[2],mul(delta,1/r)))<=TOL,'E-CONFLICT',{node:n.id,reason:'fixed-direction'});
       proposed.set(n.id,frame);
     }
-    for (const {lines,angle} of directionEquations(model))
+    for (const {lines,angle} of directionEquations(compileConstraints(model,lengths,targets).document))
       assert(Math.abs(siblingAngle(...lines.map(id=>proposed.get(id)[2]))-angle)<=TOL,
         'E-CONFLICT',{reason:'incompatible-targets',related:lines});
   }
-  const program=sphereProgram(model,prefer), spheres=program && solveSpheres(program,model,continuity,prefer);
-  const {rows,bounds} = spheres ? {rows:new Map(),bounds:new Map()} : directionalRows(model,nodes,prefer);
+  const compiled=compileConstraints(model,lengths,targets), solveDoc=compiled.document;
+  const solveNodes=new Map(solveDoc.nodes.map(n=>[n.id,n]));
+  const program=sphereProgram(solveDoc,prefer), spheres=program && solveSpheres(program,solveDoc,continuity,prefer);
+  const {rows,bounds} = spheres ? {rows:new Map(),bounds:new Map()} : directionalRows(solveDoc,solveNodes,prefer);
   const equations = n => legacy ? n.angles ?? [] : rows.get(n.id) ?? [];
   for (const n of model.nodes) {
     const refs = equations(n).map(a => a.base);
@@ -552,7 +655,7 @@ function evaluate(model, continuity, targets, prefer) {
       const worldFrames=worldRows?.map(row=>[X,Y,local(parent.f,spheres.directions.get(row.base))]);
       const gate=program?.hemispheres.get(axis?.axis);
       const space = spheres ? angularSpace({...n,a:param(0),b:param(0)},worldRows,worldFrames,false,
-        gate?mul(local(parent.f,gate),axis.sign):null) : angularSpace(n,rels,frames,uncertain);
+        gate?mul(local(parent.f,gate),axis.sign):null) : angularSpace(solveNodes.get(n.id),rels,frames,uncertain);
       const range = bounds.get(n.id);
       assert(!range || range[0]<=range[1]+TOL,'E-CONFLICT',{node:n.id,reason:'disjoint-polar-bands',range});
       const polar = range ? clamp(n.a.value,...range) : n.a.value;
@@ -583,7 +686,11 @@ function evaluate(model, continuity, targets, prefer) {
           writeDirection(n,d);
         }
       }
-      const [a, b] = anglesOf(d, n.b.value);
+      // Already-satisfying directions keep their exact chart values. Repeated
+      // normalize/project/atan2 conversions must not drift an unrelated support.
+      const own=direction(n.a.value,n.b.value), unchanged=norm(sub(d,own))<=EPS;
+      if(unchanged) d=own;
+      const [a,b]=unchanged?[n.a.value,n.b.value]:anglesOf(d,n.b.value);
       const values = [rValue, n.a.kind === 'dim' ? n.a.value : a, n.b.kind === 'dim' ? n.b.value : b];
       const localFrame = relative(I, values[1], values[2]);
       assert(norm(sub(localFrame[2], d)) <= TOL && frames.every((f, i) =>
@@ -610,12 +717,26 @@ function evaluate(model, continuity, targets, prefer) {
     }
     assert(false, legacy ? 'E-CYCLE' : 'E-SOLVE', { reason: legacy ? 'dependency-cycle' : 'coupled-directions', cycle: [...seen.keys()].slice(seen.get(n.id)) });
   }
-  for (const {lines,angle} of model.pairs ?? []) {
+  for (const {lines,angle} of directionEquations(solveDoc)) {
     const [a,b]=lines.map(id => cache.get(id));
     const measured=siblingAngle(a.f[2],b.f[2]);
     assert(Math.abs(measured-angle)<=TOL,'E-SOLVE',{reason:'direction-check-failed',related:lines,required:angle,available:measured});
   }
+  // Acceptance always checks the defining equations, not just their evaluated
+  // angle targets. A stale compilation must never commit an invalid model.
+  for(const {points,value} of model.siblingDistances??[]) {
+    const actual=norm(sub(...points.map(id=>cache.get(id).p)));
+    assert(Math.abs(actual-value)<=TOL*Math.max(1,value),'E-SOLVE',
+      {reason:'distance-equation-residual',related:points,required:value,available:actual});
+  }
+  for(const group of model.equalAngles??[]) {
+    const cosine=t=>t.sign*dot(...t.lines.map(id=>cache.get(id).f[2]));
+    const value=group.zero?0:cosine(group.terms[0]);
+    for(const term of group.terms) assert(Math.abs(cosine(term)-value)<=TOL,'E-SOLVE',
+      {reason:'equal-angle-equation-residual',related:group.terms.flatMap(t=>t.lines)});
+  }
   const solved=new Map(model.nodes.map(n => [n.id, cache.get(n.id)]));
+  solved.compiled=compiled;
   if (spheres) {
     solved.sphere={program,...spheres};
     for (const e of solved.values()) if (e.n.id) {
@@ -707,6 +828,27 @@ function validateDocument(input) {
       return [...g];
     }));
   }
+  if(doc.siblingDistances!==undefined) {
+    assert(Array.isArray(doc.siblingDistances),'E-FORMAT',{slot:'siblingDistances'});
+    const seen=new Set();
+    clean.siblingDistances=doc.siblingDistances.map(r=>{
+      assert(Array.isArray(r?.points) && r.points.length===2 && r.points.every(id=>id && parents.has(id)) &&
+        r.points[0]!==r.points[1] && nodes.find(n=>n.id===r.points[0]).parent===nodes.find(n=>n.id===r.points[1]).parent &&
+        finite(r.value) && r.value>=EPS && !seen.has(angleKey(r.points)),'E-FORMAT',{slot:'siblingDistances'});
+      seen.add(angleKey(r.points));return {points:pairIds(...r.points),value:r.value};
+    }).sort((a,b)=>orderPairs({lines:a.points},{lines:b.points}));
+    if(!clean.siblingDistances.length) delete clean.siblingDistances;
+  }
+  if(doc.equalAngles!==undefined) {
+    assert(Array.isArray(doc.equalAngles),'E-FORMAT',{slot:'equalAngles'});
+    const groups=doc.equalAngles.map(g=>{
+      assert(Array.isArray(g?.terms) && g.terms.length>0 && (g.zero===undefined || g.zero===true),'E-FORMAT',{slot:'equalAngles'});
+      for(const t of g.terms) assert(Array.isArray(t?.lines) && t.lines.length===2 && t.lines.every(id=>id && parents.has(id)) &&
+        t.lines[0]!==t.lines[1] && (t.sign===1 || t.sign===-1),'E-FORMAT',{slot:'equalAngles'});
+      return {terms:g.terms.map(t=>({lines:pairIds(...t.lines),sign:t.sign})),...(g.zero?{zero:true}:{})};
+    });
+    setAngleGroups(clean,groups);
+  }
   if (doc.muscles !== undefined) {
     assert(doc.format===FORMAT && Array.isArray(doc.muscles),'E-FORMAT',{slot:'muscles'});
     const edges=new Set();
@@ -735,6 +877,16 @@ function components() {
   };
   return {find, join(a,b) { a=find(a); b=find(b); if (a===b) return false; parent.set(b,a); return true; }};
 }
+function lengthDefinition(doc, cache) {
+  let dof=0; const redundant=[];
+  for(const e of cache.values()) if(e.n.id && !e.fixedR && (!e.lengthGroup || e.lengthGroup[0]===e.n.id)) dof++;
+  for(const group of doc.equalLengths??[]) {
+    const dims=group.filter(id=>cache.get(id).n.r.kind==='dim');
+    if(dims.length>1) redundant.push({reason:'shared-length-dimensions',refs:dims.map(id=>cache.get(id).ref),excess:dims.length-1});
+  }
+  return {dof,redundant};
+}
+
 // A graph-elimination certificate counts continuous direction freedoms from
 // sphere (2), nonpolar circle (1), or a finite intersection (0). This is not
 // a Jacobian rank at the current pose. Fixedness propagates along the SAME plan.
@@ -742,12 +894,8 @@ function analyzeSpheres(doc, cache) {
   const {program,fixed}=cache.sphere, {plan,anchors,graph,groups,signed}=program;
   const refs=ids=>[...new Set(ids.map(id=>Math.abs(id)))].map(id=>cache.get(id).ref), redundant=[], issues=program.blocks.map(ids=>
     ({reason:'unreduced-angle-block',refs:refs(ids.flatMap(id=>groups.get(id)))}));
-  let lengthDof=0, angular=0;
-  for (const e of cache.values()) if (e.n.id && !e.fixedR && (!e.lengthGroup || e.lengthGroup[0]===e.n.id)) lengthDof++;
-  for (const group of doc.equalLengths ?? []) {
-    const dims=group.filter(id=>cache.get(id).n.r.kind==='dim');
-    if (dims.length>1) redundant.push({reason:'shared-length-dimensions',refs:refs(dims),excess:dims.length-1});
-  }
+  const length=lengthDefinition(doc,cache), lengthDof=length.dof;
+  redundant.push(...length.redundant); let angular=0;
   for (const ids of program.redundant) redundant.push({reason:'implied-angle',refs:refs(ids)});
   for (const {id,rows} of plan) {
     const space=cache.sphere.spaces.get(id);
@@ -785,190 +933,35 @@ function analyzeSpheres(doc, cache) {
   return {result:{state:redundant.length?'over':issues.length?'undetermined':mobility,mobility,dof,lengthDof,angularDof:exact?angular:null,redundant,issues},poses};
 }
 
+// World placement does not define structural rigidity. The frame-tree domain
+// has independent coordinate charts; a coupled moving-frame block has no such
+// product certificate and must not be counted by hand-written case branches.
 function analyzePlacement(doc, cache) {
-  if (cache.sphere) return analyzeSpheres(doc,cache);
-  const issues=[], redundant=[], parallel=components(), blocks=components(), rows=[], locked=new Set();
-  const key=(e,s)=>`${e.n.id}:${s}`, refs=ids=>ids.map(id=>cache.get(id).ref);
-  const free=(e,s)=>e.n[s].kind==='free', fixedPolar=e=>!free(e,'a') && pole(e.n.a.value);
-  let lengthDof=0, freeAngles=0;
-  for (const e of cache.values()) if (e.n.id) {
-    if (!e.fixedR && (!e.lengthGroup || e.lengthGroup[0]===e.n.id)) lengthDof++;
-    freeAngles+=Number(free(e,'a'))+Number(free(e,'b'));
-    if (fixedPolar(e)) parallel.join(e.n.id,e.n.parent);
-  }
-  for (const group of doc.equalLengths ?? []) {
-    const dims=group.filter(id=>!free(cache.get(id),'r'));
-    if (dims.length>1) redundant.push({reason:'shared-length-dimensions',refs:refs(dims),excess:dims.length-1});
-  }
-  // Each edge carries its equation type; a shared ancestor is never a variable of the angle.
-  const graph=directionGraph(doc,new Map(doc.nodes.map(n=>[n.id,n])));
-  let exact=true;
-  for (const [id,{base}] of graph.aliases) {
-    parallel.join(id,base);
-    const a=cache.get(id).values[1];
-    if (Math.min(a,PI-a)<=ANGLE) { exact=false; issues.push({reason:'polar-boundary',refs:refs([id,base])}); }
-    freeAngles-=2;
-  }
-  for (const ids of graph.redundant) redundant.push({reason:'implied-angle',refs:refs(ids)});
-  const seen=new Set(), pairs=graph.rows;
-  for (const {lines,angle} of [...pairs.filter(r=>pole(r.angle)),...pairs.filter(r=>!pole(r.angle))]) {
-    const ends=lines.map(id=>cache.get(id)), [l,r]=ends, same=l.n.parent===r.n.parent;
-    const axisPair=pairIds(...lines.map(parallel.find)).join(':');
-    if (pole(angle) ? !parallel.join(...lines) : seen.has(axisPair)) {
-      redundant.push({reason:'implied-angle',refs:refs(lines)}); continue;
+  if(cache.sphere) {
+    const analysis=analyzeSpheres(doc,cache);
+    if(cache.compiled.freeAngles.length) {
+      analysis.result.dof=null;analysis.result.angularDof=null;
+      analysis.result.mobility=analysis.result.lengthDof?'under':'undetermined';
+      analysis.result.state=analysis.result.redundant.length?'over':'undetermined';
+      analysis.result.issues.push({reason:'shared-angle-placement-domain',refs:[]});
+      for(const [id,pose] of analysis.poses) if(id) {pose.fixed=false;pose.frame=false;}
     }
-    if (!pole(angle)) seen.add(axisPair);
-    const vars=[];
-    const slot=(e,s)=>{ if (free(e,s)) vars.push(key(e,s)); };
-    let kind='space';
-    if (same && ends.some(fixedPolar)) {
-      kind='scalar'; slot(fixedPolar(l)?r:l,'a'); // angle to the parent's axis is a latitude
-    } else if (same && ends.every(e=>!free(e,'a'))) {
-      kind='scalar'; ends.forEach(e=>slot(e,'b')); // fixed nonpolar latitudes: finite phase differences
-    } else if (same && ends.every(e=>!free(e,'b')) && ends.filter(e=>free(e,'a')).length===1) {
-      const e=free(l,'a')?l:r, ref=e===l?r:l;
-      const db=Math.abs(e.n.b.value-ref.n.b.value), equator=ref.n.a.value===PI/2;
-      // A fixed meridian versus a fixed direction is one sinusoid in latitude.
-      // At its normal the dot product is identically zero, not a lock on latitude.
-      if (!equator || db!==PI/2 && db!==3*PI/2) {
-        slot(e,'a');
-        if (Math.abs(ref.n.a.value-PI/2)>ANGLE || Math.min(Math.abs(db-PI/2),Math.abs(db-3*PI/2))>ANGLE) kind='scalar';
-      }
-    } else {
-      let a=l,b=r;
-      while (a!==b) {
-        const left=a.ref.path.length>=b.ref.path.length, e=left?a:b;
-        slot(e,'a'); slot(e,'b'); if (left) a=cache.get(e.n.parent); else b=cache.get(e.n.parent);
-      }
-    }
-    if (!vars.length) { redundant.push({reason:'invariant-angle',refs:refs(lines)}); continue; }
-    for (const v of vars) blocks.join(vars[0],v);
-    rows.push({vars,ends,angle,lines,kind,same});
+    return analysis;
   }
-  const groups=new Map(), involved=new Set();
-  for (const row of rows) {
-    const id=blocks.find(row.vars[0]);
-    if (!groups.has(id)) groups.set(id,[]);
-    groups.get(id).push(row); row.vars.forEach(k=>involved.add(k));
+  const length=lengthDefinition(doc,cache), issues=[], poses=new Map([[0,{fixed:true,frame:true}]]);
+  const coupled=!!(doc.pairs?.length || doc.equalAngles?.length || doc.siblingDistances?.length);
+  const nonpolar=doc.nodes.every(n=>!n.id || n.a.kind==='free' || !pole(n.a.value));
+  const chart=!coupled && nonpolar;
+  const angularDof=chart?doc.nodes.filter(n=>n.id).reduce((sum,n)=>sum+Number(n.a.kind==='free')+Number(n.b.kind==='free'),0):null;
+  if(!chart) issues.push({reason:coupled?'moving-frame-coupled-block':'polar-frame-domain',refs:doc.nodes.filter(n=>n.id).map(n=>cache.get(n.id).ref)});
+  for(const e of cache.values()) if(e.n.id) {
+    const parent=poses.get(e.n.parent), frame=parent.frame && e.n.a.kind==='dim' && e.n.b.kind==='dim';
+    poses.set(e.n.id,{frame,fixed:parent.fixed && frame && e.fixedR});
   }
-  const parents=new Set(doc.nodes.map(n=>n.parent));
-  let angular=freeAngles-involved.size;
-  for (const group of groups.values()) {
-    const vertices=[...new Set(group.flatMap(r=>r.ends))], cols=new Set(group.flatMap(r=>r.vars));
-    const issue=(reason,ids=vertices.map(e=>e.n.id))=>issues.push({reason,refs:refs(ids)});
-    const bothFree=e=>free(e,'a') && free(e,'b'), sameParent=group.every(r=>r.same);
-    const nearPole=e=>Math.min(e.values[1],PI-e.values[1])<=ANGLE; // veto only; never proves a lock
-    let count=null, unknown='unreduced-angle-block';
-    if (group.every(r=>r.kind==='scalar')) {
-      // On the accepted branch a pin or phase difference has a finite set of roots.
-      // Connected offsets share one scalar; a cycle can select a discrete branch,
-      // so a cycle is not in itself proof of a redundant annotation.
-      const pins=group.filter(r=>r.vars.length===1).length;
-      count=pins?0:1;
-      if (group.length>cols.size-count) issue('dependent-branch');
-    } else if (sameParent && group.every(r=>pole(r.angle)) && vertices.every(bothFree)) {
-      // One shared axis. At a pole each member retains its independent zero-plane phase.
-      // Only the chart stratum is read here, never a tangent/rank. Avoid assigning a
-      // single local dimension across meeting strata with different dimensions.
-      if (vertices.some(nearPole)) unknown='polar-boundary'; else count=2;
-    } else if (!sameParent && vertices.every(e=>bothFree(e) && !parents.has(e.n.id)) && group.every(r=>!pole(r.angle))) {
-      // Independent nonpolar leaf charts can use world directions as coordinates.
-      // Each tree edge leaves one circle, independent of the ancestors' motion.
-      const forest=components();
-      if (vertices.some(nearPole)) unknown='polar-boundary';
-      else if (group.every(r=>forest.join(...r.lines))) count=cols.size-group.length;
-    } else if (sameParent && vertices.every(bothFree) && vertices.length>=4 &&
-        group.length===vertices.length*(vertices.length-1)/2 && group.every(r=>!pole(r.angle)) && !vertices.some(e=>nearPole(e) && parents.has(e.n.id))) {
-      // evaluate() verified every pair. Their complete Gram matrix fixes the
-      // shape up to O(3); two nonparallel axes leave three common rotations.
-      count=3;
-      // Extra dots can still distinguish mirror branches: not proof of redundancy.
-    } else if (sameParent) {
-      const loose=vertices.filter(e=>free(e,'a') || free(e,'b'));
-      if (loose.length===1 && bothFree(loose[0])) {
-        const e=loose[0], anchors=group.map(r=>r.ends.find(other=>other!==e));
-        const pin=group.find(r=>pole(r.angle));
-        // Fixed chart dimensions certify distinct unoriented axes without measuring
-        // a cross product. Ambiguous antipodal cases are not certificates.
-        const first=anchors[0].n, independent=anchors.some(({n})=>{
-          const db=Math.abs(n.b.value-first.b.value);
-          return Math.min(db,TAU-db,Math.abs(db-PI))>ANGLE ||
-            Math.abs(n.a.value-first.a.value)>ANGLE && Math.abs(n.a.value+first.a.value-PI)>ANGLE;
-        }); // polar anchors have already become scalar rows; don't use their azimuth
-        if (group.length===1 && !pin) count=1;
-        else if (pin || independent && !anchors.some(fixedPolar)) {
-          // At a chart pole the direction is fixed but its zero plane can still rotate.
-          if (!nearPole(e)) count=0;
-          else unknown='polar-boundary';
-          if (pin) for (const r of group) if (r!==pin) redundant.push({reason:'implied-angle',refs:refs(r.lines)});
-          if (!pin && group.length>2) issue('dependent-branch');
-        }
-      } else if (group.every(r=>!pole(r.angle))) {
-        // Peel a free direction: one neighbour gives a circle; two neighbours with
-        // a fixed nonpolar edge give a finite intersection, even at tangency.
-        const adj=new Map(vertices.map(e=>[e,new Set()])), queue=[...vertices];
-        for (const {ends:[a,b]} of group) { adj.get(a).add(b); adj.get(b).add(a); }
-        let extra=0;
-        const spherical=loose.length===vertices.length && loose.every(bothFree);
-        const polar=vertices.filter(nearPole).length;
-        // Remove a leaf of a spherical tree: its angle to its sole neighbour
-        // leaves one circle. One fixed root removes only the common axis DOFs.
-        if (!polar && group.length===vertices.length-1 && loose.every(bothFree) && vertices.length-loose.length<=1)
-          count=group.length+(spherical?2:0);
-        for (let i=0;count===null && i<queue.length && adj.size>2;i++) {
-          const e=queue[i], edges=adj.get(e);
-          if (!edges || !bothFree(e) || nearPole(e) && !spherical) continue;
-          const [a,b]=edges;
-          if (edges.size>2 || (b && !adj.get(a).has(b))) continue;
-          if (!b) extra++;
-          adj.delete(e); for (const v of edges) { adj.get(v).delete(e); queue.push(v); }
-        }
-        if (adj.size===2) {
-          const base=[...adj.keys()];
-          if (spherical) { if (polar<=1) count=3+extra; else unknown='polar-boundary'; }
-          else if (base.some(e=>free(e,'a') && !free(e,'b')) && base.some(e=>!free(e,'a') && !fixedPolar(e) && free(e,'b'))) count=1+extra;
-        }
-      }
-    }
-    if (count===null) {
-      exact=false;
-      issue(unknown);
-    } else {
-      angular+=count;
-      if (!count) for (const v of cols) locked.add(v);
-    }
-  }
-  const certainFree=lengthDof+angular;
-  const dof=exact?lengthDof+angular:null;
-  const mobility=certainFree?'under':exact?'full':'undetermined';
-  const state=cache.size<=1?'empty':redundant.length?'over':issues.length?'undetermined':mobility;
-  const result={state,mobility,dof,lengthDof,angularDof:exact?angular:null,redundant,issues};
-  // A line needs both endpoints fixed; a descendant may additionally need its parent's twist.
-  const poses=new Map(), children=new Map(), members=new Map(), axes=new Set(), queue=[];
-  const fixed=(e,s)=>e.n[s].kind==='dim' || locked.has(key(e,s));
-  const append=(map,k,e)=>{ if (!map.has(k)) map.set(k,[]); map.get(k).push(e); };
-  for (const e of cache.values()) if (e.n.id) {
-    if (fixed(e,'a') && pole(e.values[1])) parallel.join(e.n.id,e.n.parent);
-    append(children,e.n.parent,e);
-  }
-  for (const e of cache.values()) {
-    append(members,parallel.find(e.n.id),e);
-    poses.set(e.n.id,{frame:!e.n.id,fixed:!e.n.id}); queue.push(e);
-  }
-  // AUDIT-D2: propagate fixed-axis/frame facts by revisiting nodes; no pose trials.
-  for (let i=0;i<queue.length;i++) {
-    const e=queue[i], n=e.n, axis=parallel.find(n.id), pose=poses.get(n.id);
-    const base=!n.id || poses.get(n.parent).frame;
-    if (!axes.has(axis) && base && (!n.id || fixed(e,'a') && fixed(e,'b'))) {
-      axes.add(axis); for (const other of members.get(axis)) queue.push(other);
-    }
-    if (!pose.frame && base && axes.has(axis) && (Math.sin(e.values[1])>ANGLE || fixed(e,'b'))) {
-      pose.frame=true; for (const child of children.get(n.id) ?? []) queue.push(child);
-    }
-  }
-  for (const e of cache.values()) if (e.n.id)
-    poses.get(e.n.id).fixed=poses.get(e.n.parent).fixed && axes.has(parallel.find(e.n.id)) && e.fixedR;
-  return {result,poses};
+  const dof=angularDof===null?null:length.dof+angularDof;
+  const mobility=dof===0?'full':dof>0 || length.dof?'under':'undetermined';
+  return {result:{state:length.redundant.length?'over':mobility,mobility,dof,lengthDof:length.dof,angularDof,
+    redundant:length.redundant,issues},poses};
 }
 
 // Finite-fibre certificates for non-chordal direction blocks. A single
@@ -1014,47 +1007,133 @@ function directionClosure(program) {
     vertices:[...result].sort((a,b)=>a-b),complete:false} : null;
 }
 
-// Structural rigidity is defined modulo a common rigid motion, NOT by world
-// endpoint coordinates. Analyze the intrinsic direction graph, with the same
-// signed parallel quotient and simplicial elimination used by the solver.
-// Removing frame dimensions is a relaxation: rigidity of that graph is a proof,
-// but flexibility of the relaxation is not a proof for a frame-constrained model.
+// Project a sphere-constraint graph without trying coordinate candidates. A
+// simplicial star has a fixed neighbour Gram matrix and a finite fibre. A
+// degree-two open star projects onto an OPEN feasible region exactly when its
+// spherical-triangle discriminant is positive. That is an analytic fibre
+// certificate, not a numerical Jacobian rank or Maxwell edge count. At a
+// boundary without a fixed neighbour shape this rule deliberately proves nothing.
+function directionFibres(program, cache) {
+  const ids=[...program.groups.keys()].filter(id=>program.groups.get(id).some(k=>k>0));
+  const graph=new Map(ids.map(id=>[id,new Set([...program.graph.get(id).keys()].filter(k=>ids.includes(k)))]));
+  const axis=id=>{
+    const member=program.groups.get(id).find(k=>k>0), sign=program.signed.get(member).sign;
+    return mul(cache.get(member).f[2],sign);
+  };
+  const steps=[], queue=[...ids]; let dimensions=0, parameterRegular=cache.compiled.parameterRegular;
+  for(let i=0;i<queue.length;i++) {
+    const id=queue[i], links=graph.get(id);if(!links)continue;
+    const peers=[...links], clique=peers.every((a,i)=>peers.every((b,j)=>j<=i || graph.get(a).has(b)));
+    let discriminant=null;
+    if(peers.length===2) discriminant=dot(axis(id),cross(...peers.map(axis)))**2;
+    const open=peers.length===2 && discriminant>ANGLE**2;
+    if(!clique && !open) continue;
+    const fibre=Math.max(0,2-peers.length);
+    steps.push({axis:id,references:peers.sort((a,b)=>a-b),dimension:fibre,
+      proof:peers.length<2?'sphere-fibre':clique?'fixed-neighbour-gram':'open-triangle-projection',
+      ...(discriminant!==null?{discriminant}:{})});
+    parameterRegular &&= peers.length<2 || peers.length===2 && open;
+    dimensions+=fibre;graph.delete(id);
+    for(const peer of peers) {graph.get(peer).delete(id);queue.push(peer);}
+  }
+  if(graph.size) return null;
+  const orbit=ids.length>1?3:ids.length?2:0;
+  return {kind:'spherical-fibre-certificate',dimension:Math.max(0,dimensions-orbit),
+    rotationOrbit:orbit,parameterRegular,steps,vertices:ids,domain:'certified-fibre-neighbourhood'};
+}
+
+// An open bone tree is a product of polar/meridian charts. With a single root
+// arm its orientation is common motion; the phases of its first children have
+// one shared clock gauge. Deeper phases are intrinsic. A fixed first-child
+// meridian removes that clock gauge, NOT an additional internal shape freedom.
+function frameTreeFibres(doc, cache) {
+  if(doc.pairs?.length || doc.siblingDistances?.length || doc.equalAngles?.length) return null;
+  const bones=doc.nodes.filter(n=>n.id), roots=bones.filter(n=>!n.parent);
+  if(roots.length!==1 || bones.some(n=>n.parent && Math.sin(n.a.value)<=ANGLE)) return null;
+  const root=roots[0], first=bones.filter(n=>n.parent===root.id);
+  const clock=first.length && first.every(n=>n.b.kind==='free')?1:0;
+  const dimensions=bones.filter(n=>n.parent).reduce((sum,n)=>sum+Number(n.a.kind==='free')+Number(n.b.kind==='free'),0)-clock;
+  return {kind:'relative-frame-tree',dimension:dimensions,clockGauge:clock,root:root.id,
+    vertices:bones.map(n=>n.id),domain:'nonpolar-tree-charts'};
+}
+
+// Quotient only common rigid motions that actually preserve the world rows.
+// In the one-world-axis domain the unknown is w=R^T*z on a unit sphere; every
+// world row is an affine plane w.u=cos(gamma). A fixed bone axis leaves a circle
+// subgroup; a nonconstant sinusoid either cuts it to finitely many rotations or
+// leaves it intact. No Jacobian at the current pose is used.
+function commonRigidFreedom(program, cache) {
+  const bones=[...program.groups.keys()].filter(id=>program.groups.get(id).some(k=>k>0));
+  if(!bones.length) return 0;
+  const boneAxis=id=>{
+    const member=program.groups.get(id).find(k=>k>0);
+    return mul(cache.get(member).f[2],program.signed.get(member).sign);
+  };
+  const pinned=bones.filter(id=>program.anchors.has(id)), stabilizer=bones.length===1?1:0;
+  const rows=[];
+  for(const [base,normal] of program.anchors) for(const [id,row] of program.graph.get(base)??[])
+    if(bones.includes(id) && !program.anchors.has(id)) rows.push({id,normal,angle:row.angle});
+  if(pinned.length) {
+    const axis=boneAxis(pinned[0]);
+    if(pinned.some(id=>norm(cross(axis,boneAxis(id)))>ANGLE)) return 0;
+    const cut=rows.some(r=>norm(cross(axis,r.normal))*norm(cross(axis,boneAxis(r.id)))>ANGLE);
+    return Math.max(0,(cut?0:1)-stabilizer);
+  }
+  if(!rows.length) return 3-stabilizer;
+  const axis=rows[0].normal;
+  if(rows.some(r=>norm(cross(axis,r.normal))>ANGLE)) return null;
+  const constraints=rows.map(r=>({base:r.id,angle:dot(axis,r.normal)<0?PI-r.angle:r.angle}));
+  const frames=rows.map(r=>[X,Y,boneAxis(r.id)]);
+  const space=angularSpace({id:0,a:param(0),b:param(0)},constraints,frames,false);
+  // Coincidence of otherwise distinct moving rays is not an equation. At
+  // that chart boundary a larger stabilizer is not proof of a rigid shape.
+  if(space.dof>0 && new Set(rows.map(r=>r.id)).size>1) return null;
+  return 1+space.dof-stabilizer;
+}
+
 function relativeDefinition(doc, cache, placement) {
-  const bones=doc.nodes.filter(n=>n.id), lengthDof=placement.lengthDof;
+  const bones=doc.nodes.filter(n=>n.id), lengthDof=placement.lengthDof, compiled=cache.compiled;
   let angularDof=null, proof='relative-domain-not-certified', issues=[], certificate;
-  if (!bones.length) angularDof=0;
-  else if (placement.dof===0) { angularDof=0; proof='world-rigidity-implies-relative-rigidity'; }
+  if(!bones.length) angularDof=0;
+  else if(placement.dof===0 && !compiled.freeAngles.length && !compiled.rows.some(r=>r.provisional)) {angularDof=0;proof='world-rigidity-implies-relative-rigidity';}
   else {
-    const relaxed={...doc,nodes:doc.nodes.map(n=>!n.id || n.parent ? n :
-      {...n,a:param(n.a.value),b:param(n.b.value)})};
-    const program=sphereProgram(relaxed);
-    if (program && !program.unresolved.length) {
-      const axes=[...program.groups.values()].filter(ids=>ids.some(id=>id>0)).length;
-      // One signed axis has an SO(2) stabilizer: its orbit is 2D, not 3D.
-      // Distinct independent axes have a 3D generic orbit. A certified rigid
-      // graph cannot reach rank one: its nonpolar edges prevent that collapse.
-      const orbit=axes>1?3:axes?2:0;
-      const relaxedDof=program.plan.reduce((n,p)=>n+Math.max(0,2-p.rows.length),0)-orbit;
-      // Only exact elimination counts topology here. Internal a/b dimensions
-      // remain in the document; moving-parent meridians stop this certificate.
-      if (!program.unresolved.length && relaxedDof>=0) {
-        angularDof=relaxedDof; proof='intrinsic-sphere-graph-quotient';
+    const program=cache.sphere?.program;
+    if(program && placement.angularDof!==null && !compiled.freeAngles.length && !compiled.rows.some(r=>r.provisional)) {
+      const common=commonRigidFreedom(program,cache);
+      if(common!==null && placement.angularDof>=common) {
+        angularDof=placement.angularDof-common;proof='world-fibres-modulo-common-motion';
+        certificate={kind:'common-motion-quotient',worldDimension:placement.angularDof,commonMotion:common};
       }
     }
-    if (angularDof===null && program && (certificate=directionClosure(program))) {
-      angularDof=0; proof='intrinsic-rigid-block-closure';
+    // Invariant direction rows have no world-frame support. They can be
+    // projected directly even when the reconstruction plan has a closed core.
+    const invariant=doc.nodes.every(n=>!n.id || n.parent || n.a.kind==='free' && n.b.kind==='free');
+    if(angularDof===null && program && invariant) {
+      certificate=directionFibres(program,cache);
+      if(certificate) {
+        const variableTargets=compiled.freeAngles.length || compiled.rows.some(r=>r.provisional);
+        if(!variableTargets || certificate.parameterRegular) {
+          angularDof=certificate.dimension+compiled.freeAngles.length;
+          proof='intrinsic-spherical-fibres';
+        }
+      }
+      if(angularDof===null && !compiled.freeAngles.length && !compiled.rows.some(r=>r.provisional) && (certificate=directionClosure(program))) {
+        angularDof=0;proof='intrinsic-rigid-block-closure';
+      }
+    } else if(angularDof===null && !program && (certificate=frameTreeFibres(doc,cache))) {
+      angularDof=certificate.dimension;proof='intrinsic-frame-tree';
     }
-    if (angularDof===null) issues=[{reason:proof,refs:bones.map(n=>cache.get(n.id).ref)}];
+    if(angularDof===null) issues=[{reason:proof,refs:bones.map(n=>cache.get(n.id).ref)}];
   }
   const dof=angularDof===null?null:lengthDof+angularDof;
   const mobility=dof===0?'full':dof>0 || lengthDof>0?'under':'undetermined';
   const redundant=placement.redundant;
   const state=!bones.length?'empty':redundant.length?'over':mobility;
-  // Full means no continuous internal deformation. It is NOT a declaration
-  // that all disconnected mirror assemblies are the same global solution.
-  const solution={existence:'satisfied',consistency:'consistent',
-    uniqueness:placement.solution.uniqueness==='unique'?'unique':dof>0?'multiple':'undetermined',
-    cardinality:placement.solution.uniqueness==='unique'?'one':dof===null?'undetermined':dof>0?'continuous':'finite',
+  // A ray or a fixed pair has exactly one relative shape. A larger finite
+  // direction assembly need not have one SO(3) orbit (mirror branches remain).
+  const unique=dof===0 && (bones.length<=2 || placement.solution.uniqueness==='unique' || certificate?.kind==='relative-frame-tree');
+  const solution={existence:'satisfied',consistency:'consistent',uniqueness:unique?'unique':dof>0?'multiple':'undetermined',
+    cardinality:unique?'one':dof===null?'undetermined':dof>0?'continuous':'finite',
     proof,equivalence:'common-rigid-motion',...(certificate?{certificate}:{})};
   return {state,mobility,dof,lengthDof,angularDof,redundant,issues,solution,
     equation:'consistent',scope:'relative-structure',placement};
@@ -1093,6 +1172,9 @@ function describeConflict(doc, error) {
   if (node) { related.add(node.id); for (const rel of node.angles ?? []) related.add(rel.base); }
   for (const id of source.related ?? []) related.add(id);
   for (const row of doc.pairs ?? []) if (row.lines.some(id=>related.has(id))) row.lines.forEach(id=>related.add(id));
+  for(const r of doc.siblingDistances??[]) if(r.points.some(id=>related.has(id))) r.points.forEach(id=>related.add(id));
+  for(const g of doc.equalAngles??[]) if(g.terms.some(t=>t.lines.some(id=>related.has(id))))
+    g.terms.forEach(t=>t.lines.forEach(id=>related.add(id)));
   const groups=(doc.equalLengths ?? []).filter(g=>g.some(id=>related.has(id)));
   for (const g of groups) g.forEach(id=>related.add(id));
   const constraints = [...related].flatMap(id => {
@@ -1107,6 +1189,10 @@ function describeConflict(doc, error) {
   for (const {lines:[a,b],angle} of doc.pairs ?? []) if (related.has(a) && related.has(b))
     constraints.push({kind:nodes.get(a).parent===nodes.get(b).parent?'sibling':'space',ref:ref(a),base:ref(b),value:angle});
   for (const g of groups) constraints.push({kind:"equalLength",refs:g.map(ref)});
+  for(const r of doc.siblingDistances??[]) if(r.points.some(id=>related.has(id)))
+    constraints.push({kind:'siblingDistance',refs:r.points.map(ref),value:r.value});
+  for(const g of doc.equalAngles??[]) if(g.terms.some(t=>t.lines.some(id=>related.has(id))))
+    constraints.push({kind:'equalAngle',terms:g.terms.map(t=>({refs:t.lines.map(ref),sign:t.sign})),...(g.zero?{zero:true}:{})});
   return { ...source, ...(node ? { ref: ref(node.id) } : {}), ...(source.cycle ? { cycle: source.cycle.map(ref) } : {}), constraints };
 }
 
@@ -1134,9 +1220,24 @@ function createWorkbench() {
   const definition=(doc=model, solved=cache)=>{
     if (!analyses.has(solved)) {
       const analysis=analyzePlacement(doc,solved);
+      for(const {lines,...proof} of solved.compiled.redundant)
+        analysis.result.redundant.push({...proof,refs:[...new Set(lines)].map(id=>solved.get(id).ref)});
+      if(analysis.result.redundant.length) analysis.result.state='over';
       analysis.result.solution=solutionCertificate(doc,solved,analysis.result);
       analysis.result.equation='consistent'; // only verified accepted models reach this query
       analysis.result=relativeDefinition(doc,solved,analysis.result);
+      if(solved.compiled.couplings.length) {
+        // The angular witness is valid, but a residual equation couples radial
+        // variables. Its dimension has not been certified by this compiler.
+        const issues=solved.compiled.couplings.map(({lines,reason})=>({reason,
+          refs:[...new Set(lines)].map(id=>solved.get(id).ref)}));
+        for(const result of [analysis.result,analysis.result.placement]) {
+          Object.assign(result,{dof:null,lengthDof:null,angularDof:null,mobility:'undetermined',
+            state:result.redundant.length?'over':'undetermined',issues:[...result.issues,...issues]});
+          Object.assign(result.solution,{uniqueness:'undetermined',cardinality:'undetermined',proof:'coupled-length-domain-not-certified'});
+          delete result.solution.certificate;
+        }
+      }
       analyses.set(solved,analysis);
     }
     return analyses.get(solved);
@@ -1331,6 +1432,38 @@ function createWorkbench() {
     setPairs(draft,[...(draft.pairs ?? []).filter(r=>r.lines[0]!==lines[0] || r.lines[1]!==lines[1]),{lines,angle:v}]);
     return {prefer:{first:a.n.id,lines},data:{kind}};
   }
+  command('dim.setSibDist',(draft,aRef,bRef,value)=>{
+    const [a,b]=[aRef,bRef].map(get);
+    assert(a!==b && a.n.id && b.n.id && a.n.parent===b.n.parent,'E-PRECOND',{need:'same-mother-points'});
+    assert(finite(value) && value>=EPS,'E-RANGE',{slot:'distance'});
+    const points=pairIds(a.n.id,b.n.id), key=angleKey(points);
+    draft.siblingDistances=[...(draft.siblingDistances??[]).filter(r=>angleKey(r.points)!==key),{points,value}]
+      .sort((a,b)=>orderPairs({lines:a.points},{lines:b.points}));
+    return {prefer:{first:a.n.id,lines:points},data:{points,value}};
+  });
+  command('dim.removeSibDist',(draft,aRef,bRef)=>{
+    const ids=[aRef,bRef].map(r=>get(r).n.id), key=angleKey(ids);
+    assert(draft.siblingDistances?.some(r=>angleKey(r.points)===key),'E-PRECOND',{need:'sibling-distance'});
+    draft.siblingDistances=draft.siblingDistances.filter(r=>angleKey(r.points)!==key);
+    if(!draft.siblingDistances.length) delete draft.siblingDistances;
+    return {};
+  });
+  const angleTerm=(first,second)=>{
+    const pair=anglePair(first,second);
+    assert(pair.kind!=='zero','E-UNSUPPORTED',{reason:'meridian-angle-equality-domain'});
+    return {lines:pair.child?pairIds(pair.child.n.parent,pair.child.n.id):pair.lines,sign:pair.kind==='fold'?-1:1};
+  };
+  command('rel.equalAngle',(draft,a,b,c,d)=>{
+    const terms=[angleTerm(a,b),angleTerm(c,d)];
+    setAngleGroups(draft,[...(draft.equalAngles??[]),{terms}]);
+    return {data:{terms}};
+  });
+  command('rel.detachAngle',(draft,a,b)=>{
+    const term=angleTerm(a,b), key=angleKey(term.lines);
+    assert(draft.equalAngles?.some(g=>g.terms.some(t=>angleKey(t.lines)===key)),'E-PRECOND',{need:'equal-angle-group'});
+    setAngleGroups(draft,draft.equalAngles.map(g=>({...g,terms:g.terms.filter(t=>angleKey(t.lines)!==key)})));
+    return {};
+  });
   command('dim.setAngle',setAngle);
   function orient(draft, first, second, angle) {
     const a=segment(first), b=segment(second), pair=anglePair(first,second);
@@ -1375,6 +1508,11 @@ function createWorkbench() {
     draft.nodes = draft.nodes.filter(n => !deleted.has(n.id));
     setPairs(draft,(draft.pairs ?? []).filter(r=>!r.lines.some(id=>deleted.has(id))));
     setGroups(draft,(draft.equalLengths ?? []).map(g=>g.filter(id=>!deleted.has(id))));
+    setAngleGroups(draft,(draft.equalAngles??[]).map(g=>({...g,terms:g.terms.filter(t=>!t.lines.some(id=>deleted.has(id)))})));
+    if(draft.siblingDistances) {
+      draft.siblingDistances=draft.siblingDistances.filter(r=>!r.points.some(id=>deleted.has(id)));
+      if(!draft.siblingDistances.length) delete draft.siblingDistances;
+    }
     if (draft.muscles) {
       draft.muscles=draft.muscles.filter(edge=>edge.every(id=>!deleted.has(id)));
       if (!draft.muscles.length) delete draft.muscles;
@@ -1471,7 +1609,8 @@ function createWorkbench() {
       return { entry, position: solved.get(entry.n.id).p, solved };
     }
     const drive=selectionRoots(entries)[0].n.id, prefer={drive};
-    const poses=model.pairs?.length ? evaluate(model,null,null,prefer) : cache;
+    const relational=!!(model.pairs?.length || model.siblingDistances?.length || model.equalAngles?.length);
+    const poses=relational?evaluate(model,null,null,prefer):cache;
     const { entry, d, rAt, parent } = moveTarget(entries, to, poses), start = entry.localFrame[2];
     const positionOf = v => {
       const p = add(parent.p, world(parent.f, mul(v, rAt(v))));
@@ -1482,7 +1621,7 @@ function createWorkbench() {
       draft ??= structuredClone(model);
       for (const n of draft.nodes) if (entry.lengthGroup.includes(n.id)) n.r=param(rAt(d));
     }
-    const linked = !!entry.lengthGroup || (norm(sub(d, start))>EPS && !!model.pairs?.length);
+    const linked=!!entry.lengthGroup || relational && (norm(sub(d,start))>EPS || Math.abs(rAt(d)-entry.values[0])>EPS);
     if (!linked) {
       if (draft) writeMove(withDraft(draft, entry), entry, d, rAt(d));
       return { entry, position: positionOf(d) };
@@ -1539,7 +1678,9 @@ function createWorkbench() {
   actions.set('edit.relabel', actions.get('label.rename'));
   command('file.open', (_, input) => ({ document: validateDocument(input), reset: true }));
   command('file.new', () => ({ document: empty(), reset: true }));
-  bind('file.save', 'query', () => serialize(model, null, 2));
+  bind('file.save', 'query', () => serialize(Object.fromEntries(
+    ['format','nextId','nodes','seedFrame','pairs','equalLengths','siblingDistances','equalAngles','muscles']
+      .filter(key=>model[key]!==undefined).map(key=>[key,model[key]])),null,2));
   bind('model.rootFrame', 'query', () => {
     function triad(first, second) {
       if (norm(first) < EPS || norm(second) < EPS) return null;
@@ -1638,8 +1779,7 @@ function createWorkbench() {
   });
   actions.set('draw.connect', actions.get('muscle.add'));
   actions.set('edit.disconnect', actions.get('muscle.remove'));
-  unsupported('rel.equalAngle', 'coupled-angle-equation-not-implemented');
-  unsupported('dim.setSibDist rel.add merge.do merge.undo fix.set fix.clear edit.reparent edit.mirror edit.rotateCopy', 'constraint-or-structure-not-implemented');
+  unsupported('rel.add merge.do merge.undo fix.set fix.clear edit.reparent edit.mirror edit.rotateCopy', 'constraint-or-structure-not-implemented');
   unsupported('prompt.accept prompt.dismiss', 'suggestions-not-implemented');
   unsupported('draw.arc face.create face.auto face.select edge.split point.materialize file.export', 'future-block');
 
@@ -1681,7 +1821,7 @@ function createWorkbench() {
       next = change.document ?? draft;
       if (!change.reset && !change.solved && serialize(next)===serialize(model)) return {change,next:model,changed:false,solved:cache};
       let solved = change.solved ?? evaluate(next, change.reset ? null : {cache}, null, change.prefer);
-      if (next.pairs?.length && !change.reset) {
+      if ((next.pairs?.length || next.siblingDistances?.length || next.equalAngles?.length) && !change.reset) {
         // Only independent slot values / branch seeds survive the transaction; never a pivot graph.
         for (const e of solved.values()) if (e.n.id && norm(sub(e.localFrame[2],direction(e.n.a.value,e.n.b.value)))>EPS)
           writeDirection(e.n,e.localFrame[2]);
@@ -1724,9 +1864,10 @@ function createWorkbench() {
       links:links.map(({kind,ids})=>({kind,points:ids.map(id=>cache.get(id).ref)}))};
   });
   bind('model.definition','query',()=>definition().result);
+  bind('model.constraints','query',()=>structuredClone(cache.compiled.equations));
   bind('model.diagnostics','query',()=>{
     const program=cache.sphere?.program ?? sphereProgram(model);
-    return {equationScope:'world-directions-only',equations:directionEquations(model),definition:definition().result,
+    return {equationScope:'compiled-relations',equations:directionEquations(cache.compiled.document),system:cache.compiled.equations,definition:definition().result,
       solver:{domain:program?'world-dot-products':'relative-frame',complete:false,
         unresolved:program?.unresolved ?? null, blocks:program?.blocks ?? null,
         elimination:program?.plan.map(({id,rows})=>({axis:id,references:rows.map(r=>r.base)})) ?? null},
@@ -1816,7 +1957,13 @@ function createWorkbench() {
       freedom: e.n.id ? { direction: e.localDof ?? e.dof, length: !e.fixedR } : null, fixed: poses.get(e.n.id).fixed || result.mobility==='full', worldFixed:poses.get(e.n.id).fixed, frameFixed:poses.get(e.n.id).frame,
       marker: display.rightAngle && rightAngle(e.n) ? marker(e) : null }));
     const muscles=(model.muscles??[]).map(ids=>({refs:ids.map(id=>cache.get(id).ref),length:norm(sub(cache.get(ids[0]).p,cache.get(ids[1]).p))}));
-    return structuredClone({ points, relations, muscles, definition:result, baseLength: cache.get(1)?.n.r.kind === 'dim' ? cache.get(1).n.r.value : null,
+    const siblingDistances=(model.siblingDistances??[]).map(r=>({points:r.points.map(id=>cache.get(id).ref),value:r.value,
+      remove:{action:'dim.removeSibDist',args:r.points.map(id=>cache.get(id).ref)}}));
+    const angleEqualities=(model.equalAngles??[]).map(g=>({terms:g.terms.map(t=>{
+      const lines=t.lines.map(id=>segRef(cache.get(id)));
+      return {lines,sign:t.sign,remove:{action:'rel.detachAngle',args:lines}};
+    }),...(g.zero?{zero:true}:{})}));
+    return structuredClone({ points, relations, muscles, siblingDistances, angleEqualities, definition:result, baseLength: cache.get(1)?.n.r.kind === 'dim' ? cache.get(1).n.r.value : null,
       view: { ...view, target: cache.get(view.target)?.ref ?? null }, display, selection, selectionScope, tool, settings,
       history: { undo: undo.length, redo: redo.length }, viewport });
   }

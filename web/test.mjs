@@ -4,12 +4,13 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
-const files=['contract-checks.mjs','interaction-checks.mjs','oracle-checks.mjs'];
+const files=['contract-checks.mjs','interaction-checks.mjs','oracle-checks.mjs','kernel-refactor-checks.mjs'];
 const hash=file=>createHash('sha256').update(readFileSync(new URL(file,import.meta.url))).digest('hex');
 const report={baseline:{engineSha256:hash('./engine.js'),htmlSha256:hash('../Poge3D.html')},passed:0,failed:0,skipped:0,tests:[],limitations:[
   '规范自检不代表应用已经支持ASA、AAA和空间四边形全部距离约束。',
   '故障注入作用于公开API观测层，不是生产源码变异覆盖率。',
-  '本入口不执行真实鼠标手势；旧浏览器脚本不作为数学验收依据。'
+  '本入口不执行真实鼠标手势；browser-kernel-checks.js 在独立浏览器任务运行。',
+  '边界测试通过仅证明未伪报能力：一般径向耦合、混合坐标架及闭合目标重建仍未完备。'
 ]};
 const reproductions=new Map();
 const stream=run({files:files.map(f=>fileURLToPath(new URL(f,import.meta.url))),concurrency:1});
