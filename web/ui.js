@@ -8,7 +8,7 @@ const format = value => number.format(value);
 const key = ref => serialize(ref?.path ?? null);
 const same = (a, b) => key(a) === key(b);
 const refPath = ref => ref.path.join('.') || 'O';
-let state, byPath, byLine, selectionKeys, picks, gesture, hover, formAction, multi = false, dpr = 1;
+let state, byPath, byLine, selectionKeys, picks, gesture, hover, formAction, multi = false, muscleAnchor = null, dpr = 1;
 let scheduled = false, treeKey, lastClick;
 
 const errors = {
@@ -40,6 +40,7 @@ const conflictReasons = {
 };
 function conflictText(result) {
   const params = result.params ?? {};
+  if (params.reason==='muscle-constraints-not-implemented') return '肌线驱动约束尚未完成，此次操作未提交。';
   const head = params.candidateState==='over' ? '此操作会造成过定义（冲突），未提交。' : errors[result.code] ?? result.code;
   const describe = p => {
     const notes = [];
@@ -193,6 +194,13 @@ function drawScene() {
     }
   }
   const ordered = [...state.points].sort((a, b) => project(a.position)[2] - project(b.position)[2]);
+  for (const edge of state.muscles ?? []) {
+    const [a,b] = edge.refs.map(getPoint);
+    const ref={t:'muscle',ref:edge.refs}, line=[project(a.position),project(b.position)];
+    const active=selected(ref), over=serialize(hover?.ref)===serialize(ref);
+    stroke(line,active?'#71a9b5':over?'#88b7c2':'#a9cbd2',active||over?3:1.7);
+    picks.segments.push({ref,line});
+  }
   for (const p of ordered) {
     if (!p.parent) continue;
     const parent = getPoint(p.parent), ref = safeSegment(p);
@@ -293,9 +301,10 @@ function renderPanels() {
   const tree = $('tree'), dims = $('dimensions');
   $('count').textContent = `${state.points.length} 点`;
   $('draw').setAttribute('aria-pressed', state.tool === 'draw');
+  $('muscle').setAttribute('aria-pressed', state.tool === 'muscle');
   $('select').setAttribute('aria-pressed', state.tool === 'select');
   canvas.dataset.tool = state.tool;
-  for (const [id, label] of [['draw', '画线'], ['select', '选择'], ['fit', '适合窗口'], ['undo', '撤销'], ['redo', '重做']]) {
+  for (const [id, label] of [['draw', '画骨线'], ['muscle', '画肌线'], ['select', '选择'], ['fit', '适合窗口'], ['undo', '撤销'], ['redo', '重做']]) {
     $(id).title = `${label} (${state.settings.keys[id].toUpperCase()})`;
   }
   $('undo').disabled = !state.history.undo; $('redo').disabled = !state.history.redo;
@@ -336,6 +345,12 @@ function renderPanels() {
   }
   state.points.forEach((p, i) => tree.children[i].setAttribute('aria-pressed', selected({ t: 'point', ref: p.ref })));
   dims.replaceChildren();
+  const muscle=state.selection.length===1 && state.selection[0].t==='muscle' && state.muscles.find(e=>serialize(e.refs)===serialize(state.selection[0].ref));
+  if (muscle) {
+    dims.textContent=`肌线 ${muscle.refs.map(refPath).join(' - ')}\n测量长度 ${format(muscle.length)}\n未添加驱动约束（该能力尚未完成）`;
+    dims.append(button('删除肌线',()=>act('muscle.remove',...muscle.refs)));
+    return;
+  }
   if (!seg) { dims.textContent = '单击线段查看约束；在线上右键编辑长度。'; return; }
   const p = getPoint(seg.ref[1]), {r, a, b} = p.params;
   const parts = [`长度 ${format(r.value)}`];
@@ -363,6 +378,7 @@ function update(panels = true) {
     const k=key(ref); if (!byLine.has(k)) byLine.set(k,[]); byLine.get(k).push(rel);
   }
   selectionKeys = new Set(state.selection.map(serialize));
+  if (state.tool!=='muscle' || muscleAnchor && !getPoint(muscleAnchor)) muscleAnchor=null;
   if (panels) renderPanels();
   else {
     $('viewName').textContent = ({ '3d': '三维视图', base: '基面视图', zero: '零位面视图' })[state.view.mode];
@@ -371,7 +387,7 @@ function update(panels = true) {
   scheduleDraw();
 }
 app.subscribe(effects => {
-  if (effects.includes('model')) { lastClick = null; closePopups(); }
+  if (effects.includes('model')) { lastClick = null; muscleAnchor = null; closePopups(); }
   update(!gesture && effects.some(effect => effect === 'model' || effect === 'session'));
 });
 new ResizeObserver(() => {
@@ -407,6 +423,11 @@ function context(hit, at) {
   }
   menu.replaceChildren();
   const item = (label, fn) => menu.append(button(label, () => { closePopups(); fn(); }));
+  if (ref?.t==='muscle') {
+    act('select.set',ref);
+    item('删除肌线',()=>act('muscle.remove',...ref.ref));
+    show(menu,at); return;
+  }
   const segments = state.selection.filter(r => r.t === 'segment');
   const guides = state.selection.filter(r => r.t === 'guide');
   const angle = (first, second) => {
@@ -506,6 +527,8 @@ canvas.onpointermove = e => {
     if (state.tool === 'draw') {
       if (!state.points.length) g.preview = [g.at, at];
       else if (p) g.preview = [project(p.position), at];
+    } else if (state.tool === 'muscle') {
+      if (p) g.preview=[project(p.position),at];
     } else if (!g.target) g.box = [g.at, at];
     else if (p) {
       if (first && !selected({ t: 'point', ref: p.ref })) selectHit({ t: 'point', ref: p.ref }, false);
@@ -535,7 +558,18 @@ canvas.onpointerup = e => {
     if (!g.moved) {
       const ref = g.target?.ref;
       if (ref && !g.ctrl && !e.ctrlKey) lastClick = { ref, repeated: serialize(ref) === serialize(g.previous?.ref) };
-      selectHit(ref, g.ctrl);
+      if (state.tool === 'muscle' && !g.ctrl && ref?.t === 'point') {
+        if (!muscleAnchor) { muscleAnchor=ref.ref; selectHit(ref, false); report('已选起点；再点一个已有点完成肌线。'); }
+        else if (serialize(muscleAnchor)!==serialize(ref.ref)) {
+          const result=act('muscle.add', muscleAnchor, ref.ref);
+          if (result.ok) { muscleAnchor=null; act('select.clear'); }
+        }
+      } else selectHit(ref, g.ctrl);
+    } else if (!g.ctrl && state.tool === 'muscle') {
+      const end=pointerHit(e,at)?.ref, start=g.target?.ref;
+      if (start?.t==='point' && end?.t==='point') {
+        if (act('muscle.add',start.ref,end.ref).ok) muscleAnchor=null;
+      } else report('肌线必须连接两个已有点。',true);
     } else if (!g.ctrl && state.tool === 'draw') {
       if (!state.points.length) act('draw.start', { from: g.at, at });
       else if (g.target?.ref.t === 'point') act('draw.extend', g.target.ref.ref, { at });
@@ -565,14 +599,15 @@ canvas.addEventListener('wheel', e => {
   act('view.zoom', Math.exp(clamp(-delta*.0013, -2, 2)), locationInCanvas(e));
 }, { passive: false });
 
-$('draw').onclick = () => act('tool.set', 'draw');
-$('select').onclick = () => act('tool.set', 'select');
+$('draw').onclick = () => { muscleAnchor=null; act('tool.set', 'bone'); };
+$('muscle').onclick = () => { muscleAnchor=null; act('tool.set', 'muscle'); };
+$('select').onclick = () => { muscleAnchor=null; act('tool.set', 'select'); };
 $('undo').onclick = () => act('history.undo'); $('redo').onclick = () => act('history.redo');
 $('fit').onclick = () => act('view.fit');
 $('base').onclick = () => { const ref = state.selection.find(ref => ref.t === 'point' && ref.ref.path.length); if (ref) act('view.toBase', ref.ref); };
 $('zero').onclick = () => { const ref = chosenSegment(); if (ref) act('view.toZero', ref.ref); };
 for (const name of ['zeroLine', 'rightAngle']) $(name).onchange = e => act(`display.${name}`, e.target.checked);
-$('new').onclick = () => { closePopups(); multi = false; act('file.new'); };
+$('new').onclick = () => { closePopups(); multi = false; muscleAnchor=null; act('file.new'); };
 $('open').onclick = () => $('file').click();
 $('file').onchange = async e => {
   const file = e.target.files[0]; e.target.value = '';
@@ -595,14 +630,14 @@ editor.onsubmit = e => {
 };
 window.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
-    lastClick = null;
+    lastClick = null; muscleAnchor=null;
     if (gesture) {
       const id = gesture.id;
       gesture = null; canvas.dataset.navigation = false;
       if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
       update();
     } else if (!menu.hidden || !editor.hidden) closePopups();
-    else if (state.tool === 'draw') act('tool.set', 'select');
+    else if (state.tool === 'draw' || state.tool === 'muscle') act('tool.set', 'select');
     else { multi = false; act('select.clear'); }
     return;
   }

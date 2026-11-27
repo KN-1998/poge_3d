@@ -22,10 +22,10 @@ const point = ref => ({ t: 'point', ref });
 const inside = (ref, branch) => branch.path.every((part, i) => ref.path[i] === part);
 const selectionRoots = items => items.filter(item => !items.some(other => other !== item && inside(item.ref, other.ref)));
 const guide = ref => ({ t: 'guide', ref });
-const controls = () => ({ keys: { draw: 'l', select: 'v', fit: 'f', remove: 'delete', undo: 'ctrl+z', redo: 'ctrl+y' },
+const controls = () => ({ keys: { draw: 'l', muscle: 'm', select: 'v', fit: 'f', remove: 'delete', undo: 'ctrl+z', redo: 'ctrl+y' },
   hit: { point: 7, touch: 14, segment: 6, marker: 5, drag: 4 } });
 const root = () => ({ id: 0, parent: null, name: 'O', label: 'O', issued: 0 });
-const FORMAT = 'Poge3D.skeleton/3', V2 = 'Poge3D.skeleton/2', LEGACY = 'Poge3D.skeleton/1';
+const FORMAT = 'Poge3D.skeleton/4', V3 = 'Poge3D.skeleton/3', V2 = 'Poge3D.skeleton/2', LEGACY = 'Poge3D.skeleton/1';
 const empty = () => ({ format: FORMAT, nextId: 1, nodes: [] });
 const front = () => ({ mode: '3d', frame: [X, Z, mul(Y, -1)], center: O, scale: 4, target: null });
 const param = (value, kind = 'free') => ({ kind, value });
@@ -632,6 +632,7 @@ function validateDocument(input) {
   let doc;
   try { doc = typeof input === 'string' ? JSON.parse(input) : input; }
   catch { assert(false, 'E-FORMAT'); }
+  if (doc?.format===V3) doc={...doc,format:FORMAT};
   assert([LEGACY, V2, FORMAT].includes(doc?.format) && Array.isArray(doc.nodes) && Number.isSafeInteger(doc.nextId) && doc.nextId >= 1, 'E-FORMAT');
   const parents = new Map(), names = new Set();
   let last = -1;
@@ -705,6 +706,18 @@ function validateDocument(input) {
       for (const id of g) { assert(id && parents.has(id) && !used.has(id),'E-FORMAT',{slot:'equalLengths'}); used.add(id); }
       return [...g];
     }));
+  }
+  if (doc.muscles !== undefined) {
+    assert(doc.format===FORMAT && Array.isArray(doc.muscles),'E-FORMAT',{slot:'muscles'});
+    const edges=new Set();
+    const nodeById=new Map(nodes.map(n=>[n.id,n]));
+    clean.muscles=doc.muscles.map(edge=>{
+      assert(Array.isArray(edge) && edge.length===2 && edge.every(id=>Number.isSafeInteger(id) && id>=0 && parents.has(id)), 'E-FORMAT',{slot:'muscles'});
+      const [a,b]=[...edge].sort((x,y)=>x-y), key=`${a}:${b}`;
+      assert(a!==b && nodeById.get(a).parent!==b && nodeById.get(b).parent!==a && !edges.has(key), 'E-FORMAT',{slot:'muscles',edge});
+      edges.add(key); return [a,b];
+    }).sort((a,b)=>a[0]-b[0] || a[1]-b[1]);
+    if (!clean.muscles.length) delete clean.muscles;
   }
   return clean;
 }
@@ -1008,6 +1021,20 @@ function describeConflict(doc, error) {
   return { ...source, ...(node ? { ref: ref(node.id) } : {}), ...(source.cycle ? { cycle: source.cycle.map(ref) } : {}), constraints };
 }
 
+// An edge is a difference of two tree paths, not a new pose variable.
+// Remove the common prefix by climbing to the lowest common ancestor. The
+// resulting signed sum is valid for every geometry, including singular poses.
+function bonePath(cache, ids) {
+  let [a,b]=ids.map(id=>cache.get(id));
+  const terms=[];
+  while(a.n.id!==b.n.id) {
+    const left=a.ref.path.length>=b.ref.path.length, e=left?a:b;
+    terms.push({id:e.n.id,sign:left?-1:1});
+    if(left) a=cache.get(e.n.parent); else b=cache.get(e.n.parent);
+  }
+  return terms.sort((a,b)=>a.id-b.id);
+}
+
 function createWorkbench() {
   let model = empty(), cache = evaluate(model), index = new Map(), view = front();
   let tool = 'draw', selection = [], viewport = [1, 1], display = { zeroLine: true, rightAngle: true };
@@ -1038,8 +1065,16 @@ function createWorkbench() {
   const segment = ref => {
     assert(Array.isArray(ref) && ref.length === 2, 'E-PRECOND', { need: 'segment' });
     const [parent, child] = ref.map(get);
+    const ids=[parent.n.id,child.n.id].sort((a,b)=>a-b);
+    assert(!model.muscles?.some(e=>e[0]===ids[0] && e[1]===ids[1]),'E-UNSUPPORTED',{reason:'muscle-constraints-not-implemented'});
     assert(child.n.parent === parent.n.id, 'E-PRECOND', { need: 'parent-child' });
     return child;
+  };
+  const muscle = refs => {
+    assert(Array.isArray(refs) && refs.length===2,'E-PRECOND',{need:'muscle'});
+    const ids=refs.map(ref=>get(ref).n.id).sort((a,b)=>a-b);
+    assert(model.muscles?.some(edge=>edge[0]===ids[0] && edge[1]===ids[1]),'E-NOTFOUND',{need:'muscle'});
+    return ids.map(id=>cache.get(id).ref);
   };
   const segRef = entry => [cache.get(entry.n.parent).ref, entry.ref];
   const marker = entry => ({ t: 'marker', id: `${entry.n.id}:a` });
@@ -1047,6 +1082,7 @@ function createWorkbench() {
   const selectedPoint = ref => selection.some(item => item.t === 'point' && serialize(item.ref) === serialize(ref));
   const refValue = object => {
     if (object?.t === 'point') return point(get(object.ref).ref);
+    if (object?.t === 'muscle') return {t:'muscle',ref:muscle(object.ref)};
     if (object?.t === 'segment') return { t: 'segment', ref: segRef(segment(object.ref)) };
     if (object?.t === 'guide') {
       const entry = get(object.ref);
@@ -1087,7 +1123,7 @@ function createWorkbench() {
     return { path: [...parent.ref.path, name] };
   }
   const withDraft = (draft, entry) => draft.nodes.find(n => n.id === entry.n.id);
-  const requireDraw = () => assert(tool === 'draw', 'E-PRECOND', { need: 'draw-tool' });
+  const requireDraw = () => assert(tool === 'draw', 'E-PRECOND', { need: 'bone-tool' });
   function drawStart(draft, end) {
     requireDraw();
     assert(!draft.nodes.length, 'E-PRECOND', { need: 'empty-model' });
@@ -1125,6 +1161,23 @@ function createWorkbench() {
     const data = addPoint(draft, parent, values);
     if (inBase) draft.nodes.at(-1).a = param(PI/2, 'dim');
     return { data };
+  });
+  command('muscle.add', (draft, aRef, bRef) => {
+    const a=get(aRef), b=get(bRef);
+    assert(a.n.id!==b.n.id, 'E-PRECOND', {need:'two-existing-points'});
+    assert(a.n.parent!==b.n.id && b.n.parent!==a.n.id, 'E-PRECOND', {need:'muscle-not-bone'});
+    const edge=[a.n.id,b.n.id].sort((x,y)=>x-y);
+    assert(!(draft.muscles??[]).some(row=>row[0]===edge[0] && row[1]===edge[1]), 'E-PRECOND', {need:'unique-muscle'});
+    draft.muscles=[...(draft.muscles??[]),edge].sort((x,y)=>x[0]-y[0] || x[1]-y[1]);
+    return {data:{points:[a.ref,b.ref]}};
+  });
+  command('muscle.remove', (draft, aRef, bRef) => {
+    const a=get(aRef), b=get(bRef), edge=[a.n.id,b.n.id].sort((x,y)=>x-y);
+    const before=draft.muscles??[];
+    draft.muscles=before.filter(row=>row[0]!==edge[0] || row[1]!==edge[1]);
+    assert(draft.muscles.length<before.length, 'E-NOTFOUND', {need:'muscle-edge'});
+    if (!draft.muscles.length) delete draft.muscles;
+    return {data:{points:[a.ref,b.ref]}};
   });
   function dimension(draft, entry, slot, value) {
     assert(finite(value) && (slot === 'r' ? value >= EPS : slot === 'a' ? value >= 0 && value <= PI : true), 'E-RANGE', { slot, got: value });
@@ -1225,6 +1278,7 @@ function createWorkbench() {
   });
   command('edit.delete', (draft, object) => {
     const ref = refValue(object);
+    if (ref.t==='muscle') return actions.get('muscle.remove').run(draft,...ref.ref);
     assert(ref.t === 'point' || ref.t === 'segment', 'E-PRECOND', { need: 'point-or-segment' });
     const target = ref.t === 'point' ? get(ref.ref) : segment(ref.ref);
     assert(target.n.id !== 0, 'E-ROOT');
@@ -1232,6 +1286,10 @@ function createWorkbench() {
     draft.nodes = draft.nodes.filter(n => !deleted.has(n.id));
     setPairs(draft,(draft.pairs ?? []).filter(r=>!r.lines.some(id=>deleted.has(id))));
     setGroups(draft,(draft.equalLengths ?? []).map(g=>g.filter(id=>!deleted.has(id))));
+    if (draft.muscles) {
+      draft.muscles=draft.muscles.filter(edge=>edge.every(id=>!deleted.has(id)));
+      if (!draft.muscles.length) delete draft.muscles;
+    }
     return { data: target.ref };
   });
   function moveTarget(entries, to, poses=cache) {
@@ -1412,8 +1470,8 @@ function createWorkbench() {
     assert(false, 'E-DEGENERATE', { kind: 'root-pose' });
   });
   session('tool.set', value => {
-    assert(['draw', 'select'].includes(value), 'E-PRECOND', { need: 'tool' });
-    tool = value;
+    assert(['bone', 'muscle', 'draw', 'select'].includes(value), 'E-PRECOND', { need: 'tool' });
+    tool = value==='bone' ? 'draw' : value;
   });
   session('settings.set', patch => {
     assert(patch && typeof patch === 'object', 'E-PRECOND', { need: 'settings' });
@@ -1489,7 +1547,8 @@ function createWorkbench() {
     const span = sub(high, low), scale = Math.min(...viewport.map((v, i) => .75 * v / (span[i] || EPS)));
     view = { ...view, center: world(view.frame, mul(add(low, high), .5)), scale: clamp(scale, .00001, 100000) };
   });
-  unsupported('draw.connect edit.disconnect', 'cross-tree-edges-deferred');
+  actions.set('draw.connect', actions.get('muscle.add'));
+  actions.set('edit.disconnect', actions.get('muscle.remove'));
   unsupported('rel.equalAngle', 'coupled-angle-equation-not-implemented');
   unsupported('dim.setSibDist rel.add merge.do merge.undo fix.set fix.clear edit.reparent edit.mirror edit.rotateCopy', 'constraint-or-structure-not-implemented');
   unsupported('prompt.accept prompt.dismiss', 'suggestions-not-implemented');
@@ -1554,6 +1613,27 @@ function createWorkbench() {
       throw result;
     }
   }
+  bind('line.info','query',refs=>{
+    assert(Array.isArray(refs) && refs.length===2,'E-PRECOND',{need:'line'});
+    const [a,b]=refs.map(get), bone=b.n.parent===a.n.id || a.n.parent===b.n.id;
+    if (!bone) muscle(refs);
+    const terms=bonePath(cache,[a.n.id,b.n.id]);
+    return {kind:bone?'bone':'muscle',points:refs,vector:sub(b.p,a.p),length:norm(sub(b.p,a.p)),
+      drivingConstraints:bone,expression:{operation:'sum-signed-bone-vectors',
+        terms:terms.map(({id,sign})=>({line:segRef(cache.get(id)),sign}))}};
+  });
+  bind('model.graph','query',()=>{
+    const links=model.nodes.filter(n=>n.id).map(n=>({kind:'bone',ids:[n.parent,n.id]}));
+    const cycles=(model.muscles??[]).map(ids=>{
+      const terms=bonePath(cache,ids).map(({id,sign})=>({line:segRef(cache.get(id)),sign}));
+      links.push({kind:'muscle',ids});
+      return {points:ids.map(id=>cache.get(id).ref),vector:{operation:'sum-signed-bone-vectors',terms}};
+    });
+    // Valid documents have one rooted bone tree. Each added chord contributes
+    // exactly one independent fundamental cycle, not one geometric constraint.
+    return {vertices:cache.size,edges:links.length,components:cache.size?1:0,cycleRank:cycles.length,cycles,
+      links:links.map(({kind,ids})=>({kind,points:ids.map(id=>cache.get(id).ref)}))};
+  });
   bind('model.definition','query',()=>definition().result);
   bind('model.diagnostics','query',()=>{
     const program=cache.sphere?.program ?? sphereProgram(model);
@@ -1646,7 +1726,8 @@ function createWorkbench() {
       equalLengths: e.lengthGroup?.filter(id=>id!==e.n.id).map(id=>segRef(cache.get(id))) ?? [],
       freedom: e.n.id ? { direction: e.localDof ?? e.dof, length: !e.fixedR } : null, fixed: poses.get(e.n.id).fixed, frameFixed:poses.get(e.n.id).frame,
       marker: display.rightAngle && rightAngle(e.n) ? marker(e) : null }));
-    return structuredClone({ points, relations, definition:result, baseLength: cache.get(1)?.n.r.kind === 'dim' ? cache.get(1).n.r.value : null,
+    const muscles=(model.muscles??[]).map(ids=>({refs:ids.map(id=>cache.get(id).ref),length:norm(sub(cache.get(ids[0]).p,cache.get(ids[1]).p))}));
+    return structuredClone({ points, relations, muscles, definition:result, baseLength: cache.get(1)?.n.r.kind === 'dim' ? cache.get(1).n.r.value : null,
       view: { ...view, target: cache.get(view.target)?.ref ?? null }, display, selection, selectionScope, tool, settings,
       history: { undo: undo.length, redo: redo.length }, viewport });
   }

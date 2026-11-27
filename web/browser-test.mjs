@@ -454,6 +454,76 @@ try {
   assert.notEqual(checked.released.find(s=>s.ref.path.join('.')==='A1.B2').color,'#000000');
   assert.equal(checked.diagnostics.solver.complete,false);
 
+
+  // A second, independent audit of actual muscle interactions, not only APIs.
+  await page.evaluate(()=>{
+    for(const [name,...args] of [['file.new'],['draw.start',[0,0,50]],
+      ['draw.extend',{path:[]},[60,0,0]],['draw.extend',{path:[]},[-50,0,-30]],['view.fit']]) {
+      const r=Poge3D.run(name,...args); if(!r.ok)throw Error(JSON.stringify(r));
+    }
+  });
+  const boneState=await snapshot();
+  assert.ok((await page.locator('#draw').innerText()).includes('\u753b\u9aa8\u7ebf'));
+  assert.ok((await page.locator('#muscle').innerText()).includes('\u753b\u808c\u7ebf'));
+  await page.locator('#muscle').click();
+  await mouse.click(...at(await pointScreen('A1')));
+  assert.equal((await snapshot()).muscles.length,0);
+  assert.deepEqual((await snapshot()).view,boneState.view,'one click does not switch the view');
+  await mouse.click(...at(await pointScreen('A2')));
+  let muscleState=await snapshot();
+  assert.equal(muscleState.muscles.length,1);
+  assert.deepEqual(muscleState.points,boneState.points);
+  assert.deepEqual(muscleState.view,boneState.view);
+  assert.equal(muscleState.history.undo,boneState.history.undo+1);
+  const muscleMid=async(a,b)=>{
+    const [x,y]=await Promise.all([pointScreen(a),pointScreen(b)]);
+    return x.map((v,i)=>(v+y[i])/2);
+  };
+  await mouse.move(...at([5,5]));
+  const muscleInk=await page.evaluate(()=>{
+    const original=ctx.stroke, colors=[];
+    ctx.stroke=function(...args){colors.push(this.strokeStyle);return original.apply(this,args);};
+    try{drawScene();}finally{ctx.stroke=original;}
+    return colors;
+  });
+  assert.ok(muscleInk.includes('#a9cbd2'),'unselected muscle is light cyan');
+  await mouse.click(...at(await muscleMid('A1','A2')),{button:'right'});
+  assert.equal((await snapshot()).selection[0].t,'muscle');
+  assert.ok((await page.locator('#dimensions').innerText()).includes('\u6d4b\u91cf\u957f\u5ea6'));
+  await page.locator('#menu button').getByText('\u5220\u9664\u808c\u7ebf',{exact:true}).click();
+  assert.equal((await snapshot()).muscles.length,0);
+  assert.deepEqual((await snapshot()).points,boneState.points);
+  await page.locator('#undo').click(); assert.equal((await snapshot()).muscles.length,1);
+  await page.locator('#redo').click(); assert.equal((await snapshot()).muscles.length,0);
+  await page.locator('#undo').click();
+  await drag(await pointScreen('A2'),await pointScreen('A3'));
+  assert.equal((await snapshot()).muscles.length,2);
+  assert.deepEqual((await snapshot()).points,boneState.points,'muscle drag never drags the skeleton');
+  assert.deepEqual((await snapshot()).view,boneState.view);
+  await mouse.click(...at(await muscleMid('A2','A3')));
+  await page.keyboard.press('Delete');
+  assert.equal((await snapshot()).muscles.length,1);
+  assert.deepEqual((await snapshot()).points,boneState.points);
+  const muscleSaved=await page.evaluate(()=>Poge3D.run('file.save').data);
+  await mouse.click(...at(await pointScreen('A1')));
+  // Reopening a document with the same references must discard the old start.
+  await page.evaluate(doc=>Poge3D.run('file.open',doc),muscleSaved);
+  await page.locator('#muscle').click();
+  await mouse.click(...at(await pointScreen('A3')));
+  assert.equal((await snapshot()).muscles.length,1);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('m'); assert.equal((await snapshot()).tool,'muscle');
+  await mouse.click(...at(await pointScreen('A2')));
+  assert.equal((await snapshot()).muscles.length,1);
+  await page.keyboard.press((await snapshot()).settings.keys.draw); assert.equal((await snapshot()).tool,'draw');
+  await page.keyboard.press('m');
+  await mouse.click(...at(await pointScreen('A3')));
+  assert.equal((await snapshot()).muscles.length,1,'switching tool clears a pending start');
+  await page.evaluate(doc=>Poge3D.run('file.open',doc),muscleSaved);
+  await page.waitForTimeout(30);
+  assert.equal(await page.evaluate(()=>Poge3D.run('file.save').data),muscleSaved);
+  assert.deepEqual((await snapshot()).points,boneState.points);
+
   const mobile = await browser.newPage({ viewport: {width: 375, height: 650}, isMobile: true, hasTouch: true, offline: true });
   watch(mobile);
   await mobile.goto(target);
@@ -464,10 +534,31 @@ try {
   const mobileBox = await mobile.locator('#canvas').boundingBox();
   const coords = (x, y) => [{ x: mobileBox.x+x, y: mobileBox.y+y, id: 0 }];
   await cdp.send('Input.dispatchTouchEvent', {type:'touchStart', touchPoints:coords(100, 160)});
-  await cdp.send('Input.dispatchTouchEvent', {type:'touchMove', touchPoints:coords(200, 140)});
+  // A paced drag avoids an artificial instantaneous fling in Chromium's touch pipeline.
+  for(let i=1;i<=8;i++) {
+    await mobile.waitForTimeout(25);
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:coords(100+100*i/8,160-20*i/8)});
+  }
   await cdp.send('Input.dispatchTouchEvent', {type:'touchEnd', touchPoints:[]});
   await mobile.waitForFunction(() => Poge3D.snapshot().points.length === 2);
+
+  // Allow Chromium's synthetic fling/tap suppression to settle; rapid switching is not certified here.
+  await mobile.waitForTimeout(1000);
+  const mobileTargets=await mobile.evaluate(()=>{
+    Poge3D.run('draw.extend',{path:[]},[-15,0,20]); Poge3D.run('view.fit');
+    const s=Poge3D.snapshot();
+    return s.points.slice(1).map(p=>{
+      const d=p.position.map((v,i)=>v-s.view.center[i]);
+      const dot=a=>a.reduce((n,v,i)=>n+v*d[i],0);
+      return [s.viewport[0]/2+dot(s.view.frame[0])*s.view.scale,s.viewport[1]/2-dot(s.view.frame[1])*s.view.scale];
+    });
+  });
+  await mobile.locator('#muscle').tap();
+  assert.equal(await mobile.evaluate(()=>Poge3D.snapshot().tool),'muscle');
+  for(const [x,y] of mobileTargets) await mobile.touchscreen.tap(mobileBox.x+x,mobileBox.y+y);
+  assert.equal(await mobile.evaluate(()=>Poge3D.snapshot().muscles.length),1);
+  assert.equal(await mobile.evaluate(()=>Poge3D.snapshot().points.length),3);
   assert.deepEqual(failures, []);
   assert.deepEqual(requests, []);
-  console.log('Chromium file:// offline: desktop sketch/navigation/edit/history/JSON and mobile touch/layout passed.');
+  console.log('Chromium file:// offline: desktop sketch/navigation/edit/history/JSON, muscle click/drag/delete/colors/history, and mobile touch/layout/muscles passed.');
 } finally { await browser.close(); }

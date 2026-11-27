@@ -16,6 +16,20 @@ in the supported domain; E-SOLVE means "undetermined", never "no solution".
 Unresolved blocks can retain a verified witness without solving a new closure.
 Fixed-frame zero angles use a meridian plane AND its oriented half-space.
 No nonlinear iterative search or branch-combination enumeration was added.
+Muscles are stored as visual/topological links between existing points. They do
+not add a geometric equation or lock length merely by being drawn. Muscle distance/angle driving equations are not implemented; bone constraints
+still use the existing dimension/relation APIs. Do not claim that muscle
+constraints are supported. model.graph reports
+vertices, edges, connected components and cycleRank (E-V+C) as topology only;
+cycleRank is NOT a rigidity or DOF certificate. API: muscle.add(pointRefA,
+pointRefB), muscle.remove(pointRefA,pointRefB), model.graph; snapshot().muscles
+contains endpoint refs and derived current lengths; select using
+{t:"muscle",ref:[pointRefA,pointRefB]}. edit.delete removes only the link.
+line.info([pointRefA,pointRefB]) returns kind, vector, derived length,
+expression and drivingConstraints. model.graph.cycles exposes each chord
+as a signed sum of tree-edge vectors.
+These are vector identities, not additional driving constraints. tool.set accepts "bone",
+"muscle", "select" (legacy "draw" remains accepted).
 Global least-movement optimality and arbitrary equivalent-system normalization
 are NOT certified by this version; do not present local projections as either.
 
@@ -76,7 +90,7 @@ Poge3D · AI 调用规范 / Agent API
   <input id="file" type="file" accept=".json,application/json" hidden>
 </header>
 <div class="toolbar" aria-label="工具">
-  <div><button id="draw" aria-pressed="true" title="画线 (L)">╱　画线</button><button id="select" aria-pressed="false" title="选择 (V)">↖　选择</button></div>
+  <div><button id="draw" aria-pressed="true" title="画骨线 (L)">╱　画骨线</button><button id="muscle" aria-pressed="false" title="连接两个已有点 (M)">⌁　画肌线</button><button id="select" aria-pressed="false" title="选择 (V)">↖　选择</button></div>
   <div><button id="undo" title="撤销 (Ctrl+Z)">↶　撤销</button><button id="redo" title="重做 (Ctrl+Y)">↷　重做</button></div>
   <div><button id="fit" title="适合窗口 (F)">⌗　适合窗口</button><button id="base">查看基面</button><button id="zero">查看零位面</button></div>
 </div>

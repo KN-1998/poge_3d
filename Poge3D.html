@@ -16,6 +16,20 @@ in the supported domain; E-SOLVE means "undetermined", never "no solution".
 Unresolved blocks can retain a verified witness without solving a new closure.
 Fixed-frame zero angles use a meridian plane AND its oriented half-space.
 No nonlinear iterative search or branch-combination enumeration was added.
+Muscles are stored as visual/topological links between existing points. They do
+not add a geometric equation or lock length merely by being drawn. Muscle distance/angle driving equations are not implemented; bone constraints
+still use the existing dimension/relation APIs. Do not claim that muscle
+constraints are supported. model.graph reports
+vertices, edges, connected components and cycleRank (E-V+C) as topology only;
+cycleRank is NOT a rigidity or DOF certificate. API: muscle.add(pointRefA,
+pointRefB), muscle.remove(pointRefA,pointRefB), model.graph; snapshot().muscles
+contains endpoint refs and derived current lengths; select using
+{t:"muscle",ref:[pointRefA,pointRefB]}. edit.delete removes only the link.
+line.info([pointRefA,pointRefB]) returns kind, vector, derived length,
+expression and drivingConstraints. model.graph.cycles exposes each chord
+as a signed sum of tree-edge vectors.
+These are vector identities, not additional driving constraints. tool.set accepts "bone",
+"muscle", "select" (legacy "draw" remains accepted).
 Global least-movement optimality and arbitrary equivalent-system normalization
 are NOT certified by this version; do not present local projections as either.
 
@@ -85,7 +99,7 @@ footer{justify-content:space-between;border-bottom:0;border-top:1px solid var(--
   <input id="file" type="file" accept=".json,application/json" hidden>
 </header>
 <div class="toolbar" aria-label="工具">
-  <div><button id="draw" aria-pressed="true" title="画线 (L)">╱　画线</button><button id="select" aria-pressed="false" title="选择 (V)">↖　选择</button></div>
+  <div><button id="draw" aria-pressed="true" title="画骨线 (L)">╱　画骨线</button><button id="muscle" aria-pressed="false" title="连接两个已有点 (M)">⌁　画肌线</button><button id="select" aria-pressed="false" title="选择 (V)">↖　选择</button></div>
   <div><button id="undo" title="撤销 (Ctrl+Z)">↶　撤销</button><button id="redo" title="重做 (Ctrl+Y)">↷　重做</button></div>
   <div><button id="fit" title="适合窗口 (F)">⌗　适合窗口</button><button id="base">查看基面</button><button id="zero">查看零位面</button></div>
 </div>
@@ -134,10 +148,10 @@ const point = ref => ({ t: 'point', ref });
 const inside = (ref, branch) => branch.path.every((part, i) => ref.path[i] === part);
 const selectionRoots = items => items.filter(item => !items.some(other => other !== item && inside(item.ref, other.ref)));
 const guide = ref => ({ t: 'guide', ref });
-const controls = () => ({ keys: { draw: 'l', select: 'v', fit: 'f', remove: 'delete', undo: 'ctrl+z', redo: 'ctrl+y' },
+const controls = () => ({ keys: { draw: 'l', muscle: 'm', select: 'v', fit: 'f', remove: 'delete', undo: 'ctrl+z', redo: 'ctrl+y' },
   hit: { point: 7, touch: 14, segment: 6, marker: 5, drag: 4 } });
 const root = () => ({ id: 0, parent: null, name: 'O', label: 'O', issued: 0 });
-const FORMAT = 'Poge3D.skeleton/3', V2 = 'Poge3D.skeleton/2', LEGACY = 'Poge3D.skeleton/1';
+const FORMAT = 'Poge3D.skeleton/4', V3 = 'Poge3D.skeleton/3', V2 = 'Poge3D.skeleton/2', LEGACY = 'Poge3D.skeleton/1';
 const empty = () => ({ format: FORMAT, nextId: 1, nodes: [] });
 const front = () => ({ mode: '3d', frame: [X, Z, mul(Y, -1)], center: O, scale: 4, target: null });
 const param = (value, kind = 'free') => ({ kind, value });
@@ -744,6 +758,7 @@ function validateDocument(input) {
   let doc;
   try { doc = typeof input === 'string' ? JSON.parse(input) : input; }
   catch { assert(false, 'E-FORMAT'); }
+  if (doc?.format===V3) doc={...doc,format:FORMAT};
   assert([LEGACY, V2, FORMAT].includes(doc?.format) && Array.isArray(doc.nodes) && Number.isSafeInteger(doc.nextId) && doc.nextId >= 1, 'E-FORMAT');
   const parents = new Map(), names = new Set();
   let last = -1;
@@ -817,6 +832,18 @@ function validateDocument(input) {
       for (const id of g) { assert(id && parents.has(id) && !used.has(id),'E-FORMAT',{slot:'equalLengths'}); used.add(id); }
       return [...g];
     }));
+  }
+  if (doc.muscles !== undefined) {
+    assert(doc.format===FORMAT && Array.isArray(doc.muscles),'E-FORMAT',{slot:'muscles'});
+    const edges=new Set();
+    const nodeById=new Map(nodes.map(n=>[n.id,n]));
+    clean.muscles=doc.muscles.map(edge=>{
+      assert(Array.isArray(edge) && edge.length===2 && edge.every(id=>Number.isSafeInteger(id) && id>=0 && parents.has(id)), 'E-FORMAT',{slot:'muscles'});
+      const [a,b]=[...edge].sort((x,y)=>x-y), key=`${a}:${b}`;
+      assert(a!==b && nodeById.get(a).parent!==b && nodeById.get(b).parent!==a && !edges.has(key), 'E-FORMAT',{slot:'muscles',edge});
+      edges.add(key); return [a,b];
+    }).sort((a,b)=>a[0]-b[0] || a[1]-b[1]);
+    if (!clean.muscles.length) delete clean.muscles;
   }
   return clean;
 }
@@ -1120,6 +1147,20 @@ function describeConflict(doc, error) {
   return { ...source, ...(node ? { ref: ref(node.id) } : {}), ...(source.cycle ? { cycle: source.cycle.map(ref) } : {}), constraints };
 }
 
+// An edge is a difference of two tree paths, not a new pose variable.
+// Remove the common prefix by climbing to the lowest common ancestor. The
+// resulting signed sum is valid for every geometry, including singular poses.
+function bonePath(cache, ids) {
+  let [a,b]=ids.map(id=>cache.get(id));
+  const terms=[];
+  while(a.n.id!==b.n.id) {
+    const left=a.ref.path.length>=b.ref.path.length, e=left?a:b;
+    terms.push({id:e.n.id,sign:left?-1:1});
+    if(left) a=cache.get(e.n.parent); else b=cache.get(e.n.parent);
+  }
+  return terms.sort((a,b)=>a.id-b.id);
+}
+
 function createWorkbench() {
   let model = empty(), cache = evaluate(model), index = new Map(), view = front();
   let tool = 'draw', selection = [], viewport = [1, 1], display = { zeroLine: true, rightAngle: true };
@@ -1150,8 +1191,16 @@ function createWorkbench() {
   const segment = ref => {
     assert(Array.isArray(ref) && ref.length === 2, 'E-PRECOND', { need: 'segment' });
     const [parent, child] = ref.map(get);
+    const ids=[parent.n.id,child.n.id].sort((a,b)=>a-b);
+    assert(!model.muscles?.some(e=>e[0]===ids[0] && e[1]===ids[1]),'E-UNSUPPORTED',{reason:'muscle-constraints-not-implemented'});
     assert(child.n.parent === parent.n.id, 'E-PRECOND', { need: 'parent-child' });
     return child;
+  };
+  const muscle = refs => {
+    assert(Array.isArray(refs) && refs.length===2,'E-PRECOND',{need:'muscle'});
+    const ids=refs.map(ref=>get(ref).n.id).sort((a,b)=>a-b);
+    assert(model.muscles?.some(edge=>edge[0]===ids[0] && edge[1]===ids[1]),'E-NOTFOUND',{need:'muscle'});
+    return ids.map(id=>cache.get(id).ref);
   };
   const segRef = entry => [cache.get(entry.n.parent).ref, entry.ref];
   const marker = entry => ({ t: 'marker', id: `${entry.n.id}:a` });
@@ -1159,6 +1208,7 @@ function createWorkbench() {
   const selectedPoint = ref => selection.some(item => item.t === 'point' && serialize(item.ref) === serialize(ref));
   const refValue = object => {
     if (object?.t === 'point') return point(get(object.ref).ref);
+    if (object?.t === 'muscle') return {t:'muscle',ref:muscle(object.ref)};
     if (object?.t === 'segment') return { t: 'segment', ref: segRef(segment(object.ref)) };
     if (object?.t === 'guide') {
       const entry = get(object.ref);
@@ -1199,7 +1249,7 @@ function createWorkbench() {
     return { path: [...parent.ref.path, name] };
   }
   const withDraft = (draft, entry) => draft.nodes.find(n => n.id === entry.n.id);
-  const requireDraw = () => assert(tool === 'draw', 'E-PRECOND', { need: 'draw-tool' });
+  const requireDraw = () => assert(tool === 'draw', 'E-PRECOND', { need: 'bone-tool' });
   function drawStart(draft, end) {
     requireDraw();
     assert(!draft.nodes.length, 'E-PRECOND', { need: 'empty-model' });
@@ -1237,6 +1287,23 @@ function createWorkbench() {
     const data = addPoint(draft, parent, values);
     if (inBase) draft.nodes.at(-1).a = param(PI/2, 'dim');
     return { data };
+  });
+  command('muscle.add', (draft, aRef, bRef) => {
+    const a=get(aRef), b=get(bRef);
+    assert(a.n.id!==b.n.id, 'E-PRECOND', {need:'two-existing-points'});
+    assert(a.n.parent!==b.n.id && b.n.parent!==a.n.id, 'E-PRECOND', {need:'muscle-not-bone'});
+    const edge=[a.n.id,b.n.id].sort((x,y)=>x-y);
+    assert(!(draft.muscles??[]).some(row=>row[0]===edge[0] && row[1]===edge[1]), 'E-PRECOND', {need:'unique-muscle'});
+    draft.muscles=[...(draft.muscles??[]),edge].sort((x,y)=>x[0]-y[0] || x[1]-y[1]);
+    return {data:{points:[a.ref,b.ref]}};
+  });
+  command('muscle.remove', (draft, aRef, bRef) => {
+    const a=get(aRef), b=get(bRef), edge=[a.n.id,b.n.id].sort((x,y)=>x-y);
+    const before=draft.muscles??[];
+    draft.muscles=before.filter(row=>row[0]!==edge[0] || row[1]!==edge[1]);
+    assert(draft.muscles.length<before.length, 'E-NOTFOUND', {need:'muscle-edge'});
+    if (!draft.muscles.length) delete draft.muscles;
+    return {data:{points:[a.ref,b.ref]}};
   });
   function dimension(draft, entry, slot, value) {
     assert(finite(value) && (slot === 'r' ? value >= EPS : slot === 'a' ? value >= 0 && value <= PI : true), 'E-RANGE', { slot, got: value });
@@ -1337,6 +1404,7 @@ function createWorkbench() {
   });
   command('edit.delete', (draft, object) => {
     const ref = refValue(object);
+    if (ref.t==='muscle') return actions.get('muscle.remove').run(draft,...ref.ref);
     assert(ref.t === 'point' || ref.t === 'segment', 'E-PRECOND', { need: 'point-or-segment' });
     const target = ref.t === 'point' ? get(ref.ref) : segment(ref.ref);
     assert(target.n.id !== 0, 'E-ROOT');
@@ -1344,6 +1412,10 @@ function createWorkbench() {
     draft.nodes = draft.nodes.filter(n => !deleted.has(n.id));
     setPairs(draft,(draft.pairs ?? []).filter(r=>!r.lines.some(id=>deleted.has(id))));
     setGroups(draft,(draft.equalLengths ?? []).map(g=>g.filter(id=>!deleted.has(id))));
+    if (draft.muscles) {
+      draft.muscles=draft.muscles.filter(edge=>edge.every(id=>!deleted.has(id)));
+      if (!draft.muscles.length) delete draft.muscles;
+    }
     return { data: target.ref };
   });
   function moveTarget(entries, to, poses=cache) {
@@ -1524,8 +1596,8 @@ function createWorkbench() {
     assert(false, 'E-DEGENERATE', { kind: 'root-pose' });
   });
   session('tool.set', value => {
-    assert(['draw', 'select'].includes(value), 'E-PRECOND', { need: 'tool' });
-    tool = value;
+    assert(['bone', 'muscle', 'draw', 'select'].includes(value), 'E-PRECOND', { need: 'tool' });
+    tool = value==='bone' ? 'draw' : value;
   });
   session('settings.set', patch => {
     assert(patch && typeof patch === 'object', 'E-PRECOND', { need: 'settings' });
@@ -1601,7 +1673,8 @@ function createWorkbench() {
     const span = sub(high, low), scale = Math.min(...viewport.map((v, i) => .75 * v / (span[i] || EPS)));
     view = { ...view, center: world(view.frame, mul(add(low, high), .5)), scale: clamp(scale, .00001, 100000) };
   });
-  unsupported('draw.connect edit.disconnect', 'cross-tree-edges-deferred');
+  actions.set('draw.connect', actions.get('muscle.add'));
+  actions.set('edit.disconnect', actions.get('muscle.remove'));
   unsupported('rel.equalAngle', 'coupled-angle-equation-not-implemented');
   unsupported('dim.setSibDist rel.add merge.do merge.undo fix.set fix.clear edit.reparent edit.mirror edit.rotateCopy', 'constraint-or-structure-not-implemented');
   unsupported('prompt.accept prompt.dismiss', 'suggestions-not-implemented');
@@ -1666,6 +1739,27 @@ function createWorkbench() {
       throw result;
     }
   }
+  bind('line.info','query',refs=>{
+    assert(Array.isArray(refs) && refs.length===2,'E-PRECOND',{need:'line'});
+    const [a,b]=refs.map(get), bone=b.n.parent===a.n.id || a.n.parent===b.n.id;
+    if (!bone) muscle(refs);
+    const terms=bonePath(cache,[a.n.id,b.n.id]);
+    return {kind:bone?'bone':'muscle',points:refs,vector:sub(b.p,a.p),length:norm(sub(b.p,a.p)),
+      drivingConstraints:bone,expression:{operation:'sum-signed-bone-vectors',
+        terms:terms.map(({id,sign})=>({line:segRef(cache.get(id)),sign}))}};
+  });
+  bind('model.graph','query',()=>{
+    const links=model.nodes.filter(n=>n.id).map(n=>({kind:'bone',ids:[n.parent,n.id]}));
+    const cycles=(model.muscles??[]).map(ids=>{
+      const terms=bonePath(cache,ids).map(({id,sign})=>({line:segRef(cache.get(id)),sign}));
+      links.push({kind:'muscle',ids});
+      return {points:ids.map(id=>cache.get(id).ref),vector:{operation:'sum-signed-bone-vectors',terms}};
+    });
+    // Valid documents have one rooted bone tree. Each added chord contributes
+    // exactly one independent fundamental cycle, not one geometric constraint.
+    return {vertices:cache.size,edges:links.length,components:cache.size?1:0,cycleRank:cycles.length,cycles,
+      links:links.map(({kind,ids})=>({kind,points:ids.map(id=>cache.get(id).ref)}))};
+  });
   bind('model.definition','query',()=>definition().result);
   bind('model.diagnostics','query',()=>{
     const program=cache.sphere?.program ?? sphereProgram(model);
@@ -1758,7 +1852,8 @@ function createWorkbench() {
       equalLengths: e.lengthGroup?.filter(id=>id!==e.n.id).map(id=>segRef(cache.get(id))) ?? [],
       freedom: e.n.id ? { direction: e.localDof ?? e.dof, length: !e.fixedR } : null, fixed: poses.get(e.n.id).fixed, frameFixed:poses.get(e.n.id).frame,
       marker: display.rightAngle && rightAngle(e.n) ? marker(e) : null }));
-    return structuredClone({ points, relations, definition:result, baseLength: cache.get(1)?.n.r.kind === 'dim' ? cache.get(1).n.r.value : null,
+    const muscles=(model.muscles??[]).map(ids=>({refs:ids.map(id=>cache.get(id).ref),length:norm(sub(cache.get(ids[0]).p,cache.get(ids[1]).p))}));
+    return structuredClone({ points, relations, muscles, definition:result, baseLength: cache.get(1)?.n.r.kind === 'dim' ? cache.get(1).n.r.value : null,
       view: { ...view, target: cache.get(view.target)?.ref ?? null }, display, selection, selectionScope, tool, settings,
       history: { undo: undo.length, redo: redo.length }, viewport });
   }
@@ -1776,7 +1871,7 @@ const format = value => number.format(value);
 const key = ref => serialize(ref?.path ?? null);
 const same = (a, b) => key(a) === key(b);
 const refPath = ref => ref.path.join('.') || 'O';
-let state, byPath, byLine, selectionKeys, picks, gesture, hover, formAction, multi = false, dpr = 1;
+let state, byPath, byLine, selectionKeys, picks, gesture, hover, formAction, multi = false, muscleAnchor = null, dpr = 1;
 let scheduled = false, treeKey, lastClick;
 
 const errors = {
@@ -1808,6 +1903,7 @@ const conflictReasons = {
 };
 function conflictText(result) {
   const params = result.params ?? {};
+  if (params.reason==='muscle-constraints-not-implemented') return '肌线驱动约束尚未完成，此次操作未提交。';
   const head = params.candidateState==='over' ? '此操作会造成过定义（冲突），未提交。' : errors[result.code] ?? result.code;
   const describe = p => {
     const notes = [];
@@ -1961,6 +2057,13 @@ function drawScene() {
     }
   }
   const ordered = [...state.points].sort((a, b) => project(a.position)[2] - project(b.position)[2]);
+  for (const edge of state.muscles ?? []) {
+    const [a,b] = edge.refs.map(getPoint);
+    const ref={t:'muscle',ref:edge.refs}, line=[project(a.position),project(b.position)];
+    const active=selected(ref), over=serialize(hover?.ref)===serialize(ref);
+    stroke(line,active?'#71a9b5':over?'#88b7c2':'#a9cbd2',active||over?3:1.7);
+    picks.segments.push({ref,line});
+  }
   for (const p of ordered) {
     if (!p.parent) continue;
     const parent = getPoint(p.parent), ref = safeSegment(p);
@@ -2061,9 +2164,10 @@ function renderPanels() {
   const tree = $('tree'), dims = $('dimensions');
   $('count').textContent = `${state.points.length} 点`;
   $('draw').setAttribute('aria-pressed', state.tool === 'draw');
+  $('muscle').setAttribute('aria-pressed', state.tool === 'muscle');
   $('select').setAttribute('aria-pressed', state.tool === 'select');
   canvas.dataset.tool = state.tool;
-  for (const [id, label] of [['draw', '画线'], ['select', '选择'], ['fit', '适合窗口'], ['undo', '撤销'], ['redo', '重做']]) {
+  for (const [id, label] of [['draw', '画骨线'], ['muscle', '画肌线'], ['select', '选择'], ['fit', '适合窗口'], ['undo', '撤销'], ['redo', '重做']]) {
     $(id).title = `${label} (${state.settings.keys[id].toUpperCase()})`;
   }
   $('undo').disabled = !state.history.undo; $('redo').disabled = !state.history.redo;
@@ -2104,6 +2208,12 @@ function renderPanels() {
   }
   state.points.forEach((p, i) => tree.children[i].setAttribute('aria-pressed', selected({ t: 'point', ref: p.ref })));
   dims.replaceChildren();
+  const muscle=state.selection.length===1 && state.selection[0].t==='muscle' && state.muscles.find(e=>serialize(e.refs)===serialize(state.selection[0].ref));
+  if (muscle) {
+    dims.textContent=`肌线 ${muscle.refs.map(refPath).join(' - ')}\n测量长度 ${format(muscle.length)}\n未添加驱动约束（该能力尚未完成）`;
+    dims.append(button('删除肌线',()=>act('muscle.remove',...muscle.refs)));
+    return;
+  }
   if (!seg) { dims.textContent = '单击线段查看约束；在线上右键编辑长度。'; return; }
   const p = getPoint(seg.ref[1]), {r, a, b} = p.params;
   const parts = [`长度 ${format(r.value)}`];
@@ -2131,6 +2241,7 @@ function update(panels = true) {
     const k=key(ref); if (!byLine.has(k)) byLine.set(k,[]); byLine.get(k).push(rel);
   }
   selectionKeys = new Set(state.selection.map(serialize));
+  if (state.tool!=='muscle' || muscleAnchor && !getPoint(muscleAnchor)) muscleAnchor=null;
   if (panels) renderPanels();
   else {
     $('viewName').textContent = ({ '3d': '三维视图', base: '基面视图', zero: '零位面视图' })[state.view.mode];
@@ -2139,7 +2250,7 @@ function update(panels = true) {
   scheduleDraw();
 }
 app.subscribe(effects => {
-  if (effects.includes('model')) { lastClick = null; closePopups(); }
+  if (effects.includes('model')) { lastClick = null; muscleAnchor = null; closePopups(); }
   update(!gesture && effects.some(effect => effect === 'model' || effect === 'session'));
 });
 new ResizeObserver(() => {
@@ -2175,6 +2286,11 @@ function context(hit, at) {
   }
   menu.replaceChildren();
   const item = (label, fn) => menu.append(button(label, () => { closePopups(); fn(); }));
+  if (ref?.t==='muscle') {
+    act('select.set',ref);
+    item('删除肌线',()=>act('muscle.remove',...ref.ref));
+    show(menu,at); return;
+  }
   const segments = state.selection.filter(r => r.t === 'segment');
   const guides = state.selection.filter(r => r.t === 'guide');
   const angle = (first, second) => {
@@ -2274,6 +2390,8 @@ canvas.onpointermove = e => {
     if (state.tool === 'draw') {
       if (!state.points.length) g.preview = [g.at, at];
       else if (p) g.preview = [project(p.position), at];
+    } else if (state.tool === 'muscle') {
+      if (p) g.preview=[project(p.position),at];
     } else if (!g.target) g.box = [g.at, at];
     else if (p) {
       if (first && !selected({ t: 'point', ref: p.ref })) selectHit({ t: 'point', ref: p.ref }, false);
@@ -2303,7 +2421,18 @@ canvas.onpointerup = e => {
     if (!g.moved) {
       const ref = g.target?.ref;
       if (ref && !g.ctrl && !e.ctrlKey) lastClick = { ref, repeated: serialize(ref) === serialize(g.previous?.ref) };
-      selectHit(ref, g.ctrl);
+      if (state.tool === 'muscle' && !g.ctrl && ref?.t === 'point') {
+        if (!muscleAnchor) { muscleAnchor=ref.ref; selectHit(ref, false); report('已选起点；再点一个已有点完成肌线。'); }
+        else if (serialize(muscleAnchor)!==serialize(ref.ref)) {
+          const result=act('muscle.add', muscleAnchor, ref.ref);
+          if (result.ok) { muscleAnchor=null; act('select.clear'); }
+        }
+      } else selectHit(ref, g.ctrl);
+    } else if (!g.ctrl && state.tool === 'muscle') {
+      const end=pointerHit(e,at)?.ref, start=g.target?.ref;
+      if (start?.t==='point' && end?.t==='point') {
+        if (act('muscle.add',start.ref,end.ref).ok) muscleAnchor=null;
+      } else report('肌线必须连接两个已有点。',true);
     } else if (!g.ctrl && state.tool === 'draw') {
       if (!state.points.length) act('draw.start', { from: g.at, at });
       else if (g.target?.ref.t === 'point') act('draw.extend', g.target.ref.ref, { at });
@@ -2333,14 +2462,15 @@ canvas.addEventListener('wheel', e => {
   act('view.zoom', Math.exp(clamp(-delta*.0013, -2, 2)), locationInCanvas(e));
 }, { passive: false });
 
-$('draw').onclick = () => act('tool.set', 'draw');
-$('select').onclick = () => act('tool.set', 'select');
+$('draw').onclick = () => { muscleAnchor=null; act('tool.set', 'bone'); };
+$('muscle').onclick = () => { muscleAnchor=null; act('tool.set', 'muscle'); };
+$('select').onclick = () => { muscleAnchor=null; act('tool.set', 'select'); };
 $('undo').onclick = () => act('history.undo'); $('redo').onclick = () => act('history.redo');
 $('fit').onclick = () => act('view.fit');
 $('base').onclick = () => { const ref = state.selection.find(ref => ref.t === 'point' && ref.ref.path.length); if (ref) act('view.toBase', ref.ref); };
 $('zero').onclick = () => { const ref = chosenSegment(); if (ref) act('view.toZero', ref.ref); };
 for (const name of ['zeroLine', 'rightAngle']) $(name).onchange = e => act(`display.${name}`, e.target.checked);
-$('new').onclick = () => { closePopups(); multi = false; act('file.new'); };
+$('new').onclick = () => { closePopups(); multi = false; muscleAnchor=null; act('file.new'); };
 $('open').onclick = () => $('file').click();
 $('file').onchange = async e => {
   const file = e.target.files[0]; e.target.value = '';
@@ -2363,14 +2493,14 @@ editor.onsubmit = e => {
 };
 window.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
-    lastClick = null;
+    lastClick = null; muscleAnchor=null;
     if (gesture) {
       const id = gesture.id;
       gesture = null; canvas.dataset.navigation = false;
       if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
       update();
     } else if (!menu.hidden || !editor.hidden) closePopups();
-    else if (state.tool === 'draw') act('tool.set', 'select');
+    else if (state.tool === 'draw' || state.tool === 'muscle') act('tool.set', 'select');
     else { multi = false; act('select.clear'); }
     return;
   }

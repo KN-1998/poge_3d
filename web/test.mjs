@@ -192,7 +192,8 @@ test('versioned file roundtrip, structural validation and no session fields', ()
   doc.nodes[2].parent = 2;
   reject('E-FORMAT', 'file.open', doc);
   reject('E-FORMAT', 'file.open', '{');
-  reject('E-UNSUPPORTED', 'draw.connect', O, B);
+  ok('draw.connect', O, B);
+  ok('edit.disconnect', O, B);
   reject('E-UNSUPPORTED', 'face.create', [O, A, B]);
   reject('E-UNSUPPORTED', 'draw.arc');
 });
@@ -246,7 +247,7 @@ test('sibling angle is a directional equation; the driven end retains phase and 
   ok('dim.setAngle', a, b, gamma);
   measure(gamma);
   const doc = JSON.parse(ok('file.save'));
-  assert.equal(doc.format, 'Poge3D.skeleton/3');
+  assert.equal(doc.format, 'Poge3D.skeleton/4');
   assert.equal(doc.nodes[1].a.kind, 'free');
   assert.equal(doc.nodes[1].b.kind, 'free');
   assert.deepEqual(doc.pairs, [{lines:[1,2], angle:gamma}]);
@@ -1026,4 +1027,137 @@ test('parallel substitution preserves the meridian half-space and diagnoses its 
   ok('rel.parallel',a,b,'opposite'); assert.equal(ok('model.definition').mobility,'full');
   assert.equal(ok('model.definition').solution.uniqueness,'unique');
   api.snapshot().points.forEach((p,i)=>near(p.position,before.points[i].position));
+});
+
+
+test('muscle edges close graph cycles without secretly adding equations or changing skeleton freedom',()=>{
+  const {api,ok,reject}=fixture();
+  const a=ok('draw.start',[4,0,0]), b=ok('draw.extend',O,[0,4,0]), c=ok('draw.extend',O,[0,0,4]);
+  const before=ok('model.definition');
+  ok('muscle.add',a,b); ok('muscle.add',b,c); ok('muscle.add',c,a);
+  const graph=ok('model.graph');
+  assert.deepEqual([graph.vertices,graph.edges,graph.components,graph.cycleRank],[4,6,1,3]);
+  assert.equal(ok('model.definition').dof,before.dof);
+  assert.equal(api.snapshot().muscles.length,3);
+  reject('E-PRECOND','muscle.add',b,a);
+  const saved=ok('file.save'); ok('file.open',saved); assert.equal(ok('file.save'),saved);
+  ok('muscle.remove',a,b); assert.equal(ok('model.graph').cycleRank,2);
+  ok('history.undo'); assert.equal(ok('model.graph').cycleRank,3);
+});
+
+
+test('muscle validation is atomic for self, bone, duplicate, absent and malformed edges',()=>{
+  const {ok,reject}=fixture();
+  const a=ok('draw.start',[4,1,0]), b=ok('draw.extend',a,[5,2,3]);
+  reject('E-PRECOND','muscle.add',a,a);
+  reject('E-PRECOND','muscle.add',O,a);
+  reject('E-PRECOND','muscle.add',b,a);
+  reject('E-NOTFOUND','muscle.add',a,{path:['missing']});
+  reject('E-NOTFOUND','muscle.remove',O,b);
+  ok('muscle.add',O,b);
+  reject('E-PRECOND','muscle.add',b,O);
+  const doc=JSON.parse(ok('file.save'));
+  for(const muscles of [null,{},[[0]],[[0,2,1]],[[0,0]],[[0,1]],[[0,99]],[[0,2],[2,0]],[['0',2]],[[0,2.5]]])
+    reject('E-FORMAT','file.open',{...doc,muscles});
+  ok('file.open',{...doc,muscles:[]});
+  assert.equal('muscles' in JSON.parse(ok('file.save')),false);
+});
+
+test('muscle signed tree paths cancel the common mother chain at every geometry',()=>{
+  const {ok,api}=fixture();
+  const a=ok('draw.start',[4,1,2]), b=ok('draw.extend',a,[5,3,4]), c=ok('draw.extend',a,[2,2,1]);
+  const d=ok('draw.extend',b,[8,2,5]), e=ok('draw.extend',O,[-2,4,3]);
+  for(const edge of [[O,d],[c,d],[e,d],[b,c]]) ok('muscle.add',...edge);
+  const verify=()=>{
+    const before=api.snapshot(), saved=ok('file.save'), graph=ok('model.graph');
+    assert.equal(graph.cycleRank,graph.edges-graph.vertices+graph.components);
+    const pos=ref=>before.points.find(p=>JSON.stringify(p.ref)===JSON.stringify(ref)).position;
+    for(const {points} of graph.links) {
+      const info=ok('line.info',points), reverse=ok('line.info',[...points].reverse());
+      const sum=info.expression.terms.reduce((s,{line,sign})=>s.map((v,k)=>v+sign*(pos(line[1])[k]-pos(line[0])[k])),[0,0,0]);
+      near(sum,info.vector); near(reverse.vector,info.vector.map(v=>-v));
+      assert.deepEqual(reverse.expression.terms,info.expression.terms.map(t=>({...t,sign:-t.sign})));
+      assert.ok(Math.abs(Math.hypot(...sum)-info.length)<1e-9);
+    }
+    const common=ok('line.info',[c,d]).expression.terms;
+    assert.equal(common.some(t=>JSON.stringify(t.line[1])===JSON.stringify(a)),false);
+    assert.deepEqual(api.snapshot(),before); assert.equal(ok('file.save'),saved);
+  };
+  verify(); ok('edit.move',[e],[-3,5,7]); verify();
+  // Distinct sibling points may coincide: topology survives a zero vector.
+  const p=api.snapshot().points.find(p=>JSON.stringify(p.ref)===JSON.stringify(b)).position;
+  ok('edit.move',[c],p); verify();
+  near([ok('line.info',[b,c]).length],[0]);
+});
+
+test('muscle selection, deletion, branch cleanup and history share one model transaction',()=>{
+  const {ok,api,reject}=fixture();
+  const a=ok('draw.start',[4,0,1]), b=ok('draw.extend',a,[5,2,2]), c=ok('draw.extend',O,[-2,3,1]);
+  ok('muscle.add',b,c); ok('muscle.add',O,b); ok('muscle.add',a,c);
+  const saved=ok('file.save'), before=api.snapshot().points;
+  ok('select.set',{t:'muscle',ref:[c,b]});
+  assert.deepEqual(api.snapshot().selection,[{t:'muscle',ref:[b,c]}]);
+  ok('edit.delete',api.snapshot().selection[0]);
+  assert.deepEqual(api.snapshot().points,before); assert.equal(api.snapshot().muscles.length,2);
+  assert.deepEqual(api.snapshot().selection,[]);
+  ok('history.undo'); assert.equal(ok('file.save'),saved);
+  ok('history.redo'); assert.equal(api.snapshot().muscles.length,2);
+  ok('history.undo'); ok('edit.delete',point(a));
+  assert.equal(api.snapshot().points.length,2); assert.equal(api.snapshot().muscles.length,0);
+  reject('E-NOTFOUND','line.info',[b,c]);
+  ok('history.undo'); assert.equal(ok('file.save'),saved);
+});
+
+test('muscle persistence canonicalizes edge ordering and migrates bone-only v3 documents',()=>{
+  const {ok}=fixture();
+  const a=ok('draw.start',[4,0,0]), b=ok('draw.extend',O,[0,4,0]), c=ok('draw.extend',O,[0,0,4]);
+  ok('muscle.add',b,c); ok('muscle.add',c,a);
+  const saved=ok('file.save'), graph=ok('model.graph'), doc=JSON.parse(saved);
+  doc.muscles.reverse().forEach(edge=>edge.reverse());
+  ok('file.open',doc); assert.equal(ok('file.save'),saved); assert.deepEqual(ok('model.graph'),graph);
+  delete doc.muscles; doc.format='Poge3D.skeleton/3';
+  ok('file.open',doc); assert.equal(JSON.parse(ok('file.save')).format,'Poge3D.skeleton/4');
+  assert.equal(ok('model.graph').cycleRank,0);
+});
+
+test('muscle previews are read-only and unsupported driving constraints are explicitly rejected',()=>{
+  const {ok,api,reject}=fixture();
+  const a=ok('draw.start',[4,1,0]), b=ok('draw.extend',O,[0,2,4]);
+  const before=api.snapshot(), saved=ok('file.save');
+  const preview=ok('model.preview','muscle.add',a,b);
+  assert.equal(preview.changed,true); assert.deepEqual(preview.moved,[]);
+  assert.equal(preview.nodeCount,before.points.length);
+  assert.deepEqual(api.snapshot(),before); assert.equal(ok('file.save'),saved);
+  ok('muscle.add',a,b);
+  assert.equal(ok('line.info',[a,b]).drivingConstraints,false);
+  for(const [action,...args] of [
+    ['dim.setLength',[a,b],5],['rel.parallel',[O,a],[a,b],'same'],
+    ['rel.perpendicular',[O,a],[a,b]],['rel.equalLength',[O,a],[a,b]],
+    ['dim.setAngle',[O,a],[a,b],Math.PI/3]
+  ]) {
+    reject('E-UNSUPPORTED',action,...args);
+    assert.equal(api.run(action,...args).params.reason,'muscle-constraints-not-implemented');
+  }
+});
+
+
+test('muscle topology remains independent of supported bone constraint completeness',()=>{
+  for(const locked of [false,true]) {
+    const {ok,api}=fixture();
+    assert.deepEqual(ok('model.graph'),{vertices:0,edges:0,components:0,cycleRank:0,cycles:[],links:[]});
+    const a=ok('draw.start',[3,2,4]), b=ok('draw.extend',O,[-3,1,2]), c=ok('draw.extend',a,[2,4,5]);
+    if(locked) dimensioned(ok,['rab','rab','rab']);
+    const before=api.snapshot(), nodes=JSON.parse(ok('file.save')).nodes;
+    for(const edge of [[a,b],[b,c],[O,c]]) ok('muscle.add',...edge);
+    const after=api.snapshot();
+    assert.deepEqual(after.definition,before.definition);
+    assert.deepEqual(JSON.parse(ok('file.save')).nodes,nodes,'no stored bone equation or parameter changes');
+    after.points.forEach((p,i)=>{
+      near(p.position,before.points[i].position);
+      p.frame.forEach((axis,j)=>near(axis,before.points[i].frame[j]));
+      assert.equal(p.fixed,before.points[i].fixed);
+    });
+    assert.equal(ok('model.graph').cycleRank,3);
+    if(locked) assert.ok(after.points.slice(1).every(p=>p.fixed));
+  }
 });
