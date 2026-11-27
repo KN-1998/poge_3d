@@ -728,3 +728,61 @@ test('the same 120-degree edit fully locks a skeleton with its global orientatio
   assert.equal(ok('model.definition').state,'full'); assert.equal(ok('model.definition').dof,0);
   assert.ok(api.snapshot().points.every(p=>p.fixed));
 });
+
+// Oracle uses only exported world-frame axes; never reads a solve pivot or its residual.
+function matrixDocument(count) {
+  const {ok}=fixture(); ok('draw.start',[2,1,1]);
+  for (let i=1;i<count;i++) ok('draw.extend',O,[2+i,1-i,2+i%2]);
+  return JSON.parse(ok('file.save'));
+}
+function checkWorld(api,doc) {
+  const points=api.snapshot().points;
+  for (const {lines:[a,b],angle} of doc.pairs) {
+    const [u,v]=[a,b].map(i=>points[i].frame[2]);
+    const sine=Math.hypot(...u.map((_,k)=>u[(k+1)%3]*v[(k+2)%3]-u[(k+2)%3]*v[(k+1)%3]));
+    near([Math.atan2(sine,dot(u,v))],[angle]);
+  }
+  for (const group of doc.equalLengths ?? []) near(group.map(i=>points[i].params.r.value),group.map(()=>points[group[0]].params.r.value));
+}
+const lineAt=id=>[O,{path:[`A${id}`]}];
+for (const shape of ['chain','star','fork']) for (const anchor of [0,1,4]) for (const reverse of [false,true])
+  test(`signed quotient + independent length group: ${shape}, pin=${anchor}, reverse=${reverse}`,()=>{
+    const {api,ok,reject}=fixture(), doc=matrixDocument(5), sign=[0,1,-1,-1,1], h=1.19;
+    const edges={chain:[[1,2],[2,3],[3,4]],star:[[1,2],[1,3],[1,4]],fork:[[1,2],[2,3],[2,4]]}[shape];
+    doc.pairs=edges.map(([a,b])=>({lines:[a,b],angle:sign[a]===sign[b]?0:Math.PI}));
+    doc.pairs.push({lines:[2,5],angle:Math.PI-h});
+    if (reverse) doc.pairs.reverse().forEach(r=>r.lines.reverse());
+    if (anchor) for (const k of ['a','b']) doc.nodes[anchor][k].kind='dim';
+    doc.equalLengths=[[1,2,3,4,5]]; doc.nodes[1].r.kind='dim';
+    ok('file.open',doc); checkWorld(api,doc); const def=ok('model.definition'); assert.equal(def.dof,anchor?1:3);
+    const args=[lineAt(1),lineAt(5)]; reject('E-CONFLICT','dim.setAngle',...args,h+.1);
+    const before=ok('file.save'); ok('dim.setAngle',...args,h); assert.equal(ok('model.definition').state,'over');
+    ok('history.undo'); assert.equal(ok('file.save'),before); ok('history.redo'); ok('file.open',ok('file.save'));
+    checkWorld(api,JSON.parse(ok('file.save')));
+    const closing=shape==='star'?[2,4]:[1,3]; reject('E-CONFLICT','dim.setAngle',...closing.map(lineAt),sign[closing[0]]===sign[closing[1]]?Math.PI:0);
+  });
+for (const free of [true,false]) for (const root of [0,2,4]) for (const shape of ['star','chain'])
+  test(`angular forest: ${free?'sphere':'latitude'}, pin=${root}, ${shape}`,()=>{
+    const {api,ok}=fixture(), doc=matrixDocument(5), h=[.81,1.24,.97,1.6];
+    for (const n of doc.nodes.slice(1)) {
+      n.r.kind='dim'; if (!free) { n.a.kind='dim'; n.a.value=1.38; }
+      if (n.id===root) { n.a.kind=n.b.kind='dim'; }
+    }
+    const edges=shape==='star'?[[3,1],[3,2],[3,4],[3,5]]:[[1,4],[4,3],[3,2],[2,5]];
+    doc.pairs=edges.map((lines,i)=>({lines,angle:h[i]})); ok('file.open',doc); checkWorld(api,doc);
+    const count=free?(root?4:6):(root?0:1);
+    assert.equal(ok('model.definition').dof,count); const pair=edges[2].map(lineAt), val=1.07;
+    const p=ok('model.preview','dim.setAngle',...pair,val); ok('dim.setAngle',...pair,val); assert.deepEqual(p.definition,ok('model.definition'));
+    checkWorld(api,JSON.parse(ok('file.save'))); assert.equal(p.definition.dof,count);
+  });
+test('latitude cycle and two pins: verify every chord, never accept a half-solved candidate',()=>{
+  const {api,ok,reject}=fixture(), doc=matrixDocument(4), b=[.12,.91,1.86,2.24];
+  for (const n of doc.nodes.slice(1)) {n.a.kind='dim'; n.a.value=Math.PI/2; n.b.value=b[n.id-1];}
+  doc.pairs=[[1,3],[2,3],[2,4],[1,4]].map(([a,c])=>({lines:[a,c],angle:Math.abs(b[a-1]-b[c-1])}));
+  for (const pins of [[],[1],[1,2]]) {
+    for (const id of pins) doc.nodes[id].b.kind='dim'; ok('file.open',doc); checkWorld(api,doc);
+    reject('E-SOLVE','dim.setAngle',lineAt(1),lineAt(4),1.01);
+  }
+  for (const n of doc.nodes.slice(1)) n.a.value=.2;
+  reject('E-CONFLICT','file.open',doc);
+});

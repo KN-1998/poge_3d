@@ -228,43 +228,64 @@ function writeDirection(n, d) {
 const pairIds = (a, b) => a < b ? [a,b] : [b,a];
 const orderPairs = (p,q) => p.lines[0]-q.lines[0] || p.lines[1]-q.lines[1];
 const setPairs = (doc, pairs) => { if (pairs.length) doc.pairs = pairs.sort(orderPairs); else delete doc.pairs; };
-// Substitute an unconstrained leaf direction tied to a constrained axis. Only
-// direction is shared: its position, radius and polar zero plane stay its own.
-function directionGraph(doc,nodes) {
-  const pairs=doc.pairs ?? [], aliases=new Map(), links=new Map(), parents=new Set();
-  if (pairs.some(r=>pole(r.angle))) {
-    for (const n of nodes.values()) parents.add(n.parent);
-    for (const r of pairs) if (pole(r.angle)) for (const id of r.lines) links.set(id,(links.get(id) ?? 0)+1);
-    for (const r of pairs) if (pole(r.angle)) for (const side of [0,1]) {
-      const id=r.lines[side], n=nodes.get(id), base=nodes.get(r.lines[1-side]);
-      if (!parents.has(id) && links.get(id)===1 && n.a.kind==='free' && n.b.kind==='free' &&
-          (base.a.kind==='dim' || base.b.kind==='dim')) aliases.set(id,{base:base.id,angle:r.angle});
-    }
+// A parallel component has one world axis and a sign per member. Its spanning
+// forest proves parity and redundancy independently of frames or solve pivots.
+function directionGraph(doc,nodes,prefer) {
+  const rows=[], aliases=new Map(), redundant=[], signed=new Map(), forest=components(), adj=new Map();
+  const parents=new Set(doc.nodes.map(n=>n.parent)), pairs=doc.pairs ?? [];
+  for (const r of pairs) if (pole(r.angle)) {
+    const independent=forest.join(...r.lines);
+    for (const id of r.lines) { if (!adj.has(id)) adj.set(id,[]); adj.get(id).push(r); }
+    if (!independent) redundant.push(r.lines);
   }
-  const rows=[], seen=new Map(), redundant=[];
+  const redundantEdges=new Set(redundant);
+  for (const start of adj.keys()) if (!signed.has(start)) {
+    const ids=[start]; signed.set(start,{axis:start,sign:1});
+    for (const id of ids) for (const r of adj.get(id)) {
+      const peer=r.lines[0]===id?r.lines[1]:r.lines[0], sign=signed.get(id).sign*(r.angle===0?1:-1);
+      if (!signed.has(peer)) { signed.set(peer,{axis:start,sign}); ids.push(peer); }
+      else assert(signed.get(peer).sign===sign,'E-CONFLICT',{reason:'inconsistent-equations',related:ids,required:r.angle,available:PI-r.angle});
+    }
+    const anchors=ids.filter(id=>parents.has(id) || ['a','b'].some(k=>nodes.get(id)[k].kind==='dim'));
+    // Do not erase a member's own angle slots or introduce a parent/frame cycle.
+    // With multiple structural anchors keep their actual forest rows;
+    // the signed component still proves implied and contradictory angles.
+    if (anchors.length>1) continue;
+    const movable=ids.length===2 && prefer?.lines.every(id=>ids.includes(id)) ? prefer.first : null;
+    const base=anchors[0] ?? ids.reduce((a,b)=>a===movable?b:b===movable?a:Math.max(a,b));
+    for (const id of ids) if (id!==base) aliases.set(id,{base,angle:signed.get(id).sign===signed.get(base).sign?0:PI});
+  }
+  const seen=new Map();
   for (const r of pairs) {
     if (pole(r.angle)) {
-      if (!r.lines.some(id=>aliases.has(id))) rows.push(r);
+      if (!redundantEdges.has(r.lines) && !r.lines.some(id=>aliases.has(id))) rows.push(r);
       continue;
     }
-    const [a,b]=r.lines.map(id=>aliases.get(id)), lines=pairIds(a?.base ?? r.lines[0],b?.base ?? r.lines[1]);
-    const angle=(a?.angle===PI)!==(b?.angle===PI) ? PI-r.angle : r.angle;
-    const k=lines.join(':'), previous=seen.get(k), required=lines[0]===lines[1]?0:previous?.angle;
+    const [a,b]=r.lines.map(id=>signed.get(id) ?? {axis:id,sign:1});
+    const key=pairIds(a.axis,b.axis).join(':'), value=a.sign===b.sign?r.angle:PI-r.angle, previous=seen.get(key);
+    const required=a.axis===b.axis?0:previous?.value;
     if (required!==undefined) {
-      assert(Math.abs(required-angle)<=TOL,'E-CONFLICT',{reason:'inconsistent-equations',related:[...r.lines,...(previous?.source ?? lines)],required,available:angle});
+      assert(Math.abs(required-value)<=TOL,'E-CONFLICT',{reason:'inconsistent-equations',related:[...r.lines,...(previous?.lines ?? [])],required,available:value});
       redundant.push(r.lines); continue;
     }
-    const row={lines,angle,source:r.lines}; seen.set(k,row); rows.push(row);
+    seen.set(key,{value,lines:r.lines});
+    const [l,h]=r.lines.map(id=>aliases.get(id));
+    rows.push({lines:pairIds(l?.base ?? r.lines[0],h?.base ?? r.lines[1]),angle:(l?.angle===PI)!==(h?.angle===PI)?PI-r.angle:r.angle,source:r.lines});
   }
   return {aliases,rows,redundant};
 }
-// On fixed nonpolar latitudes a tree edge fixes a phase difference. Orient
-// the tree once from its pinned (or canonical free) phase, never per edge.
-function phaseTreePivots(rows,nodes) {
-  const adj=new Map(), pivots=new Map(), visited=new Set();
+// In one parent frame, fixed nonpolar latitudes leave signed phase offsets.
+// Transport the current mirror branch on a spanning forest, then verify every
+// original edge (including chords/pins). Never try combinations of signs.
+function directionForest(rows,nodes) {
+  const adj=new Map(), pivots=new Map(), visited=new Set(), excluded=new Set();
   for (const r of rows) {
     const [a,b]=r.lines.map(id=>nodes.get(id));
-    if (a.parent!==b.parent || [a,b].some(n=>n.a.kind!=='dim' || pole(n.a.value))) continue;
+    if (a.parent!==b.parent) { for (const id of r.lines) excluded.add(id); continue; }
+    if ([a,b].every(n=>n.a.kind==='dim' && !pole(n.a.value))) {
+      const lo=Math.abs(a.a.value-b.a.value), sum=a.a.value+b.a.value, hi=Math.min(sum,TAU-sum);
+      assert(r.angle>=lo-TOL && r.angle<=hi+TOL,'E-CONFLICT',{reason:'direction-outside-domain',related:r.source ?? r.lines,required:r.angle,range:[lo,hi]});
+    }
     for (const n of [a,b]) { if (!adj.has(n.id)) adj.set(n.id,[]); adj.get(n.id).push(r); }
   }
   for (const id of adj.keys()) if (!visited.has(id)) {
@@ -273,11 +294,19 @@ function phaseTreePivots(rows,nodes) {
       edges.add(r); const peer=r.lines[0]===k?r.lines[1]:r.lines[0];
       if (!visited.has(peer)) { visited.add(peer); ids.push(peer); }
     }
-    const pins=ids.filter(k=>nodes.get(k).b.kind==='dim');
-    if (edges.size<2 || edges.size!==ids.length-1 || pins.length>1) continue;
-    const root=pins[0] ?? ids.reduce((a,b)=>Math.min(a,b)), queue=[root];
+    if (edges.size<2) continue;
+    const members=ids.map(k=>nodes.get(k)), latitude=members.every(n=>n.a.kind==='dim' && !pole(n.a.value));
+    const queue=ids.filter(k=>nodes.get(k).b.kind==='dim');
+    // A free spherical child has a circle about its parent. One pinned root
+    // suffices on a tree; a spherical chord is not a phase check.
+    if (!latitude && (edges.size!==ids.length-1 || queue.length>1 || ids.some(k=>excluded.has(k)) ||
+        members.some(n=>n.a.kind!==n.b.kind) || [...edges].some(r=>pole(r.angle)))) continue;
+    if (!queue.length) queue.push(ids.reduce((a,b)=>Math.min(a,b)));
+    const reached=new Set(queue);
     for (const k of queue) for (const r of adj.get(k)) if (!pivots.has(r)) {
-      const peer=r.lines[0]===k?r.lines[1]:r.lines[0]; pivots.set(r,peer); queue.push(peer);
+      const peer=r.lines[0]===k?r.lines[1]:r.lines[0];
+      pivots.set(r,reached.has(peer)?null:peer);
+      if (!reached.has(peer)) { reached.add(peer); queue.push(peer); }
     }
   }
   return pivots;
@@ -292,10 +321,11 @@ function directionalRows(doc, nodes, prefer) {
   const frames = new Map([[0,doc.seedFrame ?? I]]);
   for (const n of nodes.values()) if (n.id) frames.set(n.id,relative(frames.get(n.parent),n.a.value,n.b.value));
   const chain = n => { const out = []; for (; n.id; n=nodes.get(n.parent)) out.push(n); return out; };
-  const graph=directionGraph(doc,nodes), phasePivots=phaseTreePivots(graph.rows,nodes);
+  const graph=directionGraph(doc,nodes,prefer), pivots=directionForest(graph.rows,nodes);
   for (const [id,{base,angle}] of graph.aliases) rows.set(id,[{base,angle,lines:pairIds(id,base)}]);
   for (const row of graph.rows) {
-    const {lines:[i,j],angle,source}=row, follower=phasePivots.get(row);
+    const {lines:[i,j],angle,source}=row, follower=pivots.get(row);
+    if (follower===null) continue; // chord: checked against final world directions
     if (follower!==undefined) {
       if (!rows.has(follower)) rows.set(follower,[]);
       rows.get(follower).push({base:follower===i?j:i,angle,lines:source ?? row.lines}); continue;
@@ -679,7 +709,11 @@ function analyzeDefinition(doc, cache) {
         let extra=0;
         const spherical=loose.length===vertices.length && loose.every(bothFree);
         const polar=vertices.filter(nearPole).length;
-        for (let i=0;i<queue.length && adj.size>2;i++) {
+        // Remove a leaf of a spherical tree: its angle to its sole neighbour
+        // leaves one circle. One fixed root removes only the common axis DOFs.
+        if (!polar && group.length===vertices.length-1 && loose.every(bothFree) && vertices.length-loose.length<=1)
+          count=group.length+(spherical?2:0);
+        for (let i=0;count===null && i<queue.length && adj.size>2;i++) {
           const e=queue[i], edges=adj.get(e);
           if (!edges || !bothFree(e) || nearPole(e) && !spherical) continue;
           const [a,b]=edges;
