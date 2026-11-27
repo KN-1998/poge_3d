@@ -850,3 +850,18 @@ test('undo and redo invert only the calibration, preserving a later camera orbit
   near([undone.scale],[initial.scale]);near(undone.center,initial.center);assert.deepEqual(undone.frame,after.frame);
   ok('history.redo');assert.deepEqual(api.snapshot().view,after);
 });
+
+const liveCrossParent = () => JSON.parse(readFileSync(new URL('./fixtures/live-cross-parent.json',import.meta.url),'utf8'));
+test('live browser: a fold closes the same world dot-product triangle across parent frames',()=>{
+  const {ok,api}=fixture(); ok('file.open',liveCrossParent());
+  const a=[O,A], b=[A,{path:['A1','B2']}], c=[O,{path:['A2']}];
+  const before=api.snapshot(), saved=ok('file.save');
+  const preview=ok('model.preview','rel.perpendicular',a,b);
+  assert.equal(ok('file.save'),saved); assert.deepEqual(api.snapshot(),before);
+  ok('rel.perpendicular',a,b);
+  for(const pair of [[a,b],[a,c],[b,c]]) near([ok('dim.angleInfo',...pair).value],[Math.PI/2]);
+  assert.equal(ok('model.definition').dof,6);
+  const after=api.snapshot().points; ok('file.open',ok('file.save'));
+  api.snapshot().points.forEach((p,i)=>near(p.position,after[i].position));
+  assert.deepEqual(preview.definition,ok('model.definition'));
+});
