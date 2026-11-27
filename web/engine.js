@@ -68,26 +68,29 @@ function polarRange(a, gamma) {
 
 // All directional equations are in the common parent's frame. Intersect
 // the unit sphere with the affine planes, leaving a sphere, circle, or point(s).
-function angularSpace(n, rows, frames, uncertain) {
-  const normals = [];
-  let center = O, radius = 1, forward = null;
+function angularSpace(n, rows, frames, uncertain, hemisphere = null) {
+  const normals = [], dependentRows = [];
+  let center = O, radius = 1, forward = hemisphere;
   const conflict = (condition, reason, details) => {
     if (!condition) assert(false, uncertain ? 'E-SOLVE' : 'E-CONFLICT', { node: n.id, related:rows.flatMap(r=>r.lines ?? [r.base]), reason, ...details });
   };
   const plane = (axis, offset, sine) => {
     const left = normals.reduce((v, u) => sub(v, mul(u, dot(u, v))), axis);
     const len = norm(left), gap = offset - dot(axis, center);
-    if (len <= ANGLE) { conflict(Math.abs(gap) <= TOL, 'inconsistent-equations', { residual: Math.abs(gap) }); return; }
+    if (len <= ANGLE) { conflict(Math.abs(gap) <= TOL, 'inconsistent-equations', { residual: Math.abs(gap) }); return false; }
     const u = mul(left, 1 / len), step = gap / len;
     conflict(Math.abs(step) <= radius + TOL, 'direction-outside-domain', { required: Math.abs(step), available: radius });
     center = add(center, mul(u, step));
     const abs = Math.min(radius, Math.abs(step));
     radius = !normals.length && sine !== undefined ? sine : Math.sqrt((radius - abs) * (radius + abs));
-    normals.push(u);
+    normals.push(u); return true;
   };
   for (const [i, {angle, arm}] of rows.entries()) {
     const axis = frames[i][2], target = Math.cos(angle);
-    if (!arm) { plane(axis,target,angle===0 || angle===PI ? 0 : Math.sin(angle)); continue; }
+    if (!arm) {
+      if (!plane(axis,target,angle===0 || angle===PI ? 0 : Math.sin(angle))) dependentRows.push(i);
+      continue;
+    }
     // Rz(b)Ry(a) carries the entire locked arm. With one angle fixed the dot
     // product is a single sinusoid in the other: another plane on the same sphere.
     const [x,y,z] = arm, [tx,ty,tz] = axis;
@@ -125,10 +128,19 @@ function angularSpace(n, rows, frames, uncertain) {
       return other;
     }
     // Fixed azimuth means a half plane, not two opposite rays. Clamp to a pole.
-    const pole = dot(hint, Z) || dot(fallback, Z);
-    return pole < 0 ? mul(Z, -1) : Z;
+    const boundary = unit(cross(normals[0],forward));
+    const side = dot(hint,boundary) || dot(fallback,boundary);
+    return side < 0 ? mul(boundary,-1) : boundary;
   };
-  return { pick, center, normal: normals[0], dof: radius <= EPS ? 0 : Math.max(0, 2 - normals.length) };
+  // A zero-dimensional intersection can still contain two isolated mirrors.
+  const isolated = radius <= EPS || normals.length === 3;
+  let branches=isolated?1:normals.length===2?2:null;
+  if (branches===2 && forward) {
+    const delta=mul(unit(cross(...normals)),radius);
+    branches=Number(dot(add(center,delta),forward)>=-TOL)+Number(dot(sub(center,delta),forward)>=-TOL);
+    conflict(branches>0,'opposite-zero-ray');
+  }
+  return { pick, center, normal: normals[0], dof: isolated ? 0 : Math.max(0, 2 - normals.length), branches, dependentRows };
 }
 
 const phaseDirection = (basis, phase) => world(basis, [Math.cos(phase), Math.sin(phase), 0]);
@@ -154,14 +166,15 @@ function directionEquations(doc) {
 // Meridian dimensions in moving frames require a different algebraic domain;
 // an uneliminated graph is explicitly not a certificate of conflict or rigidity.
 function sphereProgram(doc, prefer) {
-  if (doc.format!==FORMAT || !doc.pairs?.length) return null;
+  if (doc.format!==FORMAT || !doc.nodes.length) return null;
   const equations=directionEquations(doc), nodes=new Map(doc.nodes.map(n=>[n.id,n]));
-  const frames=new Map([[0,doc.seedFrame ?? I]]), pins=new Map([[0,(doc.seedFrame ?? I)[2]]]), pinnedFrames=new Set([0]);
+  const frames=new Map([[0,doc.seedFrame ?? I]]), pins=new Map([[0,(doc.seedFrame ?? I)[2]]]), pinnedFrames=new Set([0]), meridians=[];
   for (const n of doc.nodes) if (n.id) {
     frames.set(n.id,relative(frames.get(n.parent),n.a.value,n.b.value));
     if (n.b.kind==='dim') {
-      if (n.a.kind!=='dim' || !pinnedFrames.has(n.parent)) return null;
-      pins.set(n.id,frames.get(n.id)[2]); pinnedFrames.add(n.id);
+      if (!pinnedFrames.has(n.parent)) return null;
+      if (n.a.kind==='dim') { pins.set(n.id,frames.get(n.id)[2]); pinnedFrames.add(n.id); }
+      else meridians.push({id:n.id,normal:frames.get(n.id)[1],forward:phaseDirection(frames.get(n.parent),n.b.value)});
     }
   }
   const adj=new Map(doc.nodes.map(n=>[n.id,[]])), signed=new Map(), groups=new Map(), redundant=[], forest=components();
@@ -192,6 +205,19 @@ function sphereProgram(doc, prefer) {
     const edge={lines:pairIds(a.axis,b.axis),angle,source:row.lines};
     graph.get(a.axis).set(b.axis,edge); graph.get(b.axis).set(a.axis,edge);
   }
+  // A zero angle is an oriented meridian, not an unoriented plane. Compile
+  // its normal into the same sphere equations and keep the half-space guard.
+  const hemispheres=new Map();
+  for (const {id,normal,forward} of meridians) {
+    const {axis,sign}=signed.get(id), gate=mul(forward,sign), old=hemispheres.get(axis);
+    // Intersecting distinct meridian half-spaces needs a spherical region, not
+    // the single hemisphere represented here. Leave that domain to its solver.
+    if (old && norm(sub(old,gate))>TOL) return null;
+    hemispheres.set(axis,gate);
+    const base=-id, edge={lines:[base,axis],angle:PI/2,source:[id]};
+    anchors.set(base,normal); graph.set(base,new Map([[axis,edge]]));
+    graph.get(axis).set(base,edge);
+  }
   // Fixed world directions have a known mutual shape without adding dimensions.
   const connected=(a,b)=>graph.get(a).has(b) || anchors.has(a) && anchors.has(b);
   const live=new Map([...graph].map(([id,links])=>[id,new Map(links)])), plan=[];
@@ -203,12 +229,19 @@ function sphereProgram(doc, prefer) {
     const id=queue[i], links=live.get(id); if (!links) continue;
     const peers=[...links.keys()];
     if (peers.some((a,i)=>peers.some((b,j)=>j>i && !connected(a,b)))) continue;
-    plan.push({id,rows:[...links].map(([base,row])=>({base,angle:row.angle,lines:row.source}))});
+    plan.push({id,rows:[...links].map(([base,row])=>({base,angle:row.angle,lines:row.source})).sort((a,b)=>a.base-b.base)});
     live.delete(id);
     for (const peer of peers) { live.get(peer)?.delete(id); if (!anchors.has(peer)) queue.push(peer); }
   }
-  const unresolved=[...live.keys()].filter(id=>!anchors.has(id));
-  return {equations,frames,signed,groups,anchors,pins,graph,plan:plan.reverse(),unresolved,redundant};
+  const unresolved=[...live.keys()].filter(id=>!anchors.has(id)), blocks=[], remaining=new Set(unresolved);
+  // Connected residual blocks are proof obligations, never conflicting equations.
+  for (const start of unresolved) if (remaining.delete(start)) {
+    const block=[start];
+    for (const id of block) for (const peer of live.get(id).keys())
+      if (remaining.delete(peer)) block.push(peer);
+    blocks.push(block.sort((a,b)=>a-b));
+  }
+  return {equations,frames,signed,groups,anchors,pins,graph,plan:plan.reverse(),unresolved,blocks,redundant,hemispheres};
 }
 
 // Direction reconstruction precedes parent-frame/endpoint reconstruction.
@@ -221,15 +254,19 @@ function solveSpheres(program, doc, continuity, prefer) {
     // Keeping a satisfying stored witness is not solving a new closure.
     const valid=equations.every(r=>Math.abs(siblingAngle(raw(r.lines[0]),raw(r.lines[1]))-r.angle)<=TOL);
     assert(valid,'E-SOLVE',{reason:'uneliminated-direction-block',related:unresolved.flatMap(id=>groups.get(id))});
-    return null;
+    // Reuse the verified witness instead of re-routing a closure through the
+    // old directed dependency solver. It proves existence, NOT rigidity.
+    for (const id of unresolved) { axes.set(id,raw(id)); fixed.set(id,false); }
   }
   for (const [id,links] of program.graph) if (anchors.has(id)) for (const [base,row] of links) if (anchors.has(base))
     assert(Math.abs(siblingAngle(anchors.get(id),anchors.get(base))-row.angle)<=TOL,'E-CONFLICT',{reason:'invariant-angle',related:row.source});
+  for (const [id,forward] of program.hemispheres) if (anchors.has(id))
+    assert(dot(anchors.get(id),forward)>=-TOL,'E-CONFLICT',{reason:'opposite-zero-ray',related:groups.get(id)});
   const freeNode=id=>({id,a:param(0),b:param(0)});
   for (const {id,rows} of plan) {
     const members=groups.get(id), chosen=members.includes(prefer?.drive)?prefer.drive:
       members.find(k=>nodes.get(k).a.kind==='dim' || doc.nodes.some(n=>n.parent===k)) ?? members[0];
-    const source=rows.map(r=>[X,Y,axes.get(r.base)]), space=angularSpace(freeNode(id),rows,source,false);
+    const source=rows.map(r=>[X,Y,axes.get(r.base)]), space=angularSpace(freeNode(id),rows,source,false,program.hemispheres.get(id));
     const n=nodes.get(chosen), prev=continuity?.cache.get(chosen), sign=signed.get(chosen).sign;
     const unchanged=prev && prev.n.a.value===n.a.value && prev.n.b.value===n.b.value;
     const hint=mul(unchanged?prev.f[2]:raw(chosen),sign);
@@ -239,7 +276,7 @@ function solveSpheres(program, doc, continuity, prefer) {
     axes.set(id,space.pick(hint,mul(fallback,sign))); spaces.set(id,space);
     fixed.set(id,space.dof===0 && rows.every(r=>fixed.get(r.base)));
   }
-  const directions=new Map();
+  const directions=new Map([...anchors].filter(([id])=>id<0));
   for (const [id,{axis,sign}] of signed) directions.set(id,mul(axes.get(axis),sign));
   for (const {lines,angle} of equations)
     assert(Math.abs(siblingAngle(...lines.map(id=>directions.get(id)))-angle)<=TOL,'E-SOLVE',{reason:'direction-check-failed',related:lines});
@@ -510,9 +547,12 @@ function evaluate(model, continuity, targets, prefer) {
       const basis = frames[0];
       const uncertain = !legacy && sources.some(e => e.n.parent===n.parent ? !e.axisFixed : !e.oriented || !parent.oriented);
       const axis=program?.signed.get(n.id), stage=spheres && program.plan.find(step=>step.id===axis.axis);
-      const worldRows=spheres ? (stage?.rows ?? []).map(row=>({...row,angle:axis.sign===1?row.angle:PI-row.angle})) : null;
+      const worldRows=spheres ? stage ? stage.rows.map(row=>({...row,angle:axis.sign===1?row.angle:PI-row.angle})) :
+        spheres.fixed.get(axis.axis) ? [{base:n.id,angle:0}] : [] : null;
       const worldFrames=worldRows?.map(row=>[X,Y,local(parent.f,spheres.directions.get(row.base))]);
-      const space = spheres ? angularSpace({...n,a:param(0),b:param(0)},worldRows,worldFrames,false) : angularSpace(n,rels,frames,uncertain);
+      const gate=program?.hemispheres.get(axis?.axis);
+      const space = spheres ? angularSpace({...n,a:param(0),b:param(0)},worldRows,worldFrames,false,
+        gate?mul(local(parent.f,gate),axis.sign):null) : angularSpace(n,rels,frames,uncertain);
       const range = bounds.get(n.id);
       assert(!range || range[0]<=range[1]+TOL,'E-CONFLICT',{node:n.id,reason:'disjoint-polar-bands',range});
       const polar = range ? clamp(n.a.value,...range) : n.a.value;
@@ -687,7 +727,8 @@ function components() {
 // a Jacobian rank at the current pose. Fixedness propagates along the SAME plan.
 function analyzeSpheres(doc, cache) {
   const {program,fixed}=cache.sphere, {plan,anchors,graph,groups,signed}=program;
-  const refs=ids=>ids.map(id=>cache.get(id).ref), redundant=[], issues=[];
+  const refs=ids=>[...new Set(ids.map(id=>Math.abs(id)))].map(id=>cache.get(id).ref), redundant=[], issues=program.blocks.map(ids=>
+    ({reason:'unreduced-angle-block',refs:refs(ids.flatMap(id=>groups.get(id)))}));
   let lengthDof=0, angular=0;
   for (const e of cache.values()) if (e.n.id && !e.fixedR && (!e.lengthGroup || e.lengthGroup[0]===e.n.id)) lengthDof++;
   for (const group of doc.equalLengths ?? []) {
@@ -695,10 +736,20 @@ function analyzeSpheres(doc, cache) {
     if (dims.length>1) redundant.push({reason:'shared-length-dimensions',refs:refs(dims),excess:dims.length-1});
   }
   for (const ids of program.redundant) redundant.push({reason:'implied-angle',refs:refs(ids)});
+  for (const {id,rows} of plan) {
+    const space=cache.sphere.spaces.get(id);
+    // Only immutable references certify this affine dependency for the whole
+    // solution set; never promote a coincidence of moving axes to redundancy.
+    if (rows.every(r=>anchors.has(r.base))) for (const i of space.dependentRows) {
+      const row=rows[i];
+      if (row.base>=0) redundant.push({reason:'invariant-angle',refs:refs(row.lines)});
+    }
+  }
   for (const {lines} of doc.pairs ?? []) if (lines.every(id=>program.pins.has(id)) && !program.redundant.some(ids=>lines.every(id=>ids.includes(id))))
     redundant.push({reason:'invariant-angle',refs:refs(lines)});
   for (const {id,rows} of plan) {
     if (rows.length<2) angular+=2-rows.length;
+    else if (cache.sphere.spaces.get(id).dof>0) angular+=cache.sphere.spaces.get(id).dof;
     else {
       // Distinct nonparallel neighbouring axes are certified by an edge angle,
       // or by two immutable world anchors. Parallel rows were already quotiented.
@@ -709,7 +760,7 @@ function analyzeSpheres(doc, cache) {
   }
   // A polar chart can carry an unobservable frame phase. Do not report a pose
   // dimension across that singular chart unless its downstream phase is pinned.
-  for (const ids of groups.values()) if (ids.length>1 && ids.some(id=>id && Math.sin(cache.get(id).values[1])<=ANGLE))
+  for (const ids of groups.values()) if (ids.length>1 && ids.some(id=>id && Math.sin(cache.get(id).values[1])<=ANGLE && cache.get(id).n.b.kind!=='dim'))
     issues.push({reason:'polar-boundary',refs:refs(ids)});
   const poses=new Map([[0,{fixed:true,frame:true}]]);
   for (const e of cache.values()) if (e.n.id) {
@@ -907,6 +958,26 @@ function analyzeDefinition(doc, cache) {
   return {result,poses};
 }
 
+// Solution-set information is separate from local mobility and redundant input.
+// Only a verified model reaches this function. No Jacobian or branch enumeration.
+function solutionCertificate(doc, cache, definition) {
+  let uniqueness='undetermined', cardinality='undetermined', proof='verified-witness';
+  const sphere=cache.sphere;
+  if (definition.lengthDof>0 || definition.dof>0) {
+    uniqueness='multiple'; cardinality='continuous'; proof='free-parameter';
+  } else if (sphere && !definition.issues.length) {
+    const fibers=[...sphere.spaces.values()];
+    if (fibers.every(s=>s.dof===0 && s.branches!==null)) {
+      const binaryChoices=fibers.filter(s=>s.branches===2).length;
+      uniqueness=binaryChoices?'multiple':'unique'; cardinality=binaryChoices?'finite':'one';
+      return {existence:'satisfied',uniqueness,cardinality,proof:'sphere-elimination',binaryChoices};
+    }
+  } else if (doc.nodes.every(n=>!n.id || cache.get(n.id).fixedR && n.a.kind==='dim' && n.b.kind==='dim')) {
+    uniqueness='unique'; cardinality='one'; proof='fixed-relative-frames';
+  }
+  return {existence:'satisfied',consistency:'consistent',uniqueness,cardinality,proof};
+}
+
 function describeConflict(doc, error) {
   const source = error.params ?? {}, nodes = new Map(doc.nodes.map(n => [n.id, n]));
   const ref = id => {
@@ -945,7 +1016,13 @@ function createWorkbench() {
   let sequence=0;
   const analyses=new WeakMap();
   const definition=(doc=model, solved=cache)=>{
-    if (!analyses.has(solved)) analyses.set(solved,analyzeDefinition(doc,solved));
+    if (!analyses.has(solved)) {
+      const analysis=analyzeDefinition(doc,solved);
+      analysis.result.solution=solutionCertificate(doc,solved,analysis.result);
+      analysis.result.equation=analysis.result.solution.consistency==='undetermined'?'undetermined':
+        analysis.result.solution.consistency==='consistent'?'consistent':analysis.result.solution.consistency;
+      analyses.set(solved,analysis);
+    }
     return analyses.get(solved);
   };
   const bind = (name, type, run) => actions.set(name, { type, run });
@@ -1471,18 +1548,18 @@ function createWorkbench() {
         const requested = name.startsWith('dim.') && name !== 'dim.removeAngle' && name !== 'dim.remove'
           ? { kind: name, refs: args.slice(0, -1), value: args.at(-1) } : name.startsWith('rel.') ? {kind:name,args} : null;
         const constraintEdit=requested || name==='file.open';
-        const candidateState=constraintEdit && result.code==='E-CONFLICT' ? 'over' : result.code==='E-SOLVE' ? 'undetermined' : null;
-        throw { code: result.code, params: { ...(candidateState ? {candidateState} : {}), ...(requested ? { requested } : {}), ...result.params, action: name } };
+        const candidateState=constraintEdit && result.code==='E-CONFLICT' ? 'infeasible' : result.code==='E-SOLVE' ? 'undetermined' : null;
+        throw { code: result.code, params: { ...(candidateState ? {candidateState, candidateSolution:{existence:result.code==='E-CONFLICT'?'none':'undetermined',consistency:result.code==='E-CONFLICT'?'inconsistent':'undetermined',uniqueness:'undetermined'}} : {}), ...(requested ? { requested } : {}), ...result.params, action: name } };
       }
       throw result;
     }
   }
   bind('model.definition','query',()=>definition().result);
   bind('model.diagnostics','query',()=>{
-    const program=sphereProgram(model);
+    const program=cache.sphere?.program ?? sphereProgram(model);
     return {equationScope:'world-directions-only',equations:directionEquations(model),definition:definition().result,
       solver:{domain:program?'world-dot-products':'relative-frame',complete:false,
-        unresolved:program?.unresolved ?? null,
+        unresolved:program?.unresolved ?? null, blocks:program?.blocks ?? null,
         elimination:program?.plan.map(({id,rows})=>({axis:id,references:rows.map(r=>r.base)})) ?? null},
       events:journal};
   });

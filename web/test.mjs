@@ -599,7 +599,7 @@ test('equal length has one scalar; redundant dimensions and contradictory reques
   assert.equal(definition.state,'over'); assert.equal(definition.mobility,'under'); assert.equal(definition.dof,4);
   assert.deepEqual(definition.redundant,[{reason:'shared-length-dimensions',refs:[a[1],b[1]],excess:1}]);
   assert.deepEqual(api.snapshot(),before); assert.equal(ok('file.save'),open);
-  const failure=api.run('model.preview','dim.setLength',a,3); assert.equal(failure.params.candidateState,'over');
+  const failure=api.run('model.preview','dim.setLength',a,3); assert.equal(failure.params.candidateState,'infeasible');
   assert.deepEqual(api.run('dim.setLength',a,3),failure); assert.deepEqual(api.snapshot(),before);
   ok('dim.setLength',a,2); assert.deepEqual(ok('model.definition'),definition);
   ok('history.undo'); assert.deepEqual(ok('model.definition'),before.definition);
@@ -936,4 +936,94 @@ test('third audit: equivalent perpendicular annotations share equations and diag
   const events=ok('model.diagnostics').events; assert.equal(events.length,64);
   assert.equal(events.at(-1).sequence-events[0].sequence,63);
   assert.equal(ok('model.diagnostics').solver.complete,false);
+});
+
+test('solution certificates separate isolated mirror roots, tangency and inconsistency',()=>{
+  for (const mirror of [-1,1]) {
+    const {ok,api}=fixture(), a=[O,ok('draw.start',[1,0,0])], b=[O,ok('draw.extend',O,[0,1,0])];
+    const c=[O,ok('draw.extend',O,[1,1,mirror])]; dimensioned(ok,['rab','rab','r']);
+    ok('dim.setAngle',c,a,Math.PI/3); ok('dim.setAngle',c,b,Math.PI/3);
+    let d=ok('model.definition');
+    assert.equal(d.mobility,'full'); assert.equal(d.dof,0);
+    assert.deepEqual(d.solution,{existence:'satisfied',uniqueness:'multiple',cardinality:'finite',proof:'sphere-elimination',binaryChoices:1});
+    assert.ok(api.snapshot().points.every(p=>p.fixed));
+    const before=api.snapshot(), saved=ok('file.save');
+    const impossible=api.run('model.preview','dim.setAngle',c,a,Math.PI/9);
+    assert.equal(impossible.code,'E-CONFLICT'); assert.equal(impossible.params.candidateSolution.consistency,'inconsistent');
+    assert.deepEqual(api.snapshot(),before); assert.equal(ok('file.save'),saved);
+    ok('dim.setAngle',c,a,Math.PI/4); ok('dim.setAngle',c,b,Math.PI/4);
+    d=ok('model.definition'); assert.equal(d.solution.uniqueness,'unique');
+    assert.equal(d.solution.cardinality,'one');
+    ok('history.undo'); assert.equal(ok('model.definition').solution.uniqueness,'multiple');
+    ok('history.redo'); assert.equal(ok('model.definition').solution.uniqueness,'unique');
+    ok('rel.perpendicular',a,b); d=ok('model.definition');
+    assert.equal(d.state,'over'); assert.equal(d.solution.existence,'satisfied');
+    assert.equal(d.solution.uniqueness,'unique','a redundant equation does not make the set empty');
+  }
+});
+
+test('a witnessed nonchordal closure crosses mother chains without dependency failure',()=>{
+  const {ok,api}=fixture(), refs=[O], xyz=[[2,1,3],[-1,2,2],[2,-3,1],[3,2,-1]], positions=[[0,0,0]];
+  for (let i=0;i<4;i++) {
+    const end=positions[i].map((v,k)=>v+xyz[i][k]);
+    refs.push(i?ok('draw.extend',refs[i],end):ok('draw.start',end)); positions.push(end);
+  }
+  dimensioned(ok,['r','r','r','r']); const doc=JSON.parse(ok('file.save'));
+  const axes=api.snapshot().points.map(p=>p.frame[2]);
+  doc.nodes.slice(2).forEach(n=>n.a.kind='dim');
+  doc.pairs=[{lines:[1,4],angle:Math.acos(dot(axes[1],axes[4]))}];
+  ok('file.open',doc); const snapshot=api.snapshot();
+  const d=ok('model.definition'); assert.equal(d.solution.existence,'satisfied');
+  assert.equal(d.solution.uniqueness,'undetermined'); assert.equal(d.dof,null);
+  assert.deepEqual(ok('model.diagnostics').solver.blocks,[[1,2,3,4]]);
+  snapshot.points.forEach((p,i)=>near(p.position,positions[i]));
+  const bad=structuredClone(doc); bad.pairs[0].angle+=.1;
+  const rejected=api.run('file.open',bad);
+  assert.equal(rejected.code,'E-SOLVE'); assert.equal(rejected.params.candidateSolution.existence,'undetermined');
+  assert.deepEqual(api.snapshot(),snapshot);
+  ok('file.open',ok('file.save')); api.snapshot().points.forEach((p,i)=>near(p.position,positions[i]));
+});
+
+test('fixed-frame meridians share sphere equations and retain the oriented half-plane',()=>{
+  for (const phase of [0,.7,2.2,5.5]) for (const side of [-1,1]) {
+    const {ok,api}=fixture(), dir=[Math.cos(phase),Math.sin(phase),0];
+    const a=[O,ok('draw.start',dir)], b=[O,ok('draw.extend',O,[0,0,side])];
+    dimensioned(ok,['rb','rab']);
+    const saved=ok('file.save'), fixed=api.snapshot().points[2].position;
+    const preview=ok('model.preview','dim.setAngle',a,b,Math.PI/3);
+    assert.equal(ok('file.save'),saved);
+    ok('dim.setAngle',a,b,Math.PI/3);
+    const snap=api.snapshot(), u=snap.points[1].frame[2];
+    near([dot(u,dir),u[2]],[Math.sqrt(3)/2,side/2]);
+    near(snap.points[2].position,fixed);
+    assert.equal(ok('model.diagnostics').solver.domain,'world-dot-products');
+    assert.equal(snap.definition.mobility,'full'); assert.equal(snap.definition.solution.uniqueness,'unique');
+    assert.deepEqual(preview.definition,snap.definition);
+    ok('file.open',ok('file.save')); near(api.snapshot().points[1].frame[2],u);
+    ok('dim.removeAngle',a,b); assert.equal(ok('model.definition').dof,1);
+  }
+});
+
+test('one equation compiler is used before and after adding pair annotations; pinned lines cannot drag',()=>{
+  const {ok,reject}=fixture(), a=[O,ok('draw.start',[3,1,2])], b=[O,ok('draw.extend',O,[1,3,1])];
+  dimensioned(ok,['rab','rab']);
+  const before=ok('model.definition'); assert.equal(before.solution.uniqueness,'unique');
+  assert.equal(ok('model.diagnostics').solver.domain,'world-dot-products');
+  reject('E-LOCKED','edit.move',[a[1]],[1,1,1]);
+  const angle=ok('dim.angleInfo',a,b).value; ok('dim.setAngle',a,b,angle);
+  const after=ok('model.definition'); assert.equal(after.state,'over');
+  assert.deepEqual(after.solution,before.solution);
+  reject('E-LOCKED','edit.move',[a[1]],[1,1,1]);
+  ok('dim.removeAngle',a,b); assert.deepEqual(ok('model.definition'),before);
+});
+
+test('parallel substitution preserves the meridian half-space and diagnoses its contradiction',()=>{
+  const {ok,api}=fixture(), a=[O,ok('draw.start',[1,0,1])], b=[O,ok('draw.extend',O,[-1,0,-1])];
+  dimensioned(ok,['rb','rab']); const before=api.snapshot();
+  const no=api.run('rel.parallel',a,b,'same');
+  assert.equal(no.code,'E-CONFLICT'); assert.equal(no.params.candidateSolution.consistency,'inconsistent');
+  assert.deepEqual(api.snapshot(),before);
+  ok('rel.parallel',a,b,'opposite'); assert.equal(ok('model.definition').mobility,'full');
+  assert.equal(ok('model.definition').solution.uniqueness,'unique');
+  api.snapshot().points.forEach((p,i)=>near(p.position,before.points[i].position));
 });

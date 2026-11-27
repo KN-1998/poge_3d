@@ -304,9 +304,10 @@ function renderPanels() {
   $('base').disabled = !first; $('zero').disabled = !seg;
   $('viewName').textContent = ({ '3d': '三维视图', base: '基面视图', zero: '零位面视图' })[state.view.mode];
   for (const [name, on] of Object.entries(state.display)) $(name).checked = on;
-  const {state:definition,mobility,dof,redundant,issues}=state.definition;
+  const {state:definition,mobility,dof,redundant,issues,solution}=state.definition;
   $('definition').textContent = definitionNames[definition] + (definition==='empty' || dof===null ? '' : ` · ${dof} 个位姿自由度`);
-  $('definition').title = [`骨架位姿：${definitionNames[mobility]}`, ...[...redundant,...issues].map(item=>
+  const solutionText={one:'构型唯一',finite:'存在多个离散构型；全约束不等于唯一解',continuous:'存在连续可动范围',undetermined:'解集结构尚待判定'};
+  $('definition').title = [`骨架位姿：${definitionNames[mobility]}`, `方程：当前构型满足约束；${solutionText[solution.cardinality]}`, ...[...redundant,...issues].map(item=>
     `${item.refs.map(refPath).join('、')}：${conflictReasons[item.reason]}`)].join('\n');
   $('measurement').textContent = state.baseLength === null ? '未设基准长度' : `基准长度  ${format(state.baseLength)}`;
   // Keep rows attached across selection, so both clicks reach the same DOM target.

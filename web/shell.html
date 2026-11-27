@@ -1,11 +1,23 @@
 <!--
 AI diagnostics: before editing call Poge3D.run("model.diagnostics").
-It returns canonical direction equations, definition, solver domain/unresolved
+It returns normalized explicit direction rows (not a complete canonical form),
+definition, solver domain/unresolved
 blocks, and the last 64 action/error events (runtime only, not persisted).
 Use model.preview before commit. E-SOLVE is NOT proof of inconsistency.
 solver.complete is false: moving-frame meridians and general non-eliminable
 closed blocks are not covered by the world-direction compiler. Do not claim
 universal coverage or retry constraint orders to hide an unsupported block.
+Definition.solution separates existence, uniqueness and cardinality from local
+mobility. "full" can have two isolated mirror solutions; "over" can be a
+consistent redundant system. existence="satisfied" means the stored witness was
+verified within floating-point tolerances, NOT an exact symbolic certificate.
+A failed candidate reports candidateSolution.consistency: "inconsistent" only for a proven conflict
+in the supported domain; E-SOLVE means "undetermined", never "no solution".
+Unresolved blocks can retain a verified witness without solving a new closure.
+Fixed-frame zero angles use a meridian plane AND its oriented half-space.
+No nonlinear iterative search or branch-combination enumeration was added.
+Global least-movement optimality and arbitrary equivalent-system normalization
+are NOT certified by this version; do not present local projections as either.
 
 Poge3D · AI 调用规范 / Agent API
 
