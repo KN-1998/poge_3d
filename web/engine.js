@@ -106,7 +106,7 @@ function angularSpace(n, rows, frames, uncertain) {
     forward = [Math.cos(b), Math.sin(b), 0];
     plane(cross(Z, forward), 0);
   }
-  conflict(normals.length < 3 || radius <= TOL, 'no-unit-direction', { residual: radius });
+  conflict(normals.length < 3 || Math.abs(norm(center)-1) <= TOL, 'no-unit-direction', { residual: Math.abs(norm(center)-1) });
   const flatten = v => normals.reduce((out, u) => sub(out, mul(u, dot(u, out))), v);
   const pick = (hint, fallback) => {
     if (radius <= EPS || normals.length === 3) {
@@ -140,6 +140,112 @@ function writeDirection(n, d) {
 const pairIds = (a, b) => a < b ? [a,b] : [b,a];
 const orderPairs = (p,q) => p.lines[0]-q.lines[0] || p.lines[1]-q.lines[1];
 const setPairs = (doc, pairs) => { if (pairs.length) doc.pairs = pairs.sort(orderPairs); else delete doc.pairs; };
+// Canonical direction equations. A dimensioned polar slot and a two-line
+// annotation have the same dot-product row; the parent tree is NOT a solve graph.
+function directionEquations(doc) {
+  return [...doc.nodes.filter(n=>n.id && n.a.kind==='dim').map(n=>({lines:pairIds(n.parent,n.id),angle:n.a.value})),
+    ...(doc.pairs ?? [])].sort(orderPairs);
+}
+
+// Compile a coordinate-free direction block by exact graph elimination.
+// Parallel edges are signed equalities; a simplicial vertex sees a fully known
+// neighbour shape. Its unit sphere meets affine dot-product planes. No search
+// over poses, mirror-sign combinations, or trial solve orders occurs here.
+// Meridian dimensions in moving frames require a different algebraic domain;
+// an uneliminated graph is explicitly not a certificate of conflict or rigidity.
+function sphereProgram(doc, prefer) {
+  if (doc.format!==FORMAT || !doc.pairs?.length) return null;
+  const equations=directionEquations(doc), nodes=new Map(doc.nodes.map(n=>[n.id,n]));
+  const frames=new Map([[0,doc.seedFrame ?? I]]), pins=new Map([[0,(doc.seedFrame ?? I)[2]]]), pinnedFrames=new Set([0]);
+  for (const n of doc.nodes) if (n.id) {
+    frames.set(n.id,relative(frames.get(n.parent),n.a.value,n.b.value));
+    if (n.b.kind==='dim') {
+      if (n.a.kind!=='dim' || !pinnedFrames.has(n.parent)) return null;
+      pins.set(n.id,frames.get(n.id)[2]); pinnedFrames.add(n.id);
+    }
+  }
+  const adj=new Map(doc.nodes.map(n=>[n.id,[]])), signed=new Map(), groups=new Map(), redundant=[], forest=components();
+  for (const row of equations) if (pole(row.angle)) {
+    if (!forest.join(...row.lines)) redundant.push(row.lines);
+    for (const id of row.lines) adj.get(id).push(row);
+  }
+  for (const start of adj.keys()) if (!signed.has(start)) {
+    const ids=[start]; signed.set(start,{axis:start,sign:1}); groups.set(start,ids);
+    for (const id of ids) for (const row of adj.get(id)) {
+      const peer=row.lines.find(k=>k!==id), sign=signed.get(id).sign*(row.angle===0?1:-1);
+      if (!signed.has(peer)) { signed.set(peer,{axis:start,sign}); ids.push(peer); }
+      else assert(signed.get(peer).sign===sign,'E-CONFLICT',{reason:'inconsistent-equations',related:ids});
+    }
+  }
+  const anchors=new Map(), graph=new Map([...groups.keys()].map(id=>[id,new Map()]));
+  for (const [id,v] of pins) {
+    const {axis,sign}=signed.get(id), d=mul(v,sign), old=anchors.get(axis);
+    assert(!old || norm(sub(old,d))<=TOL,'E-CONFLICT',{reason:'inconsistent-equations',related:groups.get(axis)});
+    anchors.set(axis,d);
+  }
+  for (const row of equations) if (!pole(row.angle)) {
+    const [a,b]=row.lines.map(id=>signed.get(id)), angle=a.sign===b.sign?row.angle:PI-row.angle;
+    const previous=graph.get(a.axis).get(b.axis);
+    assert(a.axis!==b.axis,'E-CONFLICT',{reason:'inconsistent-equations',related:row.lines});
+    assert(!previous || Math.abs(previous.angle-angle)<=TOL,'E-CONFLICT',{reason:'inconsistent-equations',related:row.lines});
+    if (previous) { if (doc.pairs?.includes(row)) redundant.push(row.lines); continue; }
+    const edge={lines:pairIds(a.axis,b.axis),angle,source:row.lines};
+    graph.get(a.axis).set(b.axis,edge); graph.get(b.axis).set(a.axis,edge);
+  }
+  // Fixed world directions have a known mutual shape without adding dimensions.
+  const connected=(a,b)=>graph.get(a).has(b) || anchors.has(a) && anchors.has(b);
+  const live=new Map([...graph].map(([id,links])=>[id,new Map(links)])), plan=[];
+  const drive=signed.get(prefer?.drive)?.axis, first=signed.get(prefer?.first)?.axis;
+  const depth=id=>{let d=0; for(let n=nodes.get(id);n?.id;n=nodes.get(n.parent)) d++;return d;};
+  const queue=[...groups.keys()].filter(id=>!anchors.has(id)).sort((a,b)=>
+    Number(a===drive)-Number(b===drive) || Number(b===first)-Number(a===first) || depth(b)-depth(a) || b-a);
+  for (let i=0;i<queue.length;i++) {
+    const id=queue[i], links=live.get(id); if (!links) continue;
+    const peers=[...links.keys()];
+    if (peers.some((a,i)=>peers.some((b,j)=>j>i && !connected(a,b)))) continue;
+    plan.push({id,rows:[...links].map(([base,row])=>({base,angle:row.angle,lines:row.source}))});
+    live.delete(id);
+    for (const peer of peers) { live.get(peer)?.delete(id); if (!anchors.has(peer)) queue.push(peer); }
+  }
+  const unresolved=[...live.keys()].filter(id=>!anchors.has(id));
+  return {equations,frames,signed,groups,anchors,pins,graph,plan:plan.reverse(),unresolved,redundant};
+}
+
+// Direction reconstruction precedes parent-frame/endpoint reconstruction.
+function solveSpheres(program, doc, continuity, prefer) {
+  const {plan,anchors,signed,groups,frames,equations,unresolved}=program;
+  const axes=new Map(anchors), spaces=new Map(), fixed=new Map([...anchors.keys()].map(id=>[id,true]));
+  const nodes=new Map(doc.nodes.map(n=>[n.id,n]));
+  const raw=id=>frames.get(id)[2];
+  if (unresolved.length) {
+    // Keeping a satisfying stored witness is not solving a new closure.
+    const valid=equations.every(r=>Math.abs(siblingAngle(raw(r.lines[0]),raw(r.lines[1]))-r.angle)<=TOL);
+    assert(valid,'E-SOLVE',{reason:'uneliminated-direction-block',related:unresolved.flatMap(id=>groups.get(id))});
+    return null;
+  }
+  for (const [id,links] of program.graph) if (anchors.has(id)) for (const [base,row] of links) if (anchors.has(base))
+    assert(Math.abs(siblingAngle(anchors.get(id),anchors.get(base))-row.angle)<=TOL,'E-CONFLICT',{reason:'invariant-angle',related:row.source});
+  const freeNode=id=>({id,a:param(0),b:param(0)});
+  for (const {id,rows} of plan) {
+    const members=groups.get(id), chosen=members.includes(prefer?.drive)?prefer.drive:
+      members.find(k=>nodes.get(k).a.kind==='dim' || doc.nodes.some(n=>n.parent===k)) ?? members[0];
+    const source=rows.map(r=>[X,Y,axes.get(r.base)]), space=angularSpace(freeNode(id),rows,source,false);
+    const n=nodes.get(chosen), prev=continuity?.cache.get(chosen), sign=signed.get(chosen).sign;
+    const unchanged=prev && prev.n.a.value===n.a.value && prev.n.b.value===n.b.value;
+    const hint=mul(unchanged?prev.f[2]:raw(chosen),sign);
+    // At an equal-distance tie, retain the segment's own zero-plane phase,
+    // rather than selecting an unrelated global axis (which can hide a line).
+    const fallback=(unchanged?prev.f:frames.get(chosen))[0];
+    axes.set(id,space.pick(hint,mul(fallback,sign))); spaces.set(id,space);
+    fixed.set(id,space.dof===0 && rows.every(r=>fixed.get(r.base)));
+  }
+  const directions=new Map();
+  for (const [id,{axis,sign}] of signed) directions.set(id,mul(axes.get(axis),sign));
+  for (const {lines,angle} of equations)
+    assert(Math.abs(siblingAngle(...lines.map(id=>directions.get(id)))-angle)<=TOL,'E-SOLVE',{reason:'direction-check-failed',related:lines});
+  return {directions,spaces,fixed};
+}
+
 // A parallel component has one world axis and a sign per member. Its spanning
 // forest proves parity and redundancy independently of frames or solve pivots.
 function directionGraph(doc,nodes,prefer) {
@@ -363,7 +469,24 @@ function evaluate(model, continuity, targets, prefer) {
   const nodes = new Map(model.nodes.map(n => [n.id, n]));
   const lengths = lengthGroups(model,nodes,targets);
   const legacy = model.format !== FORMAT;
-  const {rows,bounds} = directionalRows(model,nodes,prefer);
+  if (targets && !legacy) {
+    // Exact moves supply the entire proposed witness. Compile every direction
+    // from that witness before checking relationships, never against old axes.
+    const proposed=new Map([[0,model.seedFrame ?? I]]);
+    for (const n of model.nodes) if (n.id) {
+      const parent=proposed.get(n.parent), delta=sub(targets.get(n.id),n.parent?targets.get(n.parent):O), r=norm(delta);
+      assert(r>=EPS,'E-CONFLICT',{node:n.id,reason:'coincident-parent'});
+      const wanted=local(parent,mul(delta,1/r)); writeDirection(n,wanted);
+      const frame=relative(parent,n.a.value,n.b.value);
+      assert(norm(sub(frame[2],mul(delta,1/r)))<=TOL,'E-CONFLICT',{node:n.id,reason:'fixed-direction'});
+      proposed.set(n.id,frame);
+    }
+    for (const {lines,angle} of directionEquations(model))
+      assert(Math.abs(siblingAngle(...lines.map(id=>proposed.get(id)[2]))-angle)<=TOL,
+        'E-CONFLICT',{reason:'incompatible-targets',related:lines});
+  }
+  const program=sphereProgram(model,prefer), spheres=program && solveSpheres(program,model,continuity,prefer);
+  const {rows,bounds} = spheres ? {rows:new Map(),bounds:new Map()} : directionalRows(model,nodes,prefer);
   const equations = n => legacy ? n.angles ?? [] : rows.get(n.id) ?? [];
   for (const n of model.nodes) {
     const refs = equations(n).map(a => a.base);
@@ -386,7 +509,10 @@ function evaluate(model, continuity, targets, prefer) {
       let rValue=length?.value ?? n.r.value;
       const basis = frames[0];
       const uncertain = !legacy && sources.some(e => e.n.parent===n.parent ? !e.axisFixed : !e.oriented || !parent.oriented);
-      const space = angularSpace(n,rels,frames,uncertain);
+      const axis=program?.signed.get(n.id), stage=spheres && program.plan.find(step=>step.id===axis.axis);
+      const worldRows=spheres ? (stage?.rows ?? []).map(row=>({...row,angle:axis.sign===1?row.angle:PI-row.angle})) : null;
+      const worldFrames=worldRows?.map(row=>[X,Y,local(parent.f,spheres.directions.get(row.base))]);
+      const space = spheres ? angularSpace({...n,a:param(0),b:param(0)},worldRows,worldFrames,false) : angularSpace(n,rels,frames,uncertain);
       const range = bounds.get(n.id);
       assert(!range || range[0]<=range[1]+TOL,'E-CONFLICT',{node:n.id,reason:'disjoint-polar-bands',range});
       const polar = range ? clamp(n.a.value,...range) : n.a.value;
@@ -398,7 +524,7 @@ function evaluate(model, continuity, targets, prefer) {
         // Project the previous endpoint, not its old azimuth in a rotating basis.
         hint=local(parent.f,sub(previous.p,parent.p));
       }
-      let d = space.pick(hint, basis?.[0] ?? hint);
+      let d = spheres ? local(parent.f,spheres.directions.get(n.id)) : space.pick(hint, basis?.[0] ?? hint);
       const target = targets?.get(n.id);
       if (target) {
         const delta = local(parent.f, sub(target, parent.p)), r = norm(delta);
@@ -424,10 +550,10 @@ function evaluate(model, continuity, targets, prefer) {
         Math.abs(siblingAngle(f[2], rels[i].arm ? world(localFrame,rels[i].arm) : localFrame[2]) - rels[i].angle) <= TOL), 'E-SOLVE', { node: n.id, reason: 'direction-check-failed' });
       const f = localFrame.map(v => world(parent.f, v)), p = add(parent.p, mul(f[2], values[0]));
       assert(vector(p, 3), 'E-RANGE', { slot: 'position' });
-      const axisFixed = space.dof === 0 && sources.every(e => e.n.parent===n.parent ? e.axisFixed : e.oriented && parent.oriented);
+      const axisFixed = spheres ? spheres.fixed.get(axis.axis) : space.dof === 0 && sources.every(e => e.n.parent===n.parent ? e.axisFixed : e.oriented && parent.oriented);
       const oriented = parent.oriented && axisFixed && (Math.sin(a) > EPS || n.b.kind === 'dim');
       cache.set(n.id, { n, p, f, ref: { path: [...parent.ref.path, n.name] }, values, localFrame,
-        axisFixed, oriented, fixedR, lengthGroup:length?.group, ...space, rels });
+        axisFixed, oriented, fixedR, lengthGroup:length?.group, ...space, rels:worldRows ?? rels });
     }
     for (const next of wait.get(n.id) ?? []) {
       const count = pending.get(next.id) - 1;
@@ -449,7 +575,17 @@ function evaluate(model, continuity, targets, prefer) {
     const measured=siblingAngle(a.f[2],b.f[2]);
     assert(Math.abs(measured-angle)<=TOL,'E-SOLVE',{reason:'direction-check-failed',related:lines,required:angle,available:measured});
   }
-  return new Map(model.nodes.map(n => [n.id, cache.get(n.id)]));
+  const solved=new Map(model.nodes.map(n => [n.id, cache.get(n.id)]));
+  if (spheres) {
+    solved.sphere={program,...spheres};
+    for (const e of solved.values()) if (e.n.id) {
+      const incident=program.equations.filter(r=>r.lines.includes(e.n.id)).map(r=>({base:r.lines.find(id=>id!==e.n.id),angle:r.angle}));
+      const refs=incident.map(r=>[X,Y,local(solved.get(e.n.parent).f,spheres.directions.get(r.base))]);
+      e.localDof=angularSpace({...e.n,a:param(0)},incident,refs,false).dof;
+      e.related=incident.length>0;
+    }
+  }
+  return solved;
 }
 
 function validateDocument(input) {
@@ -546,7 +682,47 @@ function components() {
   };
   return {find, join(a,b) { a=find(a); b=find(b); if (a===b) return false; parent.set(b,a); return true; }};
 }
+// A graph-elimination certificate counts continuous direction freedoms from
+// sphere (2), nonpolar circle (1), or a finite intersection (0). This is not
+// a Jacobian rank at the current pose. Fixedness propagates along the SAME plan.
+function analyzeSpheres(doc, cache) {
+  const {program,fixed}=cache.sphere, {plan,anchors,graph,groups,signed}=program;
+  const refs=ids=>ids.map(id=>cache.get(id).ref), redundant=[], issues=[];
+  let lengthDof=0, angular=0;
+  for (const e of cache.values()) if (e.n.id && !e.fixedR && (!e.lengthGroup || e.lengthGroup[0]===e.n.id)) lengthDof++;
+  for (const group of doc.equalLengths ?? []) {
+    const dims=group.filter(id=>cache.get(id).n.r.kind==='dim');
+    if (dims.length>1) redundant.push({reason:'shared-length-dimensions',refs:refs(dims),excess:dims.length-1});
+  }
+  for (const ids of program.redundant) redundant.push({reason:'implied-angle',refs:refs(ids)});
+  for (const {lines} of doc.pairs ?? []) if (lines.every(id=>program.pins.has(id)) && !program.redundant.some(ids=>lines.every(id=>ids.includes(id))))
+    redundant.push({reason:'invariant-angle',refs:refs(lines)});
+  for (const {id,rows} of plan) {
+    if (rows.length<2) angular+=2-rows.length;
+    else {
+      // Distinct nonparallel neighbouring axes are certified by an edge angle,
+      // or by two immutable world anchors. Parallel rows were already quotiented.
+      const independent=rows.some((a,i)=>rows.some((b,j)=>j>i && (graph.get(a.base).has(b.base) ||
+        anchors.has(a.base) && anchors.has(b.base) && norm(cross(anchors.get(a.base),anchors.get(b.base)))>ANGLE)));
+      if (!independent) issues.push({reason:'uncertified-reference-shape',refs:refs(groups.get(id))});
+    }
+  }
+  // A polar chart can carry an unobservable frame phase. Do not report a pose
+  // dimension across that singular chart unless its downstream phase is pinned.
+  for (const ids of groups.values()) if (ids.length>1 && ids.some(id=>id && Math.sin(cache.get(id).values[1])<=ANGLE))
+    issues.push({reason:'polar-boundary',refs:refs(ids)});
+  const poses=new Map([[0,{fixed:true,frame:true}]]);
+  for (const e of cache.values()) if (e.n.id) {
+    const axisFixed=!!fixed.get(signed.get(e.n.id).axis), parent=poses.get(e.n.parent);
+    poses.set(e.n.id,{fixed:parent.fixed && axisFixed && e.fixedR,
+      frame:parent.frame && axisFixed && (Math.sin(e.values[1])>ANGLE || e.n.b.kind==='dim')});
+  }
+  const exact=!issues.length, dof=exact?lengthDof+angular:null, mobility=lengthDof+angular?'under':exact?'full':'undetermined';
+  return {result:{state:redundant.length?'over':issues.length?'undetermined':mobility,mobility,dof,lengthDof,angularDof:exact?angular:null,redundant,issues},poses};
+}
+
 function analyzeDefinition(doc, cache) {
+  if (cache.sphere) return analyzeSpheres(doc,cache);
   const issues=[], redundant=[], parallel=components(), blocks=components(), rows=[], locked=new Set();
   const key=(e,s)=>`${e.n.id}:${s}`, refs=ids=>ids.map(id=>cache.get(id).ref);
   const free=(e,s)=>e.n[s].kind==='free', fixedPolar=e=>!free(e,'a') && pole(e.n.a.value);
@@ -765,7 +941,8 @@ function createWorkbench() {
   let model = empty(), cache = evaluate(model), index = new Map(), view = front();
   let tool = 'draw', selection = [], viewport = [1, 1], display = { zeroLine: true, rightAngle: true };
   let settings = controls(), selectionScope = 'exact';
-  const undo = [], redo = [], listeners = new Set(), actions = new Map();
+  const undo = [], redo = [], listeners = new Set(), actions = new Map(), journal=[];
+  let sequence=0;
   const analyses=new WeakMap();
   const definition=(doc=model, solved=cache)=>{
     if (!analyses.has(solved)) analyses.set(solved,analyzeDefinition(doc,solved));
@@ -1301,6 +1478,14 @@ function createWorkbench() {
     }
   }
   bind('model.definition','query',()=>definition().result);
+  bind('model.diagnostics','query',()=>{
+    const program=sphereProgram(model);
+    return {equationScope:'world-directions-only',equations:directionEquations(model),definition:definition().result,
+      solver:{domain:program?'world-dot-products':'relative-frame',complete:false,
+        unresolved:program?.unresolved ?? null,
+        elimination:program?.plan.map(({id,rows})=>({axis:id,references:rows.map(r=>r.base)})) ?? null},
+      events:journal};
+  });
   bind('model.preview', 'query', (name, ...args) => {
     const action = actions.get(name);
     assert(action, 'E-NOTFOUND', { action: name });
@@ -1349,9 +1534,15 @@ function createWorkbench() {
       let params;
       try { params = structuredClone({ action: name, ...error?.params }); }
       catch { params = { reason: 'non-serializable-parameters' }; }
-      return { ok: false, code: error?.code ?? 'E-INTERNAL', params };
+      result = { ok: false, code: error?.code ?? 'E-INTERNAL', params };
     }
-    if (result.effects.length) for (const listener of listeners) listener(result.effects);
+    if (actions.get(name)?.type!=='query' || !result.ok) {
+      // Retain actions and structured failures, not full successful model exports.
+      let input; try { input=structuredClone(name==='file.open'?['<document>']:args); } catch { input=['<unserializable>']; }
+      journal.push({sequence:++sequence,action:name,args:input,ok:result.ok,...(!result.ok?{code:result.code,params:structuredClone(result.params)}:{})});
+      if (journal.length>64) journal.shift();
+    }
+    if (result.effects?.length) for (const listener of listeners) listener(result.effects);
     return result;
   }
   function snapshot() {
@@ -1373,10 +1564,10 @@ function createWorkbench() {
     const points = [...cache.values()].map(e => ({ ref: e.ref, label: e.n.label, position: e.p, frame: e.f,
       parent: e.n.parent === null ? null : cache.get(e.n.parent).ref,
       params: e.n.id ? Object.fromEntries(slots.map((slot, i) => [slot, param(e.values[i],
-        e.n[slot].kind==='free' && (i ? e.rels.length : e.fixedR) ? 'derived' : e.n[slot].kind)])) : null,
+        e.n[slot].kind==='free' && (i ? e.related ?? e.rels.length : e.fixedR) ? 'derived' : e.n[slot].kind)])) : null,
       angles: owned.get(e.n.id) ?? [],
       equalLengths: e.lengthGroup?.filter(id=>id!==e.n.id).map(id=>segRef(cache.get(id))) ?? [],
-      freedom: e.n.id ? { direction: e.dof, length: !e.fixedR } : null, fixed: poses.get(e.n.id).fixed, frameFixed:poses.get(e.n.id).frame,
+      freedom: e.n.id ? { direction: e.localDof ?? e.dof, length: !e.fixedR } : null, fixed: poses.get(e.n.id).fixed, frameFixed:poses.get(e.n.id).frame,
       marker: display.rightAngle && rightAngle(e.n) ? marker(e) : null }));
     return structuredClone({ points, relations, definition:result, baseLength: cache.get(1)?.n.r.kind === 'dim' ? cache.get(1).n.r.value : null,
       view: { ...view, target: cache.get(view.target)?.ref ?? null }, display, selection, selectionScope, tool, settings,

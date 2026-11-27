@@ -781,7 +781,7 @@ test('latitude cycle and two pins: verify every chord, never accept a half-solve
   doc.pairs=[[1,3],[2,3],[2,4],[1,4]].map(([a,c])=>({lines:[a,c],angle:Math.abs(b[a-1]-b[c-1])}));
   for (const pins of [[],[1],[1,2]]) {
     for (const id of pins) doc.nodes[id].b.kind='dim'; ok('file.open',doc); checkWorld(api,doc);
-    reject('E-SOLVE','dim.setAngle',lineAt(1),lineAt(4),1.01);
+    reject(pins.length===2?'E-CONFLICT':'E-SOLVE','dim.setAngle',lineAt(1),lineAt(4),1.01);
   }
   for (const n of doc.nodes.slice(1)) n.a.value=.2;
   reject('E-CONFLICT','file.open',doc);
@@ -861,7 +861,79 @@ test('live browser: a fold closes the same world dot-product triangle across par
   ok('rel.perpendicular',a,b);
   for(const pair of [[a,b],[a,c],[b,c]]) near([ok('dim.angleInfo',...pair).value],[Math.PI/2]);
   assert.equal(ok('model.definition').dof,6);
-  const after=api.snapshot().points; ok('file.open',ok('file.save'));
+  const after=api.snapshot().points;
+  for(const i of [1,3]) near(after[i].position,before.points[i].position);
+  ok('file.open',ok('file.save'));
   api.snapshot().points.forEach((p,i)=>near(p.position,after[i].position));
   assert.deepEqual(preview.definition,ok('model.definition'));
+});
+
+function* permutations(xs){ if (!xs.length) yield []; for (const x of xs) for(const tail of permutations(xs.filter(i=>i!==x))) yield [x,...tail]; }
+test('second audit: world angle equations ignore parent topology, insertion and endpoint order',()=>{
+  for (const parents of [[0,0,0],[0,0,1],[0,1,2]]) for (const order of permutations([0,1,2]))
+    for (const reverse of [false,true]) for (const mirror of [-1,1]) {
+      const {ok,api}=fixture(), refs=[O], positions=[[0,0,0]], lines=[];
+      for (let i=0;i<3;i++) {
+        const dir=[[3,1,2],[-1,4,2],[2,-1,3]][i].map((v,k)=>k===2?v*mirror:v);
+        const end=positions[parents[i]].map((v,k)=>v+dir[k]);
+        const ref=i?ok('draw.extend',refs[parents[i]],end):ok('draw.start',end);
+        refs.push(ref);positions.push(end);lines.push([refs[parents[i]],ref]);
+      }
+      const edges=[[0,1],[0,2],[1,2]], values=[1.2,1.3,1.4], applied=[];
+      for (const i of order) {
+        const [a,b]=edges[i], pair=(reverse?[b,a]:[a,b]).map(k=>lines[k]);
+        // Fold annotations measure the internal joint angle, not the directed axes.
+        const fold=parents[a]===b+1 || parents[b]===a+1;
+        ok('dim.setAngle',...pair,fold?Math.PI-values[i]:values[i]); applied.push(i);
+        const pts=api.snapshot().points;
+        for (const j of applied) {const [u,v]=edges[j]; near([dot(pts[u+1].frame[2],pts[v+1].frame[2])],[Math.cos(values[j])]);}
+        ok('file.open',ok('file.save'));
+      }
+      assert.equal(ok('model.definition').dof,6);
+      const pts=api.snapshot().points;
+      assert.ok(pts.slice(1).every(p=>!p.fixed),'a rigid direction triangle still has world rotations and free radii');
+      for (const line of lines) ok('dim.setLength',line,4);
+      assert.equal(ok('model.definition').dof,3);
+      assert.ok(api.snapshot().points.slice(1).every(p=>!p.fixed));
+    }
+});
+test('second audit: anchored cross-parent triangle certifies each fixed segment and unlocks on removal',()=>{
+  const {ok,api}=fixture(); ok('file.open',liveCrossParent());
+  const a=[O,A], b=[A,{path:['A1','B2']}], c=[O,{path:['A2']}];
+  ok('rel.perpendicular',a,b);
+  const doc=JSON.parse(ok('file.save'));
+  for(const n of doc.nodes.slice(1)) n.r.kind='dim';
+  for(const n of [doc.nodes[1],doc.nodes[3]]) {n.a.kind='dim';n.b.kind='dim';}
+  ok('file.open',doc);
+  assert.equal(ok('model.definition').dof,0);
+  assert.ok(api.snapshot().points.every(p=>p.fixed));
+  ok('dim.remove',b,'r'); assert.equal(api.snapshot().points[2].fixed,false);
+  const kept=api.snapshot().points.map(p=>p.position); ok('dim.removeAngle',b,c);
+  api.snapshot().points.forEach((p,i)=>near(p.position,kept[i]));
+  assert.equal(api.snapshot().points[2].fixed,false);
+});
+
+test('third audit: exact joint translation validates the new equation set, not stale axes',()=>{
+  const {ok,api}=fixture(); const a=ok('draw.start',[10,0,0]), b=ok('draw.extend',O,[0,10,0]);
+  ok('rel.perpendicular',[O,a],[O,b]);
+  ok('edit.translate',[a,b],[-10,-10,0],'exact');
+  near(api.snapshot().points[1].position,[0,-10,0]); near(api.snapshot().points[2].position,[-10,0,0]);
+  assert.equal(ok('model.definition').dof,5);
+});
+test('third audit: equivalent perpendicular annotations share equations and diagnostics are read-only',()=>{
+  const {ok,api,reject}=fixture(); ok('file.open',liveCrossParent());
+  const a=[O,A], b=[A,{path:['A1','B2']}]; const saved=ok('file.save');
+  ok('rel.perpendicular',a,b); const equations=ok('model.diagnostics').equations;
+  ok('file.open',saved); ok('dim.setAngle',b,a,Math.PI/2);
+  assert.deepEqual(ok('model.diagnostics').equations,equations);
+  const before=api.snapshot(); const d=ok('model.diagnostics'); d.events.length=0; d.equations.length=0;
+  assert.deepEqual(api.snapshot(),before); assert.deepEqual(ok('model.diagnostics').equations,equations);
+  reject('E-NOTFOUND','not.an.action');
+  const failure=api.run('not.an.action'); failure.params.action='tampered';
+  assert.equal(ok('model.diagnostics').events.at(-1).params.action,'not.an.action');
+  assert.equal(ok('model.diagnostics').events.at(-1).code,'E-NOTFOUND');
+  for(let i=0;i<70;i++) ok('tool.set',i%2?'select':'draw');
+  const events=ok('model.diagnostics').events; assert.equal(events.length,64);
+  assert.equal(events.at(-1).sequence-events[0].sequence,63);
+  assert.equal(ok('model.diagnostics').solver.complete,false);
 });

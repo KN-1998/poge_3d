@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -414,6 +415,44 @@ try {
   assert.equal(await page.locator('#editor').isVisible(),false);
   const fresh=await snapshot(); await page.locator('#editor').evaluate(form=>form.requestSubmit());
   assert.deepEqual(await snapshot(),fresh);
+
+  // Live user's cross-parent block, plus actual segment stroke capture (not
+  // merely finding any black canvas mark, which could be an unrelated label).
+  const liveDoc=JSON.parse(readFileSync(new URL('./fixtures/live-cross-parent.json',import.meta.url),'utf8'));
+  const checked=await page.evaluate(doc=>{
+    const run=(...args)=>{const r=Poge3D.run(...args);if(!r.ok)throw Error(JSON.stringify(r));return r.data;};
+    const O={path:[]},A={path:['A1']},B={path:['A1','B2']};
+    run('file.open',doc); run('rel.perpendicular',[O,A],[A,B]);
+    const geometry=Poge3D.snapshot(), saved=JSON.parse(run('file.save'));
+    for(const n of saved.nodes.slice(1)) n.r.kind='dim';
+    for(const n of [saved.nodes[1],saved.nodes[3]]) {n.a.kind='dim';n.b.kind='dim';}
+    run('file.open',saved); run('view.fit'); run('select.set',{t:'segment',ref:[A,B]});
+    const ink=()=>{
+      const originals={};let path=[];const strokes=[];
+      for(const key of ['beginPath','moveTo','lineTo','stroke']) originals[key]=ctx[key];
+      ctx.beginPath=function(...args){path=[];return originals.beginPath.apply(this,args);};
+      for(const key of ['moveTo','lineTo']) ctx[key]=function(x,y){path.push([x,y]);return originals[key].call(this,x,y);};
+      ctx.stroke=function(...args){strokes.push({path:[...path],color:this.strokeStyle});return originals.stroke.apply(this,args);};
+      try {drawScene();}finally{Object.assign(ctx,originals);}
+      return picks.segments.map(s=>({ref:s.ref.ref[1],fixed:s.point.fixed,color:strokes.find(t=>t.path.length===2 &&
+        t.path.every((p,i)=>p.every((v,j)=>Math.abs(v-s.line[i][j])<1e-7)))?.color}));
+    };
+    const full={definition:run('model.definition'),ink:ink()};
+    run('dim.remove',[A,B],'r'); const released=ink();
+    return {geometry,full,released,diagnostics:run('model.diagnostics')};
+  },liveDoc);
+  assert.equal(checked.geometry.definition.dof,6);
+  const axes=checked.geometry.points.slice(1).map(p=>{
+    const parent=checked.geometry.points.find(q=>JSON.stringify(q.ref)===JSON.stringify(p.parent));
+    const d=p.position.map((v,i)=>v-parent.position[i]); const length=Math.hypot(...d);return d.map(v=>v/length);
+  });
+  for(let i=0;i<axes.length;i++) for(let j=i+1;j<axes.length;j++)
+    assert.ok(Math.abs(axes[i].reduce((v,x,k)=>v+x*axes[j][k],0))<1e-9);
+  assert.equal(checked.full.definition.dof,0);
+  assert.ok(checked.full.ink.every(s=>s.fixed && s.color==='#000000'));
+  assert.equal(checked.released.find(s=>s.ref.path.join('.')==='A1.B2').fixed,false);
+  assert.notEqual(checked.released.find(s=>s.ref.path.join('.')==='A1.B2').color,'#000000');
+  assert.equal(checked.diagnostics.solver.complete,false);
 
   const mobile = await browser.newPage({ viewport: {width: 375, height: 650}, isMobile: true, hasTouch: true, offline: true });
   watch(mobile);

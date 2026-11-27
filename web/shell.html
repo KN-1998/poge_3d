@@ -1,4 +1,12 @@
 <!--
+AI diagnostics: before editing call Poge3D.run("model.diagnostics").
+It returns canonical direction equations, definition, solver domain/unresolved
+blocks, and the last 64 action/error events (runtime only, not persisted).
+Use model.preview before commit. E-SOLVE is NOT proof of inconsistency.
+solver.complete is false: moving-frame meridians and general non-eliminable
+closed blocks are not covered by the world-direction compiler. Do not claim
+universal coverage or retry constraint orders to hide an unsupported block.
+
 Poge3D · AI 调用规范 / Agent API
 
 入口：页面加载后用 window.Poge3D。UI 和 AI 共用 run(name, ...args)，不要模拟点击或直接改画布/存档。
