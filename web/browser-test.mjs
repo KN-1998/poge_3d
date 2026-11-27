@@ -319,7 +319,10 @@ try {
   await page.locator('#editor button[type=submit]').click();
   assert.ok(await page.locator('#editor').isVisible());
   assert.match(await page.locator('#editMessage').textContent(), /相关尺寸.*母子折角/s);
-  assert.deepEqual(await snapshot(), beforeConflict);
+  // The conflict message may resize the canvas; the rejected model/session edit must be atomic.
+  const afterConflict=await snapshot();
+  assert.deepEqual({...afterConflict,viewport:beforeConflict.viewport}, beforeConflict);
+  await page.locator('#cancel').click();
 
   await page.evaluate(() => {
     const P = Poge3D, A = {path:['A1']};
@@ -332,7 +335,9 @@ try {
   const selective = await snapshot();
   assert.equal(selective.selectionScope, 'exact');
   assert.deepEqual(selective.selection, [{t:'point', ref:{path:['A1']}}]);
-  await drag(exactStart, [exactStart[0]-22, exactStart[1]+13]);
+  await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  const atDrag=await pointScreen('A1');
+  await drag(atDrag, [atDrag[0]-22, atDrag[1]+13]);
   const exactEnd = await snapshot();
   assert.equal(exactEnd.history.undo, selective.history.undo+1);
   assert.notDeepEqual(exactEnd.points[1].position, selective.points[1].position);

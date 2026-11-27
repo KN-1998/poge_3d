@@ -18,7 +18,7 @@ Poge3D · AI 调用规范 / Agent API
    只读 run("model.definition")、snapshot().definition、成功预演的 data.definition 共用判定。state 为
    empty / under / full / over / undetermined；mobility 单列位姿可动性，dof=null 是不能确定，不是零。
    redundant 给出已证冗余；issues 给出待判原因与点引用。失败的 params.candidateState 仅指候选，不是当前骨架。
-   方法限制：定长单角屏幕拖动会搜索相位；联动失败可能二分退回后提交。一般方向完全度依赖数值秩，非拓扑证明。
+   方法限制：定长单角屏幕拖动会搜索相位；联动失败可能二分退回后提交。完全度用带类型的约束图归约；未覆盖的块给出 issues，不用数值秩补判。
 6. 两线用 rel.perpendicular(s,t)、rel.parallel(s,t,"same"|"opposite")、rel.equalLength(s,t)。
    平行需指定同向/反向分支。垂直和对应角度标注走同一算式；加关系不覆盖不相容的已有标注。
    dim.removeAngle(s,t) 解除两线角；rel.detachLength(s) 让这一条线退出等长组。等角尚未支持。
@@ -506,57 +506,54 @@ function components() {
   return {find, join(a,b) { a=find(a); b=find(b); if (a===b) return false; parent.set(b,a); return true; }};
 }
 function analyzeDefinition(doc, cache) {
-  const issues=[], redundant=[], blocks=components(), parallel=components(), rows=[];
-  const key=(e,s)=>`${e.n.id}:${s}`, parent=e=>cache.get(e.n.parent);
-  const refs=ids=>ids.map(id=>cache.get(id).ref);
+  const issues=[], redundant=[], parallel=components(), blocks=components(), rows=[], locked=new Set();
+  const key=(e,s)=>`${e.n.id}:${s}`, refs=ids=>ids.map(id=>cache.get(id).ref);
+  const free=(e,s)=>e.n[s].kind==='free', fixedPolar=e=>!free(e,'a') && pole(e.n.a.value);
   let lengthDof=0, freeAngles=0;
   for (const e of cache.values()) if (e.n.id) {
     if (!e.fixedR && (!e.lengthGroup || e.lengthGroup[0]===e.n.id)) lengthDof++;
-    for (const s of ['a','b']) if (e.n[s].kind==='free') freeAngles++;
-    if (e.n.a.kind==='dim' && pole(e.n.a.value)) parallel.join(e.n.id,e.n.parent);
+    freeAngles+=Number(free(e,'a'))+Number(free(e,'b'));
+    if (fixedPolar(e)) parallel.join(e.n.id,e.n.parent);
   }
   for (const group of doc.equalLengths ?? []) {
-    const dims=group.filter(id=>cache.get(id).n.r.kind==='dim');
+    const dims=group.filter(id=>!free(cache.get(id),'r'));
     if (dims.length>1) redundant.push({reason:'shared-length-dimensions',refs:refs(dims),excess:dims.length-1});
   }
-  const pairKey=new Set(), pairs=doc.pairs ?? [];
+  // Each edge carries its equation type; a shared ancestor is never a variable of the angle.
+  const seen=new Set(), pairs=doc.pairs ?? [];
   for (const {lines,angle} of [...pairs.filter(r=>pole(r.angle)),...pairs.filter(r=>!pole(r.angle))]) {
-    const [l,r]=lines.map(id=>cache.get(id)), [u,v]=[l.f[2],r.f[2]];
-    const extra=reason=>redundant.push({reason,refs:refs(lines)});
-    // On an already validated solution, parallel/antiparallel share one axis;
-    // signs are fixed by the branch. A second angle between the same axes adds nothing.
+    const ends=lines.map(id=>cache.get(id)), [l,r]=ends, same=l.n.parent===r.n.parent;
     const axisPair=pairIds(...lines.map(parallel.find)).join(':');
-    if (pole(angle) ? !parallel.join(...lines) : pairKey.has(axisPair)) { extra('implied-angle'); continue; }
-    if (!pole(angle)) pairKey.add(axisPair);
-    const vars=[], axes=[];
-    const addSlot=(e,s,axis,sign)=>{ if (e.n[s].kind==='free') {vars.push(key(e,s)); axes.push(mul(axis,sign));} };
-    // Cancel all common ancestor rotations exactly before differentiating.
-    let a=l,b=r;
-    while (a!==b) {
-      const left=a.ref.path.length>=b.ref.path.length, e=left?a:b, sign=left?1:-1;
-      addSlot(e,'a',e.f[1],sign); addSlot(e,'b',parent(e).f[2],sign);
-      if (left) a=parent(e); else b=parent(e);
+    if (pole(angle) ? !parallel.join(...lines) : seen.has(axisPair)) {
+      redundant.push({reason:'implied-angle',refs:refs(lines)}); continue;
     }
-    const fixedPolar=e=>e.n.a.kind==='dim' && pole(e.n.a.value);
-    let vectors, affine=false;
-    if (l.n.parent===r.n.parent && (fixedPolar(l) || fixedPolar(r))) {
-      const e=fixedPolar(l)?r:l;
-      vars.length=0; if (e.n.a.kind==='free') vars.push(key(e,'a'));
-      vectors=[[1]]; affine=true;
-    } else if (l.n.parent===r.n.parent && l.n.a.kind==='dim' && r.n.a.kind==='dim') {
-      // cos(gamma)=C+S*cos(b1-b2). Even at an extremum the phase difference is discrete.
-      vectors=[axes.map(axis=>dot(axis,parent(l).f[2])>0?1:-1)]; affine=true;
-    } else if (vars.length===1 && norm(cross(axes[0],u))*norm(cross(axes[0],v))>ANGLE) {
-      // One nonconstant sinusoid in one rotation has isolated roots, also at tangency.
-      vectors=[[1]]; affine=true;
+    if (!pole(angle)) seen.add(axisPair);
+    const vars=[];
+    const slot=(e,s)=>{ if (free(e,s)) vars.push(key(e,s)); };
+    let kind='space';
+    if (same && ends.some(fixedPolar)) {
+      kind='scalar'; slot(fixedPolar(l)?r:l,'a'); // angle to the parent's axis is a latitude
+    } else if (same && ends.every(e=>!free(e,'a'))) {
+      kind='scalar'; ends.forEach(e=>slot(e,'b')); // fixed nonpolar latitudes: finite phase differences
+    } else if (same && ends.every(e=>!free(e,'b')) && ends.filter(e=>free(e,'a')).length===1) {
+      const e=free(l,'a')?l:r, ref=e===l?r:l;
+      const db=Math.abs(e.n.b.value-ref.n.b.value), equator=ref.n.a.value===PI/2;
+      // A fixed meridian versus a fixed direction is one sinusoid in latitude.
+      // At its normal the dot product is identically zero, not a lock on latitude.
+      if (!equator || db!==PI/2 && db!==3*PI/2) {
+        slot(e,'a');
+        if (Math.abs(ref.n.a.value-PI/2)>ANGLE || Math.min(Math.abs(db-PI/2),Math.abs(db-3*PI/2))>ANGLE) kind='scalar';
+      }
     } else {
-      const normal=cross(u,v), sine=norm(normal);
-      const tangents=pole(angle)?l.f.slice(0,2):[sine>ANGLE?mul(normal,1/sine):O];
-      vectors=tangents.map(t=>axes.map(axis=>dot(axis,t)));
+      let a=l,b=r;
+      while (a!==b) {
+        const left=a.ref.path.length>=b.ref.path.length, e=left?a:b;
+        slot(e,'a'); slot(e,'b'); if (left) a=cache.get(e.n.parent); else b=cache.get(e.n.parent);
+      }
     }
-    if (!vars.length) { extra('invariant-angle'); continue; }
-    for (const k of vars) blocks.join(vars[0],k);
-    rows.push({vars,vectors,affine,lines,angle});
+    if (!vars.length) { redundant.push({reason:'invariant-angle',refs:refs(lines)}); continue; }
+    for (const v of vars) blocks.join(vars[0],v);
+    rows.push({vars,ends,angle,lines,kind,same});
   }
   const groups=new Map(), involved=new Set();
   for (const row of rows) {
@@ -564,51 +561,77 @@ function analyzeDefinition(doc, cache) {
     if (!groups.has(id)) groups.set(id,[]);
     groups.get(id).push(row); row.vars.forEach(k=>involved.add(k));
   }
-  const locked=new Set();
-  let angular=freeAngles-involved.size, certainFree=angular+lengthDof, exact=true;
+  let angular=freeAngles-involved.size, exact=true;
   for (const group of groups.values()) {
-    const cols=[...new Set(group.flatMap(row=>row.vars))], index=new Map(cols.map((k,i)=>[k,i]));
-    // Two independent fixed planes cut a unit sphere in at most two points, even
-    // when the intersection is tangent. A parallel constraint alone is a point.
-    const id=Number(cols[0].split(':')[0]), e=cache.get(id);
-    if (cols.length===2 && cols.includes(key(e,'a')) && cols.includes(key(e,'b')) && group.every(r=>r.lines.includes(id))) {
-      const pin=group.find(r=>pole(r.angle));
-      const directions=group.map(r=>cache.get(r.lines.find(k=>k!==id)).f[2]);
-      if (pin || directions.some(v=>norm(cross(v,directions[0]))>ANGLE)) {
-        locked.add(key(e,'a'));
-        if (pole(e.values[1])) { angular++; certainFree++; }
-        else if (Math.sin(e.values[1])>ANGLE) locked.add(key(e,'b'));
-        else { exact=false; issues.push({reason:'polar-boundary',refs:[e.ref]}); }
-        if (pin) {
-          for (const r of group) if (r!==pin) redundant.push({reason:'implied-angle',refs:refs(r.lines)});
-        } else if (group.length>2) issues.push({reason:'dependent-branch',refs:[e.ref]});
-        continue;
+    const vertices=[...new Set(group.flatMap(r=>r.ends))], cols=new Set(group.flatMap(r=>r.vars));
+    const issue=(reason,ids=vertices.map(e=>e.n.id))=>issues.push({reason,refs:refs(ids)});
+    const bothFree=e=>free(e,'a') && free(e,'b'), sameParent=group.every(r=>r.same);
+    const nearPole=e=>Math.min(e.values[1],PI-e.values[1])<=ANGLE; // veto only; never proves a lock
+    let count=null, unknown='unreduced-angle-block';
+    if (group.every(r=>r.kind==='scalar')) {
+      // On the accepted branch a pin or phase difference has a finite set of roots.
+      // Connected offsets share one scalar; a cycle can select a discrete branch,
+      // so a cycle is not in itself proof of a redundant annotation.
+      const pins=group.filter(r=>r.vars.length===1).length;
+      count=pins?0:1;
+      if (group.length>cols.size-count) issue('dependent-branch');
+    } else if (sameParent && group.every(r=>pole(r.angle)) && vertices.every(bothFree)) {
+      // One shared axis. At a pole each member retains its independent zero-plane phase.
+      // Only the chart stratum is read here, never a tangent/rank. Avoid assigning a
+      // single local dimension across meeting strata with different dimensions.
+      if (vertices.some(nearPole)) unknown='polar-boundary'; else count=2;
+    } else if (sameParent) {
+      const loose=vertices.filter(e=>free(e,'a') || free(e,'b'));
+      if (loose.length===1 && bothFree(loose[0])) {
+        const e=loose[0], anchors=group.map(r=>r.ends.find(other=>other!==e));
+        const pin=group.find(r=>pole(r.angle));
+        // Fixed chart dimensions certify distinct unoriented axes without measuring
+        // a cross product. Ambiguous antipodal cases are not certificates.
+        const first=anchors[0].n, independent=anchors.some(({n})=>{
+          const db=Math.abs(n.b.value-first.b.value);
+          return Math.min(db,TAU-db,Math.abs(db-PI))>ANGLE ||
+            Math.abs(n.a.value-first.a.value)>ANGLE && Math.abs(n.a.value+first.a.value-PI)>ANGLE;
+        }); // polar anchors have already become scalar rows; don't use their azimuth
+        if (group.length===1 && !pin) count=1;
+        else if (pin || independent && !anchors.some(fixedPolar)) {
+          // At a chart pole the direction is fixed but its zero plane can still rotate.
+          if (!nearPole(e)) count=0;
+          else unknown='polar-boundary';
+          if (pin) for (const r of group) if (r!==pin) redundant.push({reason:'implied-angle',refs:refs(r.lines)});
+          if (!pin && group.length>2) issue('dependent-branch');
+        }
+      } else if (group.every(r=>!pole(r.angle))) {
+        // Peel a free direction: one neighbour gives a circle; two neighbours with
+        // a fixed nonpolar edge give a finite intersection, even at tangency.
+        const adj=new Map(vertices.map(e=>[e,new Set()])), queue=[...vertices];
+        for (const {ends:[a,b]} of group) { adj.get(a).add(b); adj.get(b).add(a); }
+        let extra=0;
+        const spherical=loose.length===vertices.length && loose.every(bothFree);
+        const polar=vertices.filter(nearPole).length;
+        for (let i=0;i<queue.length && adj.size>2;i++) {
+          const e=queue[i], edges=adj.get(e);
+          if (!edges || !bothFree(e) || nearPole(e) && !spherical) continue;
+          const [a,b]=edges;
+          if (edges.size>2 || (b && !adj.get(a).has(b))) continue;
+          if (!b) extra++;
+          adj.delete(e); for (const v of edges) { adj.get(v).delete(e); queue.push(v); }
+        }
+        if (adj.size===2) {
+          const base=[...adj.keys()];
+          if (spherical) { if (polar<=1) count=3+extra; else unknown='polar-boundary'; }
+          else if (base.some(e=>free(e,'a') && !free(e,'b')) && base.some(e=>!free(e,'a') && !fixedPolar(e) && free(e,'b'))) count=1+extra;
+        }
       }
     }
-    // AUDIT-D1: numeric rank of this pose, not a structural proof from the equations.
-    const basis=[], threshold=1e-8;
-    let dependent=false;
-    for (const {vars,vectors,affine,lines} of group) for (const vector of vectors) {
-      let v=Array(cols.length).fill(0); vars.forEach((k,i)=>v[index.get(k)]=vector[i]);
-      // Reorthogonalize inside this connected angle block only, never during camera redraws.
-      for (let pass=0;pass<2;pass++) for (const q of basis) v=sub(v,mul(q,dot(q,v)));
-      const size=norm(v);
-      if (size>threshold) basis.push(mul(v,1/size));
-      else { dependent=true; issues.push({reason:affine?'dependent-branch':'singular-or-dependent',refs:refs(lines)}); }
-    }
-    const free=cols.length-basis.length;
-    if (!free) { cols.forEach(k=>locked.add(k)); continue; }
-    // Full row rank at a pole is sufficient only if a feasible tangent enters the
-    // chart interior. Project the inward normals' sum; failure is not a contradiction.
-    const inward=cols.map(k=>{ const [id,s]=k.split(':'), a=cache.get(+id).values[1];
-      return s==='a' && Math.sin(a)<=ANGLE ? (a<PI/2?1:-1) : 0; });
-    const tangent=basis.reduce((v,q)=>sub(v,mul(q,dot(v,q))),inward);
-    const boundary=inward.some((sign,i)=>sign && sign*tangent[i]<=threshold);
-    if (boundary || dependent && !group.every(row=>row.affine)) {
+    if (count===null) {
       exact=false;
-      if (boundary) issues.push({reason:'polar-boundary',refs:refs(group[0].lines)});
-    } else { angular+=free; certainFree+=free; }
+      issue(unknown);
+    } else {
+      angular+=count;
+      if (!count) for (const v of cols) locked.add(v);
+    }
   }
+  const certainFree=lengthDof+angular;
   const dof=exact?lengthDof+angular:null;
   const mobility=certainFree?'under':exact?'full':'undetermined';
   const state=cache.size<=1?'empty':redundant.length?'over':issues.length?'undetermined':mobility;
@@ -1055,19 +1078,12 @@ function createWorkbench() {
       const z = unit(normal);
       return [x, cross(z, x), z];
     }
-    const entries = [...cache.values()];
-    const firstLevel = entries.filter(entry => entry.n.parent === 0);
-    // AUDIT-S4: enumerate pairs before deeper bends, not the first plane by creation order.
-    for (let i = 0; i < firstLevel.length; i++) {
-      for (let j = i + 1; j < firstLevel.length; j++) {
-        const frame = triad(firstLevel[i].p, firstLevel[j].p);
-        if (frame) return frame;
-      }
-    }
-    const deeper = entries.filter(entry => entry.ref.path.length > 1).sort((a, b) => a.ref.path.length - b.ref.path.length);
-    for (const entry of deeper) {
-      const parent = cache.get(entry.n.parent), grandparent = cache.get(parent.n.parent);
-      const frame = triad(sub(parent.p, grandparent.p), sub(entry.p, parent.p));
+    // Node IDs are creation order, independent of dependency evaluation order.
+    let first;
+    for (const n of model.nodes) if (n.id) {
+      const e=cache.get(n.id), parent=cache.get(n.parent);
+      if (!n.parent && !first) { first=e; continue; }
+      const frame=triad(n.parent ? parent.f[2] : first.f[2], e.f[2]);
       if (frame) return frame;
     }
     assert(false, 'E-DEGENERATE', { kind: 'root-pose' });
@@ -1312,7 +1328,7 @@ const definitionNames = {empty:'空骨架', under:'不完全约束', full:'全�
 const conflictReasons = {
   'shared-length-dimensions':'等长组有多个相同的定长标注', 'implied-angle':'夹角已由同轴关系确定',
   'invariant-angle':'已有约束已确定该夹角', 'dependent-branch':'角度条件在当前解支不独立',
-  'singular-or-dependent':'当前方向处于退化位置或方程不独立', 'polar-boundary':'自由折角处于极点边界',
+  'unreduced-angle-block':'此组角度尚无已验证的拓扑归约规则', 'polar-boundary':'自由折角处于极点边界',
   'unequal-fixed-lengths': '等长组里已有不同的固定长度', 'unequal-target-lengths': '目标位置不能同时保持等长',
   'disjoint-polar-bands': '已有极角的可行区间不相交',
   'existing-angle': '已有角度标注与所选关系不同；如要修改请编辑标注',

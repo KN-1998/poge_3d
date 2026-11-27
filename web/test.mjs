@@ -628,7 +628,7 @@ test('fixed latitudes have one phase difference even at a tangent; near singular
   const doc=JSON.parse(ok('file.save')); doc.nodes[1].a.kind=doc.nodes[2].a.kind='free';
   doc.nodes[1].a.value=doc.nodes[2].a.value=0; ok('file.open',doc);
   const info=ok('model.definition'); assert.equal(info.state,'undetermined'); assert.equal(info.dof,null);
-  assert.deepEqual(info.redundant,[]); assert.ok(info.issues.some(i=>i.reason==='singular-or-dependent'));
+  assert.deepEqual(info.redundant,[]); assert.ok(info.issues.some(i=>i.reason==='polar-boundary'));
 });
 test('independent fixed reference planes isolate a tangent without inventing a redundant constraint',()=>{
   const {ok,api}=fixture(); const a=[O,ok('draw.start',[1,0,0])], b=[O,ok('draw.extend',O,[0,1,0])];
@@ -655,4 +655,42 @@ test('an unsupported inverse is not an overdefined model or an overdefined reque
   const result=api.run('model.preview','rel.perpendicular',...args);
   assert.equal(result.code,'E-SOLVE'); assert.equal(result.params.candidateState,'undetermined');
   assert.deepEqual(api.run('rel.perpendicular',...args),result); assert.deepEqual(api.snapshot(),before);
+});
+
+test('a coplanar angular triangle is still rigid up to three rotations, independent of traversal',()=>{
+  const {ok}=fixture(), xyz=[[1,0,0],[0,1,0],[1,1,0]];
+  ok('draw.start',xyz[0]); for (const v of xyz.slice(1)) ok('draw.extend',O,v);
+  dimensioned(ok,['r','r','r']); const doc=JSON.parse(ok('file.save'));
+  doc.pairs=[{lines:[1,2],angle:Math.PI/2},{lines:[2,3],angle:Math.PI/4},{lines:[3,1],angle:Math.PI/4}];
+  for (const pairs of [doc.pairs,doc.pairs.toReversed()]) {
+    ok('file.open',{...doc,pairs}); const d=ok('model.definition');
+    assert.deepEqual([d.state,d.dof,d.redundant,d.issues],['under',3,[],[]]);
+  }
+});
+test('a meridian against its normal is invariant, not a dimension at zero derivative',()=>{
+  const {ok}=fixture(), a=[O,ok('draw.start',[1,0,0])], b=[O,ok('draw.extend',O,[0,1,0])];
+  dimensioned(ok,['rb','rab']); ok('rel.perpendicular',a,b);
+  const d=ok('model.definition'); assert.deepEqual([d.state,d.dof,d.redundant[0].reason],['over',1,'invariant-angle']);
+});
+test('A4 triangle closes on its meridian/latitude base without using a rank at the drag boundary',()=>{
+  const {ok,api}=fixture(), {refs}=openA4(ok), initial=ok('model.definition');
+  assert.deepEqual([initial.dof,initial.angularDof,initial.issues],[3,3,[]]);
+  const parent=api.snapshot().points[1], target=parent.position.map((x,i)=>x+30*parent.frame[2][i]);
+  const preview=ok('model.preview','edit.move',[refs[0]],target); assert.deepEqual(preview.definition,initial);
+  ok('edit.move',[refs[0]],target); near([api.snapshot().points[2].params.a.value],[50*Math.PI/180]);
+  assert.deepEqual(ok('model.definition'),initial);
+});
+test('adding a later root child does not replace the first naturally formed plane',()=>{
+  const {ok}=fixture(); ok('draw.start',[1,0,0]); ok('draw.extend',A,[1,1,0]);
+  const frame=ok('model.rootFrame'); ok('draw.extend',O,[0,0,1]); assert.deepEqual(ok('model.rootFrame'),frame);
+});
+
+test('a four-cycle without a proved diagonal returns its refs, never a generic rank',()=>{
+  const {ok}=fixture(); ok('draw.start',[1,0,0]);
+  for (const xyz of [[0,1,0],[-1,0,0],[0,-1,0]]) ok('draw.extend',O,xyz);
+  dimensioned(ok,['r','r','r','r']); const doc=JSON.parse(ok('file.save'));
+  doc.pairs=[[1,2],[2,3],[3,4],[1,4]].map(lines=>({lines,angle:Math.PI/2}));
+  ok('file.open',doc); const d=ok('model.definition');
+  assert.deepEqual([d.state,d.dof,d.redundant],['undetermined',null,[]]);
+  assert.equal(d.issues[0].reason,'unreduced-angle-block'); assert.equal(d.issues[0].refs.length,4);
 });

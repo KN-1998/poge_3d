@@ -25,7 +25,7 @@ const definitionNames = {empty:'空骨架', under:'不完全约束', full:'全�
 const conflictReasons = {
   'shared-length-dimensions':'等长组有多个相同的定长标注', 'implied-angle':'夹角已由同轴关系确定',
   'invariant-angle':'已有约束已确定该夹角', 'dependent-branch':'角度条件在当前解支不独立',
-  'singular-or-dependent':'当前方向处于退化位置或方程不独立', 'polar-boundary':'自由折角处于极点边界',
+  'unreduced-angle-block':'此组角度尚无已验证的拓扑归约规则', 'polar-boundary':'自由折角处于极点边界',
   'unequal-fixed-lengths': '等长组里已有不同的固定长度', 'unequal-target-lengths': '目标位置不能同时保持等长',
   'disjoint-polar-bands': '已有极角的可行区间不相交',
   'existing-angle': '已有角度标注与所选关系不同；如要修改请编辑标注',
