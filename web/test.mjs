@@ -694,3 +694,37 @@ test('a four-cycle without a proved diagonal returns its refs, never a generic r
   assert.deepEqual([d.state,d.dof,d.redundant],['undetermined',null,[]]);
   assert.equal(d.issues[0].reason,'unreduced-angle-block'); assert.equal(d.issues[0].refs.length,4);
 });
+
+const field120=()=>JSON.parse(readFileSync(new URL('./fixtures/paired-branches.json',import.meta.url),'utf8'));
+const childLine=(parent,name)=>[{path:[parent]},{path:[parent,name]}];
+test('live A1/A2 model: editing through a parallel copy closes the same phase tree',()=>{
+  const h=2*Math.PI/3, lines=['B1','B2','B3'].map(b=>childLine('A1',b)), copy=childLine('A2','B1');
+  let expected;
+  for (const [other,reverse,opposite] of [[copy,false,false],[copy,true,false],[lines[1],false,false],[copy,false,true]]) {
+    const {ok,api,reject}=fixture(), d=field120();
+    if (opposite) d.pairs.find(r=>r.lines.includes(6)).angle=Math.PI;
+    ok('file.open',d); const before=ok('file.save'), args=reverse?[other,lines[2]]:[lines[2],other];
+    const target=opposite?Math.PI-h:h, pre=ok('model.preview','dim.setAngle',...args,target);
+    assert.equal(before,ok('file.save')); assert.equal(ok('model.definition').dof,4);
+    ok('dim.setAngle',...args,target); const saved=ok('file.save'), info=ok('model.definition');
+    assert.deepEqual(info,pre.definition); assert.deepEqual([info.state,info.dof,info.redundant,info.issues],['under',3,[],[]]);
+    const measured=(a,b)=>ok('dim.angleInfo',a,b).value;
+    near(lines.map((l,i)=>measured(l,lines[(i+1)%3])),[h,h,h]);
+    near(lines.map(l=>measured(l,[O,l[0]])),Array(3).fill(Math.PI/2));
+    near(lines.map((l,i)=>measured(l,childLine('A2',['B2','B1','B3'][i]))),[0,opposite?Math.PI:0,0]);
+    near([measured(...args)],[target]); const points=api.snapshot().points.slice(1,5).flatMap(p=>p.position);
+    if (expected) near(points,expected); else expected=points;
+    const alternative=other===copy?lines[1]:copy;
+    reject('E-CONFLICT','dim.setAngle',lines[2],alternative,Math.PI/4);
+    ok('history.undo'); assert.equal(ok('file.save'),before); ok('history.redo'); assert.equal(ok('file.save'),saved);
+    ok('file.open',saved); assert.deepEqual(ok('model.definition'),info); near([measured(...args)],[target]);
+  }
+});
+test('the same 120-degree edit fully locks a skeleton with its global orientation pinned',()=>{
+  const {ok,api}=fixture(), d=field120();
+  for (const [id,k] of [[1,'a'],[1,'b'],[2,'b']]) d.nodes[id][k].kind='dim';
+  ok('file.open',d); assert.equal(ok('model.definition').dof,1);
+  ok('dim.setAngle',childLine('A1','B3'),childLine('A2','B1'),2*Math.PI/3);
+  assert.equal(ok('model.definition').state,'full'); assert.equal(ok('model.definition').dof,0);
+  assert.ok(api.snapshot().points.every(p=>p.fixed));
+});

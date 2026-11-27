@@ -1,0 +1,202 @@
+{
+  "format": "Poge3D.skeleton/3",
+  "nextId": 9,
+  "nodes": [
+    {
+      "id": 0,
+      "parent": null,
+      "name": "O",
+      "label": "O",
+      "issued": 2
+    },
+    {
+      "id": 1,
+      "parent": 0,
+      "name": "A1",
+      "label": "A1",
+      "issued": 3,
+      "r": {
+        "kind": "dim",
+        "value": 50
+      },
+      "a": {
+        "kind": "free",
+        "value": 1.4373666333594968
+      },
+      "b": {
+        "kind": "free",
+        "value": 0
+      }
+    },
+    {
+      "id": 2,
+      "parent": 1,
+      "name": "B1",
+      "label": "B1",
+      "issued": 0,
+      "r": {
+        "kind": "dim",
+        "value": 30
+      },
+      "a": {
+        "kind": "dim",
+        "value": 1.5707963267948966
+      },
+      "b": {
+        "kind": "free",
+        "value": 3.475745565139857
+      }
+    },
+    {
+      "id": 3,
+      "parent": 1,
+      "name": "B2",
+      "label": "B2",
+      "issued": 0,
+      "r": {
+        "kind": "dim",
+        "value": 30
+      },
+      "a": {
+        "kind": "dim",
+        "value": 1.5707963267948966
+      },
+      "b": {
+        "kind": "free",
+        "value": 5.489557080525434
+      }
+    },
+    {
+      "id": 4,
+      "parent": 1,
+      "name": "B3",
+      "label": "B3",
+      "issued": 0,
+      "r": {
+        "kind": "dim",
+        "value": 30
+      },
+      "a": {
+        "kind": "dim",
+        "value": 1.5707963267948966
+      },
+      "b": {
+        "kind": "free",
+        "value": 1.3813504627466624
+      }
+    },
+    {
+      "id": 5,
+      "parent": 0,
+      "name": "A2",
+      "label": "A2",
+      "issued": 3,
+      "r": {
+        "kind": "dim",
+        "value": 50
+      },
+      "a": {
+        "kind": "free",
+        "value": 1.7042260202302966
+      },
+      "b": {
+        "kind": "free",
+        "value": 3.141592653589793
+      }
+    },
+    {
+      "id": 6,
+      "parent": 5,
+      "name": "B1",
+      "label": "B1",
+      "issued": 0,
+      "r": {
+        "kind": "dim",
+        "value": 30
+      },
+      "a": {
+        "kind": "free",
+        "value": 1.5707963267948968
+      },
+      "b": {
+        "kind": "free",
+        "value": 0.7936282266541526
+      }
+    },
+    {
+      "id": 7,
+      "parent": 5,
+      "name": "B2",
+      "label": "B2",
+      "issued": 0,
+      "r": {
+        "kind": "dim",
+        "value": 30
+      },
+      "a": {
+        "kind": "free",
+        "value": 1.5707963267948966
+      },
+      "b": {
+        "kind": "free",
+        "value": 2.807439742039729
+      }
+    },
+    {
+      "id": 8,
+      "parent": 5,
+      "name": "B3",
+      "label": "B3",
+      "issued": 0,
+      "r": {
+        "kind": "dim",
+        "value": 30
+      },
+      "a": {
+        "kind": "free",
+        "value": 1.5707963267948966
+      },
+      "b": {
+        "kind": "free",
+        "value": 4.901834844432924
+      }
+    }
+  ],
+  "pairs": [
+    {
+      "lines": [
+        1,
+        5
+      ],
+      "angle": 3.141592653589793
+    },
+    {
+      "lines": [
+        2,
+        4
+      ],
+      "angle": 2.0943951023931953
+    },
+    {
+      "lines": [
+        2,
+        7
+      ],
+      "angle": 0
+    },
+    {
+      "lines": [
+        3,
+        6
+      ],
+      "angle": 0
+    },
+    {
+      "lines": [
+        4,
+        8
+      ],
+      "angle": 0
+    }
+  ]
+}

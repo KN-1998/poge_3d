@@ -228,6 +228,60 @@ function writeDirection(n, d) {
 const pairIds = (a, b) => a < b ? [a,b] : [b,a];
 const orderPairs = (p,q) => p.lines[0]-q.lines[0] || p.lines[1]-q.lines[1];
 const setPairs = (doc, pairs) => { if (pairs.length) doc.pairs = pairs.sort(orderPairs); else delete doc.pairs; };
+// Substitute an unconstrained leaf direction tied to a constrained axis. Only
+// direction is shared: its position, radius and polar zero plane stay its own.
+function directionGraph(doc,nodes) {
+  const pairs=doc.pairs ?? [], aliases=new Map(), links=new Map(), parents=new Set();
+  if (pairs.some(r=>pole(r.angle))) {
+    for (const n of nodes.values()) parents.add(n.parent);
+    for (const r of pairs) if (pole(r.angle)) for (const id of r.lines) links.set(id,(links.get(id) ?? 0)+1);
+    for (const r of pairs) if (pole(r.angle)) for (const side of [0,1]) {
+      const id=r.lines[side], n=nodes.get(id), base=nodes.get(r.lines[1-side]);
+      if (!parents.has(id) && links.get(id)===1 && n.a.kind==='free' && n.b.kind==='free' &&
+          (base.a.kind==='dim' || base.b.kind==='dim')) aliases.set(id,{base:base.id,angle:r.angle});
+    }
+  }
+  const rows=[], seen=new Map(), redundant=[];
+  for (const r of pairs) {
+    if (pole(r.angle)) {
+      if (!r.lines.some(id=>aliases.has(id))) rows.push(r);
+      continue;
+    }
+    const [a,b]=r.lines.map(id=>aliases.get(id)), lines=pairIds(a?.base ?? r.lines[0],b?.base ?? r.lines[1]);
+    const angle=(a?.angle===PI)!==(b?.angle===PI) ? PI-r.angle : r.angle;
+    const k=lines.join(':'), previous=seen.get(k), required=lines[0]===lines[1]?0:previous?.angle;
+    if (required!==undefined) {
+      assert(Math.abs(required-angle)<=TOL,'E-CONFLICT',{reason:'inconsistent-equations',related:[...r.lines,...(previous?.source ?? lines)],required,available:angle});
+      redundant.push(r.lines); continue;
+    }
+    const row={lines,angle,source:r.lines}; seen.set(k,row); rows.push(row);
+  }
+  return {aliases,rows,redundant};
+}
+// On fixed nonpolar latitudes a tree edge fixes a phase difference. Orient
+// the tree once from its pinned (or canonical free) phase, never per edge.
+function phaseTreePivots(rows,nodes) {
+  const adj=new Map(), pivots=new Map(), visited=new Set();
+  for (const r of rows) {
+    const [a,b]=r.lines.map(id=>nodes.get(id));
+    if (a.parent!==b.parent || [a,b].some(n=>n.a.kind!=='dim' || pole(n.a.value))) continue;
+    for (const n of [a,b]) { if (!adj.has(n.id)) adj.set(n.id,[]); adj.get(n.id).push(r); }
+  }
+  for (const id of adj.keys()) if (!visited.has(id)) {
+    const ids=[id], edges=new Set(); visited.add(id);
+    for (const k of ids) for (const r of adj.get(k)) {
+      edges.add(r); const peer=r.lines[0]===k?r.lines[1]:r.lines[0];
+      if (!visited.has(peer)) { visited.add(peer); ids.push(peer); }
+    }
+    const pins=ids.filter(k=>nodes.get(k).b.kind==='dim');
+    if (edges.size<2 || edges.size!==ids.length-1 || pins.length>1) continue;
+    const root=pins[0] ?? ids.reduce((a,b)=>Math.min(a,b)), queue=[root];
+    for (const k of queue) for (const r of adj.get(k)) if (!pivots.has(r)) {
+      const peer=r.lines[0]===k?r.lines[1]:r.lines[0]; pivots.set(r,peer); queue.push(peer);
+    }
+  }
+  return pivots;
+}
 // A row is dot(u_i,u_j)=cos(angle). Pivot and reference exist only in this evaluation.
 // Length and rotations above the common ancestor cancel from that row identically.
 function directionalRows(doc, nodes, prefer) {
@@ -238,7 +292,14 @@ function directionalRows(doc, nodes, prefer) {
   const frames = new Map([[0,doc.seedFrame ?? I]]);
   for (const n of nodes.values()) if (n.id) frames.set(n.id,relative(frames.get(n.parent),n.a.value,n.b.value));
   const chain = n => { const out = []; for (; n.id; n=nodes.get(n.parent)) out.push(n); return out; };
-  for (const {lines:[i,j],angle} of doc.pairs ?? []) {
+  const graph=directionGraph(doc,nodes), phasePivots=phaseTreePivots(graph.rows,nodes);
+  for (const [id,{base,angle}] of graph.aliases) rows.set(id,[{base,angle,lines:pairIds(id,base)}]);
+  for (const row of graph.rows) {
+    const {lines:[i,j],angle,source}=row, follower=phasePivots.get(row);
+    if (follower!==undefined) {
+      if (!rows.has(follower)) rows.set(follower,[]);
+      rows.get(follower).push({base:follower===i?j:i,angle,lines:source ?? row.lines}); continue;
+    }
     const paths = [i,j].map(id => chain(nodes.get(id)));
     while (paths[0].length && paths[0].at(-1) === paths[1].at(-1)) paths.forEach(p => p.pop());
     const arms = paths.map((path,side) => {
@@ -255,7 +316,7 @@ function directionalRows(doc, nodes, prefer) {
           // When choosing the yielding side of this edit, exclude slots whose
           // entire reachable arc misses the requested value (not just its current tangent).
           let reachable = true;
-          if (prefer?.lines[0]===i && prefer.lines[1]===j && free===1) {
+          if (prefer && (source ?? row.lines).every((id,k)=>id===prefer.lines[k]) && free===1) {
             const target=Math.cos(angle), c=Math.cos(n.b.value), s=Math.sin(n.b.value);
             if (movingB && !movableA) {
               reachable=Math.abs(target-v[2]*tz)<=Math.hypot(v[0],v[1])*Math.hypot(tx,ty)+TOL;
@@ -270,7 +331,8 @@ function directionalRows(doc, nodes, prefer) {
         arm=v;
       }
     });
-    const weight = arm => arm.reachable && (arm.side ? j : i)===prefer?.first;
+    const preferred=graph.aliases.get(prefer?.first)?.base ?? prefer?.first;
+    const weight = arm => arm.reachable && (arm.side ? j : i)===preferred;
     // AUDIT-B2: rank at most two pivots; evaluate only the selected one (no retry).
     const choices = arms.filter(Boolean).sort((a,b) => Number(b.reachable)-Number(a.reachable) || b.free-a.free ||
       Number(weight(b))-Number(weight(a)) || Number(a.n.b.kind==='dim')-Number(b.n.b.kind==='dim') || a.n.id-b.n.id);
@@ -282,7 +344,7 @@ function directionalRows(doc, nodes, prefer) {
     const n=pivot.n, base=pivot.side ? i : j, bent=Math.hypot(pivot.arm[0],pivot.arm[1])>EPS;
     const value=!bent && pivot.arm[2]<0 ? PI-angle : angle;
     if (!rows.has(n.id)) rows.set(n.id,[]);
-    rows.get(n.id).push({base, angle:value, lines:[i,j], ...(bent ? {arm:pivot.arm} : {})});
+    rows.get(n.id).push({base, angle:value, lines:source ?? [i,j], ...(bent ? {arm:pivot.arm} : {})});
     // A fixed polar angle cuts out an exact admissible band on the other sphere.
     const ref=nodes.get(base);
     if (!bent && n.parent===ref.parent && n.a.kind==='dim' && ref.a.kind==='free') {
@@ -520,7 +582,16 @@ function analyzeDefinition(doc, cache) {
     if (dims.length>1) redundant.push({reason:'shared-length-dimensions',refs:refs(dims),excess:dims.length-1});
   }
   // Each edge carries its equation type; a shared ancestor is never a variable of the angle.
-  const seen=new Set(), pairs=doc.pairs ?? [];
+  const graph=directionGraph(doc,new Map(doc.nodes.map(n=>[n.id,n])));
+  let exact=true;
+  for (const [id,{base}] of graph.aliases) {
+    parallel.join(id,base);
+    const a=cache.get(id).values[1];
+    if (Math.min(a,PI-a)<=ANGLE) { exact=false; issues.push({reason:'polar-boundary',refs:refs([id,base])}); }
+    freeAngles-=2;
+  }
+  for (const ids of graph.redundant) redundant.push({reason:'implied-angle',refs:refs(ids)});
+  const seen=new Set(), pairs=graph.rows;
   for (const {lines,angle} of [...pairs.filter(r=>pole(r.angle)),...pairs.filter(r=>!pole(r.angle))]) {
     const ends=lines.map(id=>cache.get(id)), [l,r]=ends, same=l.n.parent===r.n.parent;
     const axisPair=pairIds(...lines.map(parallel.find)).join(':');
@@ -561,7 +632,7 @@ function analyzeDefinition(doc, cache) {
     if (!groups.has(id)) groups.set(id,[]);
     groups.get(id).push(row); row.vars.forEach(k=>involved.add(k));
   }
-  let angular=freeAngles-involved.size, exact=true;
+  let angular=freeAngles-involved.size;
   for (const group of groups.values()) {
     const vertices=[...new Set(group.flatMap(r=>r.ends))], cols=new Set(group.flatMap(r=>r.vars));
     const issue=(reason,ids=vertices.map(e=>e.n.id))=>issues.push({reason,refs:refs(ids)});

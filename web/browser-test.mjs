@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const require = createRequire(process.env.POGE_PLAYWRIGHT ? pathToFileURL(process.env.POGE_PLAYWRIGHT) : import.meta.url);
 const { chromium } = require('playwright');
@@ -351,6 +351,18 @@ try {
   assert.equal((await snapshot()).view.scale, emptyView.scale);
   checkRounded(await pointScreen('O'), [190, 280]);
   checkRounded(await pointScreen('A1'), [340, 130]);
+
+  // Replay the field model through the same space-angle form, not just the API.
+  await page.locator('#file').setInputFiles(fileURLToPath(new URL('./fixtures/paired-branches.json',import.meta.url)));
+  await page.waitForFunction(()=>Poge3D.snapshot().points.length===9);
+  await page.evaluate(()=>{
+    for (const [i,[a,b]] of [['A1','B3'],['A2','B1']].entries())
+      Poge3D.run(i?'select.toggle':'select.set',{t:'segment',ref:[{path:[a]},{path:[a,b]}]});
+  });
+  await mouse.click(...at([12,12]),{button:'right'});
+  await page.getByRole('button',{name:'\u6807\u6ce8\u7a7a\u95f4\u5939\u89d2',exact:true}).click();
+  await page.locator('#editValue').fill('120'); await page.locator('#editor button[type=submit]').click();
+  assert.ok(await page.locator('#editor').isHidden()); assert.equal((await snapshot()).definition.dof,3);
 
   const mobile = await browser.newPage({ viewport: {width: 375, height: 650}, isMobile: true, hasTouch: true, offline: true });
   watch(mobile);
