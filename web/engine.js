@@ -1,4 +1,6 @@
 // Agent API contract: see the header comment in the generated HTML (web/shell.html).
+// Native flow: agent.inspect() -> agent.preview(modelSteps) -> agent.apply(modelSteps,{ifRevision}).
+// Preview/apply return structured step, snapshot and diagnostics feedback; no mouse simulation.
 // Relative geometry and the shared action registry. Frames use column vectors.
 const PI = Math.PI, TAU = 2 * PI, EPS = 1e-12, ANGLE = 1e-11;
 const X = [1, 0, 0], Y = [0, 1, 0], Z = [0, 0, 1], O = [0, 0, 0], I = [X, Y, Z];
@@ -18,6 +20,12 @@ const finite = Number.isFinite;
 const vector = (v, size) => Array.isArray(v) && v.length === size && v.every(finite);
 const assert = (condition, code, params = {}) => { if (!condition) throw { code, params }; };
 const serialize = JSON.stringify;
+const failure = (error, context = {}) => {
+  let params;
+  try { params = structuredClone({...context,...error?.params}); }
+  catch { params = {reason:'non-serializable-parameters'}; }
+  return {ok:false,code:error?.code ?? 'E-INTERNAL',params};
+};
 const point = ref => ({ t: 'point', ref });
 const inside = (ref, branch) => branch.path.every((part, i) => ref.path[i] === part);
 const selectionRoots = items => items.filter(item => !items.some(other => other !== item && inside(item.ref, other.ref)));
@@ -26,6 +34,7 @@ const controls = () => ({ keys: { draw: 'l', muscle: 'm', select: 'v', fit: 'f',
   hit: { point: 7, touch: 14, segment: 6, marker: 5, drag: 4 } });
 const root = () => ({ id: 0, parent: null, name: 'O', label: 'O', issued: 0 });
 const FORMAT = 'Poge3D.skeleton/4', V3 = 'Poge3D.skeleton/3', V2 = 'Poge3D.skeleton/2', LEGACY = 'Poge3D.skeleton/1';
+const AGENT_PROTOCOL = 'Poge3D.agent/1';
 const empty = () => ({ format: FORMAT, nextId: 1, nodes: [] });
 const front = () => ({ mode: '3d', frame: [X, Z, mul(Y, -1)], center: O, scale: 4, target: null });
 const param = (value, kind = 'free') => ({ kind, value });
@@ -1210,12 +1219,26 @@ function bonePath(cache, ids) {
   return terms.sort((a,b)=>a.id-b.id);
 }
 
-function createWorkbench() {
-  let model = empty(), cache = evaluate(model), index = new Map(), view = front();
-  let tool = 'draw', selection = [], viewport = [1, 1], display = { zeroLine: true, rightAngle: true };
-  let settings = controls(), selectionScope = 'exact';
+function createWorkbench(initial) {
+  let model = initial ? structuredClone(initial.model) : empty(), cache = evaluate(model);
+  let index = new Map([...cache.values()].map(e => [serialize(e.ref.path), e]));
+  let view = initial ? structuredClone(initial.view) : front();
+  let tool = initial?.tool ?? 'draw', selection = structuredClone(initial?.selection ?? []);
+  let viewport = structuredClone(initial?.viewport ?? [1, 1]);
+  let display = structuredClone(initial?.display ?? { zeroLine: true, rightAngle: true });
+  let settings = structuredClone(initial?.settings ?? controls()), selectionScope = initial?.selectionScope ?? 'exact';
+  let calibration = 1;
   const undo = [], redo = [], listeners = new Set(), actions = new Map(), journal=[];
-  let sequence=0;
+  let sequence=0, revision=0;
+  const context = () => serialize({view,tool,selection,selectionScope,display,settings,viewport});
+  const notify = effects => {
+    const failures=[];
+    for (const listener of listeners) {
+      try { listener([...effects]); }
+      catch (error) { failures.push({code:'W-LISTENER',message:String(error?.message ?? error)}); }
+    }
+    return failures;
+  };
   const analyses=new WeakMap();
   const definition=(doc=model, solved=cache)=>{
     if (!analyses.has(solved)) {
@@ -1242,10 +1265,17 @@ function createWorkbench() {
     }
     return analyses.get(solved);
   };
-  const bind = (name, type, run) => actions.set(name, { type, run });
-  const command = (name, run) => bind(name, 'model', run);
-  const session = (name, run) => bind(name, 'session', run);
-  const camera = (name, run) => bind(name, 'view', run);
+  // One registry drives execution, capability discovery and Agent signatures.
+  const bind = (name, type, inputs, output, run) => actions.set(name, { type, run, output,
+    batchable: type === 'model' && !['file.new', 'file.open'].includes(name),
+    inputs: inputs.map(spec => {
+      const [key, type] = spec.split(':');
+      return { name: key.replace(/[?.]+$/, ''), type, optional: key.endsWith('?') || key.endsWith('...'),
+        ...(key.endsWith('...') ? {rest:true} : {}) };
+    }) });
+  const command = (name, inputs, output, run) => bind(name, 'model', inputs, output, run);
+  const session = (name, inputs, run) => bind(name, 'session', inputs, 'null', run);
+  const camera = (name, inputs, run) => bind(name, 'view', inputs, 'null', run);
   const unsupported = (names, reason) => names.split(' ').forEach(name => actions.set(name, { type: 'unsupported', reason }));
   const get = ref => {
     const entry = Array.isArray(ref?.path) && index.get(serialize(ref.path));
@@ -1269,7 +1299,6 @@ function createWorkbench() {
   const segRef = entry => [cache.get(entry.n.parent).ref, entry.ref];
   const marker = entry => ({ t: 'marker', id: `${entry.n.id}:a` });
   const rightAngle = n => n.a?.kind === 'dim' && Math.abs(n.a.value - PI / 2) < ANGLE;
-  const selectedPoint = ref => selection.some(item => item.t === 'point' && serialize(item.ref) === serialize(ref));
   const refValue = object => {
     if (object?.t === 'point') return point(get(object.ref).ref);
     if (object?.t === 'muscle') return {t:'muscle',ref:muscle(object.ref)};
@@ -1313,9 +1342,7 @@ function createWorkbench() {
     return { path: [...parent.ref.path, name] };
   }
   const withDraft = (draft, entry) => draft.nodes.find(n => n.id === entry.n.id);
-  const requireDraw = () => assert(tool === 'draw', 'E-PRECOND', { need: 'bone-tool' });
   function drawStart(draft, end) {
-    requireDraw();
     assert(!draft.nodes.length, 'E-PRECOND', { need: 'empty-model' });
     let nextView;
     if (vector(end?.from, 2) && vector(end?.at, 2)) {
@@ -1331,9 +1358,8 @@ function createWorkbench() {
     draft.nodes.push(parent.n);
     return { data: addPoint(draft, parent, inverse(parent, end)), nextView };
   }
-  command('draw.start', drawStart);
-  command('draw.extend', (draft, parentRef, end, mode = 'screen') => {
-    requireDraw();
+  command('draw.start', ['end:Position|ScreenStroke'], 'PointRef', drawStart);
+  command('draw.extend', ['parent:PointRef', 'end:Position|ScreenPoint', 'mode?:DrawPlane'], 'PointRef', (draft, parentRef, end, mode = 'screen') => {
     assert(['screen', 'base', 'zero'].includes(mode), 'E-PRECOND', { need: 'draw-plane' });
     const parent = get(parentRef), pixels = vector(end?.at, 2);
     if (pixels) end = onScreenPlane(end.at, parent.p);
@@ -1352,7 +1378,7 @@ function createWorkbench() {
     if (inBase) draft.nodes.at(-1).a = param(PI/2, 'dim');
     return { data };
   });
-  command('muscle.add', (draft, aRef, bRef) => {
+  command('muscle.add', ['a:PointRef', 'b:PointRef'], 'MuscleResult', (draft, aRef, bRef) => {
     const a=get(aRef), b=get(bRef);
     assert(a.n.id!==b.n.id, 'E-PRECOND', {need:'two-existing-points'});
     assert(a.n.parent!==b.n.id && b.n.parent!==a.n.id, 'E-PRECOND', {need:'muscle-not-bone'});
@@ -1361,7 +1387,7 @@ function createWorkbench() {
     draft.muscles=[...(draft.muscles??[]),edge].sort((x,y)=>x[0]-y[0] || x[1]-y[1]);
     return {data:{points:[a.ref,b.ref]}};
   });
-  command('muscle.remove', (draft, aRef, bRef) => {
+  command('muscle.remove', ['a:PointRef', 'b:PointRef'], 'MuscleResult', (draft, aRef, bRef) => {
     const a=get(aRef), b=get(bRef), edge=[a.n.id,b.n.id].sort((x,y)=>x-y);
     const before=draft.muscles??[];
     draft.muscles=before.filter(row=>row[0]!==edge[0] || row[1]!==edge[1]);
@@ -1374,7 +1400,7 @@ function createWorkbench() {
     withDraft(draft, entry)[slot] = param(slot === 'b' ? wrap(value) : value, 'dim');
     return { data: { ref: segRef(entry), slot } };
   }
-  command('dim.setLength', (draft, ref, v) => {
+  command('dim.setLength', ['line:BoneRef', 'value:Length'], 'DimensionResult', (draft, ref, v) => {
     const entry = segment(ref), change = dimension(draft, entry, 'r', v);
     if (entry.n.id === 1 && entry.n.r.kind === 'free') {
       // Calibrate the first segment without shifting its screen endpoints.
@@ -1384,7 +1410,7 @@ function createWorkbench() {
     }
     return change;
   });
-  command('rel.equalLength',(draft,first,second)=>{
+  command('rel.equalLength', ['first:BoneRef', 'second:BoneRef'], 'null', (draft,first,second)=>{
     const a=segment(first), b=segment(second);
     assert(a!==b,'E-PRECOND',{need:'distinct-segments'});
     if (a.lengthGroup?.includes(b.n.id)) return {};
@@ -1395,13 +1421,13 @@ function createWorkbench() {
     for (const n of draft.nodes) if (group.includes(n.id) && n.r.kind==='free') n.r=param(value);
     return {};
   });
-  command('rel.detachLength',(draft,line)=>{
+  command('rel.detachLength', ['line:BoneRef'], 'null', (draft,line)=>{
     const e=segment(line);
     assert(e.lengthGroup,'E-PRECOND',{need:'equal-length-group'});
     setGroups(draft,draft.equalLengths.map(g=>g.filter(id=>id!==e.n.id)));
     return {};
   });
-  command('dim.setDihedral', (draft, ref, v) => {
+  command('dim.setDihedral', ['line:BoneRef', 'value:Radians'], 'DimensionResult', (draft, ref, v) => {
     const entry = segment(ref);
     assert(entry.n.parent !== 0, 'E-PRECOND', { need: 'parent-segment' });
     return dimension(draft, entry, 'b', v);
@@ -1420,7 +1446,7 @@ function createWorkbench() {
     const lines=pairIds(a.n.id,b.n.id), relation=model.pairs?.find(r=>r.lines[0]===lines[0] && r.lines[1]===lines[1]);
     return {kind:a.n.parent===b.n.parent?'sibling':'space', a,b,lines,relation,value:siblingAngle(a.f[2],b.f[2]),constrained:!!relation};
   }
-  bind('dim.angleInfo', 'query', (a, b) => {
+  bind('dim.angleInfo', 'query', ['first:AngleRef', 'second:AngleRef'], 'AngleInfo', (a, b) => {
     const {kind, value, constrained} = anglePair(a, b);
     return {kind, value, constrained};
   });
@@ -1432,16 +1458,16 @@ function createWorkbench() {
     setPairs(draft,[...(draft.pairs ?? []).filter(r=>r.lines[0]!==lines[0] || r.lines[1]!==lines[1]),{lines,angle:v}]);
     return {prefer:{first:a.n.id,lines},data:{kind}};
   }
-  command('dim.setSibDist',(draft,aRef,bRef,value)=>{
+  command('dim.setSibDist', ['a:PointRef', 'b:PointRef', 'value:Length'], 'DistanceResult', (draft,aRef,bRef,value)=>{
     const [a,b]=[aRef,bRef].map(get);
     assert(a!==b && a.n.id && b.n.id && a.n.parent===b.n.parent,'E-PRECOND',{need:'same-mother-points'});
     assert(finite(value) && value>=EPS,'E-RANGE',{slot:'distance'});
     const points=pairIds(a.n.id,b.n.id), key=angleKey(points);
     draft.siblingDistances=[...(draft.siblingDistances??[]).filter(r=>angleKey(r.points)!==key),{points,value}]
       .sort((a,b)=>orderPairs({lines:a.points},{lines:b.points}));
-    return {prefer:{first:a.n.id,lines:points},data:{points,value}};
+    return {prefer:{first:a.n.id,lines:points},data:{points:points.map(id=>cache.get(id).ref),value}};
   });
-  command('dim.removeSibDist',(draft,aRef,bRef)=>{
+  command('dim.removeSibDist', ['a:PointRef', 'b:PointRef'], 'null', (draft,aRef,bRef)=>{
     const ids=[aRef,bRef].map(r=>get(r).n.id), key=angleKey(ids);
     assert(draft.siblingDistances?.some(r=>angleKey(r.points)===key),'E-PRECOND',{need:'sibling-distance'});
     draft.siblingDistances=draft.siblingDistances.filter(r=>angleKey(r.points)!==key);
@@ -1453,18 +1479,18 @@ function createWorkbench() {
     assert(pair.kind!=='zero','E-UNSUPPORTED',{reason:'meridian-angle-equality-domain'});
     return {lines:pair.child?pairIds(pair.child.n.parent,pair.child.n.id):pair.lines,sign:pair.kind==='fold'?-1:1};
   };
-  command('rel.equalAngle',(draft,a,b,c,d)=>{
+  command('rel.equalAngle', ['a:BoneRef', 'b:BoneRef', 'c:BoneRef', 'd:BoneRef'], 'AngleEqualityResult', (draft,a,b,c,d)=>{
     const terms=[angleTerm(a,b),angleTerm(c,d)];
     setAngleGroups(draft,[...(draft.equalAngles??[]),{terms}]);
-    return {data:{terms}};
+    return {data:{terms:terms.map(({lines,sign})=>({lines:lines.map(id=>segRef(cache.get(id))),sign}))}};
   });
-  command('rel.detachAngle',(draft,a,b)=>{
+  command('rel.detachAngle', ['a:BoneRef', 'b:BoneRef'], 'null', (draft,a,b)=>{
     const term=angleTerm(a,b), key=angleKey(term.lines);
     assert(draft.equalAngles?.some(g=>g.terms.some(t=>angleKey(t.lines)===key)),'E-PRECOND',{need:'equal-angle-group'});
     setAngleGroups(draft,draft.equalAngles.map(g=>({...g,terms:g.terms.filter(t=>angleKey(t.lines)!==key)})));
     return {};
   });
-  command('dim.setAngle',setAngle);
+  command('dim.setAngle', ['first:AngleRef', 'second:AngleRef', 'value:Radians'], 'DimensionResult|AngleResult', setAngle);
   function orient(draft, first, second, angle) {
     const a=segment(first), b=segment(second), pair=anglePair(first,second);
     const value=pair.kind==='fold' ? PI-angle : angle;
@@ -1473,8 +1499,8 @@ function createWorkbench() {
       reason:'existing-angle',related:[a.n.id,b.n.id],available:pair.value,required:value});
     return setAngle(draft,first,second,value);
   }
-  command('rel.perpendicular',(draft,a,b)=>orient(draft,a,b,PI/2));
-  command('rel.parallel',(draft,a,b,side)=>{
+  command('rel.perpendicular', ['first:BoneRef', 'second:BoneRef'], 'DimensionResult|AngleResult', (draft,a,b)=>orient(draft,a,b,PI/2));
+  command('rel.parallel', ['first:BoneRef', 'second:BoneRef', 'side:ParallelSide'], 'DimensionResult|AngleResult', (draft,a,b,side)=>{
     assert(side==='same' || side==='opposite','E-PRECOND',{need:'parallel-branch'});
     return orient(draft,a,b,side==='same'?0:PI);
   });
@@ -1484,21 +1510,21 @@ function createWorkbench() {
     n[slot] = param(entry.values[slots.indexOf(slot)]);
     return { data: { ref: segRef(entry), slot } };
   }
-  command('dim.remove', (draft, ref, slot) => releaseDimension(draft, segment(ref), slot));
-  command('dim.removeAngle', (draft, first, second) => {
+  command('dim.remove', ['line:BoneRef', 'slot:Slot'], 'DimensionResult', (draft, ref, slot) => releaseDimension(draft, segment(ref), slot));
+  command('dim.removeAngle', ['first:AngleRef', 'second:AngleRef'], 'DimensionResult|RemovedAngleResult', (draft, first, second) => {
     const {child,slot,lines,relation}=anglePair(first,second);
     if (child) return releaseDimension(draft,child,slot);
     assert(relation,'E-PRECOND',{need:'angle-constraint'});
     setPairs(draft,draft.pairs.filter(r=>r.lines[0]!==lines[0] || r.lines[1]!==lines[1]));
-    return {data:{lines}};
+    return {data:{lines:lines.map(id=>segRef(cache.get(id)))}};
   });
-  command('rel.remove', (draft, ref) => {
+  command('rel.remove', ['relation:Selectable'], 'DimensionResult', (draft, ref) => {
     const valid = refValue(ref);
     assert(valid.t === 'marker', 'E-UNSUPPORTED', { reason: 'relation-kind' });
     const entry = [...cache.values()].find(e => marker(e).id === valid.id);
     return releaseDimension(draft, entry, 'a');
   });
-  command('edit.delete', (draft, object) => {
+  command('edit.delete', ['object:Selectable'], 'PointRef', (draft, object) => {
     const ref = refValue(object);
     if (ref.t==='muscle') return actions.get('muscle.remove').run(draft,...ref.ref);
     assert(ref.t === 'point' || ref.t === 'segment', 'E-PRECOND', { need: 'point-or-segment' });
@@ -1588,7 +1614,7 @@ function createWorkbench() {
     assert(Array.isArray(targets) && targets.length, 'E-PRECOND', { need: 'move-targets' });
     return [...new Set(targets.map(get))];
   }
-  command('edit.translate', (draft, targets, delta, scope = 'exact') => translateExact(draft, moveEntries(targets), delta, scope));
+  command('edit.translate', ['targets:PointRefs', 'delta:Position', 'scope?:TranslateScope'], 'TranslationResult', (draft, targets, delta, scope = 'exact') => translateExact(draft, moveEntries(targets), delta, scope));
   function planMove(draft, targets, to, options = {}) {
     const reportLimit = !!draft;
     const entries = moveEntries(targets);
@@ -1660,28 +1686,28 @@ function createWorkbench() {
     }
     return { entry, position: solved.get(entry.n.id).p, solved, warning };
   }
-  bind('edit.movePreview', 'query', (targets, to, options) => {
+  bind('edit.movePreview', 'query', ['targets:PointRefs', 'to:Position|ScreenPoint', 'options?:MoveOptions'], 'Position', (targets, to, options) => {
     try { return planMove(null, targets, to, options).position; }
     catch (error) { throw withConflict(model, error); }
   });
-  command('edit.move', (draft, targets, to, options) => {
+  command('edit.move', ['targets:PointRefs', 'to:Position|ScreenPoint', 'options?:MoveOptions'], 'PointRef', (draft, targets, to, options) => {
     const {entry, solved, warning} = planMove(draft, targets, to, options);
     return { data: entry.ref, solved, warning };
   });
-  command('label.rename', (draft, ref, label) => {
+  command('label.rename', ['point:PointRef', 'label:Label'], 'PointRef', (draft, ref, label) => {
     const entry = get(ref);
-    assert(entry.n.id && selectedPoint(entry.ref) && typeof label === 'string' && label.trim(), 'E-PRECOND', { need: 'selected-point-and-label' });
+    assert(entry.n.id && typeof label === 'string' && label.trim(), 'E-PRECOND', { need: 'point-and-label' });
     assert(!draft.nodes.some(n => n.parent === entry.n.parent && n.id !== entry.n.id && n.label === label.trim()), 'E-LABEL-DUP', { label });
     withDraft(draft, entry).label = label.trim();
     return { data: entry.ref };
   });
   actions.set('edit.relabel', actions.get('label.rename'));
-  command('file.open', (_, input) => ({ document: validateDocument(input), reset: true }));
-  command('file.new', () => ({ document: empty(), reset: true }));
-  bind('file.save', 'query', () => serialize(Object.fromEntries(
+  command('file.open', ['document:Document|string'], 'null', (_, input) => ({ document: validateDocument(input), reset: true }));
+  command('file.new', [], 'null', () => ({ document: empty(), reset: true }));
+  bind('file.save', 'query', [], 'string', () => serialize(Object.fromEntries(
     ['format','nextId','nodes','seedFrame','pairs','equalLengths','siblingDistances','equalAngles','muscles']
       .filter(key=>model[key]!==undefined).map(key=>[key,model[key]])),null,2));
-  bind('model.rootFrame', 'query', () => {
+  bind('model.rootFrame', 'query', [], 'Frame', () => {
     function triad(first, second) {
       if (norm(first) < EPS || norm(second) < EPS) return null;
       const x = unit(first), normal = cross(x, unit(second));
@@ -1699,11 +1725,11 @@ function createWorkbench() {
     }
     assert(false, 'E-DEGENERATE', { kind: 'root-pose' });
   });
-  session('tool.set', value => {
+  session('tool.set', ['tool:Tool'], value => {
     assert(['bone', 'muscle', 'draw', 'select'].includes(value), 'E-PRECOND', { need: 'tool' });
     tool = value==='bone' ? 'draw' : value;
   });
-  session('settings.set', patch => {
+  session('settings.set', ['patch:SettingsPatch'], patch => {
     assert(patch && typeof patch === 'object', 'E-PRECOND', { need: 'settings' });
     const next = structuredClone(settings);
     for (const [group, values] of Object.entries(patch)) {
@@ -1719,19 +1745,19 @@ function createWorkbench() {
     assert(new Set(keys).size === keys.length, 'E-PRECOND', { need: 'distinct-keys' });
     settings = next;
   });
-  session('select.set', ref => { selection = [refValue(ref)]; selectionScope = 'exact'; });
-  session('select.toggle', ref => {
+  session('select.set', ['object:Selectable'], ref => { selection = [refValue(ref)]; selectionScope = 'exact'; });
+  session('select.toggle', ['object:Selectable'], ref => {
     const valid = refValue(ref), i = selection.findIndex(item => serialize(item) === serialize(valid));
     if (i < 0) selection.push(valid); else selection.splice(i, 1);
     selectionScope = 'exact';
   });
-  session('select.clear', () => { selection = []; selectionScope = 'exact'; });
-  session('select.subtree', ref => {
+  session('select.clear', [], () => { selection = []; selectionScope = 'exact'; });
+  session('select.subtree', ['point:PointRef'], ref => {
     const entry = get(ref);
     selection = [...cache.values()].filter(e => inside(e.ref, entry.ref)).map(e => point(e.ref));
     selectionScope = 'follow';
   });
-  session('select.box', rect => {
+  session('select.box', ['rect:ScreenRect'], rect => {
     const { x0, y0, x1, y1 } = rect ?? {};
     assert([x0, y0, x1, y1].every(finite), 'E-RANGE', { slot: 'box' });
     selection = [...cache.values()].filter(e => {
@@ -1740,34 +1766,34 @@ function createWorkbench() {
     }).map(e => point(e.ref));
     selectionScope = 'exact';
   });
-  for (const name of Object.keys(display)) session(`display.${name}`, on => {
+  for (const name of Object.keys(display)) session(`display.${name}`, ['on:boolean'], on => {
     assert(typeof on === 'boolean', 'E-PRECOND', { need: 'boolean' });
     display[name] = on;
     if (!on) selection = selection.filter(ref => ref.t !== (name === 'rightAngle' ? 'marker' : 'guide'));
   });
-  camera('view.toBase', ref => { view = base(get(ref)); });
-  camera('view.toZero', ref => {
+  camera('view.toBase', ['point:PointRef'], ref => { view = base(get(ref)); });
+  camera('view.toZero', ['line:BoneRef'], ref => {
     const entry = segment(ref);
     if (!entry.n.parent) return { info: 'I-NOOP-ROOT-SEGMENT' };
     view = zero(entry);
   });
-  camera('view.orbit', d => {
+  camera('view.orbit', ['delta:OrbitDelta'], d => {
     assert(finite(d?.dyaw) && finite(d?.dpitch), 'E-RANGE', { slot: 'orbit' });
     const [x, y] = view.frame;
     const yaw = v => rotate(v, y, d.dyaw);
     view = { ...view, mode: '3d', frame: view.frame.map(v => rotate(yaw(v), yaw(x), d.dpitch)) };
   });
-  camera('view.pan', d => {
+  camera('view.pan', ['delta:PanDelta'], d => {
     assert(finite(d?.dx) && finite(d?.dy), 'E-RANGE', { slot: 'pan' });
     view = { ...view, center: onScreenPlane([viewport[0]/2 - d.dx, viewport[1]/2 - d.dy], view.center) };
   });
-  camera('view.zoom', (factor, at = viewport.map(v => v/2)) => {
+  camera('view.zoom', ['factor:PositiveNumber', 'at?:Pixel'], (factor, at = viewport.map(v => v/2)) => {
     assert(finite(factor) && factor > 0 && vector(at, 2), 'E-RANGE', { slot: 'zoom' });
     const next = { ...view, scale: clamp(view.scale * factor, .00001, 100000) };
     next.center = add(view.center, sub(onScreenPlane(at, view.center), onScreenPlane(at, view.center, next)));
     view = next;
   });
-  camera('view.fit', () => {
+  camera('view.fit', [], () => {
     if (!cache.size) { view = front(); return; }
     const low = [Infinity, Infinity, Infinity], high = low.map(v => -v);
     for (const e of cache.values()) view.frame.forEach((axis, i) => {
@@ -1804,10 +1830,11 @@ function createWorkbench() {
     from.pop(); into.push({next:model,ratio:1/ratio});
     const camera=view;
     install(next, solved);
+    revision++;
     if (ratio!==1) view={...view,scale:camera.scale/ratio,center:mul(camera.center,ratio)};
   }
-  bind('history.undo', 'history', () => restore(undo, redo));
-  bind('history.redo', 'history', () => restore(redo, undo));
+  bind('history.undo', 'history', [], 'null', () => restore(undo, redo));
+  bind('history.redo', 'history', [], 'null', () => restore(redo, undo));
 
   function withConflict(document, error) {
     if (!['E-CONFLICT', 'E-CYCLE', 'E-SOLVE', 'E-LOCKED'].includes(error?.code) || error.params?.constraints) return error;
@@ -1842,7 +1869,7 @@ function createWorkbench() {
       throw result;
     }
   }
-  bind('line.info','query',refs=>{
+  bind('line.info','query', ['line:LineRef'], 'LineInfo', refs=>{
     assert(Array.isArray(refs) && refs.length===2,'E-PRECOND',{need:'line'});
     const [a,b]=refs.map(get), bone=b.n.parent===a.n.id || a.n.parent===b.n.id;
     if (!bone) muscle(refs);
@@ -1851,7 +1878,7 @@ function createWorkbench() {
       drivingConstraints:bone,expression:{operation:'sum-signed-bone-vectors',
         terms:terms.map(({id,sign})=>({line:segRef(cache.get(id)),sign}))}};
   });
-  bind('model.graph','query',()=>{
+  bind('model.graph','query', [], 'Graph', ()=>{
     const links=model.nodes.filter(n=>n.id).map(n=>({kind:'bone',ids:[n.parent,n.id]}));
     const cycles=(model.muscles??[]).map(ids=>{
       const terms=bonePath(cache,ids).map(({id,sign})=>({line:segRef(cache.get(id)),sign}));
@@ -1863,9 +1890,9 @@ function createWorkbench() {
     return {vertices:cache.size,edges:links.length,components:cache.size?1:0,cycleRank:cycles.length,cycles,
       links:links.map(({kind,ids})=>({kind,points:ids.map(id=>cache.get(id).ref)}))};
   });
-  bind('model.definition','query',()=>definition().result);
-  bind('model.constraints','query',()=>structuredClone(cache.compiled.equations));
-  bind('model.diagnostics','query',()=>{
+  bind('model.definition','query', [], 'Definition', ()=>definition().result);
+  bind('model.constraints','query', [], 'Constraint[]', ()=>structuredClone(cache.compiled.equations));
+  bind('model.diagnostics','query', [], 'Diagnostics', ()=>{
     const program=cache.sphere?.program ?? sphereProgram(model);
     return {equationScope:'compiled-relations',equations:directionEquations(cache.compiled.document),system:cache.compiled.equations,definition:definition().result,
       solver:{domain:program?'world-dot-products':'relative-frame',complete:false,
@@ -1873,7 +1900,7 @@ function createWorkbench() {
         elimination:program?.plan.map(({id,rows})=>({axis:id,references:rows.map(r=>r.base)})) ?? null},
       events:journal};
   });
-  bind('model.preview', 'query', (name, ...args) => {
+  bind('model.preview', 'query', ['action:string', 'args...:unknown'], 'ModelPreview', (name, ...args) => {
     const action = actions.get(name);
     assert(action, 'E-NOTFOUND', { action: name });
     assert(action.type !== 'unsupported', 'E-UNSUPPORTED', { action: name, reason: action.reason });
@@ -1892,6 +1919,7 @@ function createWorkbench() {
       const action = actions.get(name);
       assert(action, 'E-NOTFOUND', { action: name });
       assert(action.type !== 'unsupported', 'E-UNSUPPORTED', { action: name, reason: action.reason });
+      const previousContext = ['view','session'].includes(action.type) ? context() : null;
       let data, info, warning, effects = [action.type];
       if (action.type === 'model') {
         const { change, next, changed, solved } = prepareModel(name, action, args);
@@ -1901,6 +1929,7 @@ function createWorkbench() {
           if (changed) { undo.push({next:model,ratio:1/(change.calibration ?? 1)}); redo.length = 0; }
           if (change.reset) { selection = []; selectionScope = 'exact'; view = front(); tool = 'draw'; }
           install(next, solved);
+          revision++; calibration *= change.calibration ?? 1;
           if (change.nextView) view = change.nextView;
           effects = ['model', 'cache'];
           if (change.reset && cache.size) actions.get('view.fit').run();
@@ -1914,14 +1943,12 @@ function createWorkbench() {
           pruneSelection(); effects.push('session');
         }
       }
+      if (previousContext !== null && previousContext !== context()) revision++;
       result = { ok: true, data: structuredClone(data ?? null), effects, ...(info ? { info } : {}),
         ...(warning ? { warning: structuredClone(warning) } : {}) };
     } catch (error) {
       if (!error?.code) console.error(error);
-      let params;
-      try { params = structuredClone({ action: name, ...error?.params }); }
-      catch { params = { reason: 'non-serializable-parameters' }; }
-      result = { ok: false, code: error?.code ?? 'E-INTERNAL', params };
+      result = failure(error, {action:name});
     }
     if (actions.get(name)?.type!=='query' || !result.ok) {
       // Retain actions and structured failures, not full successful model exports.
@@ -1929,9 +1956,158 @@ function createWorkbench() {
       journal.push({sequence:++sequence,action:name,args:input,ok:result.ok,...(!result.ok?{code:result.code,params:structuredClone(result.params)}:{})});
       if (journal.length>64) journal.shift();
     }
-    if (result.effects?.length) for (const listener of listeners) listener(result.effects);
+    if (result.effects?.length) {
+      const failures=notify(result.effects);
+      if (failures.length) result.notifications=failures;
+    }
     return result;
   }
+  // The fork uses the same action/solver path and the observed screen context.
+  // Only the fork is mutated until every step has succeeded.
+  function agentDiagnostics(workbench, phase, source = 'isolated-sandbox') {
+    const result = workbench.api.run('model.diagnostics');
+    assert(result.ok, 'E-INTERNAL', { reason: 'agent-diagnostics' });
+    return { ...result.data, source, phase };
+  }
+  function agentFailure(phase, code, params = {}, workbench, steps = []) {
+    const live = !workbench, target = workbench ?? { api };
+    return { ...failure({code,params}, {phase}), effects: [],
+      data: { protocol: AGENT_PROTOCOL, phase, baseRevision: revision, currentRevision: revision,
+        changed: false, committed: false, steps, ...(code === 'E-STALE' ? { retry: 'observe' } : {}),
+        document: target.api.run('file.save').data, snapshot: target.api.snapshot(),
+        diagnostics: agentDiagnostics(target, phase, live ? 'live' : 'isolated-sandbox') } };
+  }
+  function resolveAgentValue(value, outputs) {
+    if (Array.isArray(value)) return value.map(item => resolveAgentValue(item, outputs));
+    if (!value || typeof value !== 'object') return value;
+    if (Object.hasOwn(value, '$from')) {
+      assert(Object.keys(value).every(key => key === '$from' || key === 'path') &&
+        (value.path === undefined || Array.isArray(value.path)), 'E-PRECOND', { need: 'agent-result-reference' });
+      const index = value.$from === 'last' ? outputs.length - 1 : value.$from;
+      assert(Number.isInteger(index) && index >= 0 && index < outputs.length, 'E-PRECOND',
+        { need: 'previous-agent-result', result: value.$from });
+      let result = outputs[index];
+      for (const key of value.path ?? []) {
+        assert((typeof key === 'string' || Number.isInteger(key)) && result != null &&
+          Object.hasOwn(Object(result), key), 'E-PRECOND',
+          { need: 'agent-result-path', result: value.$from, path: value.path });
+        result = result[key];
+      }
+      return structuredClone(result);
+    }
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, resolveAgentValue(item, outputs)]));
+  }
+  function prepareAgent(steps, phase) {
+    assert(Array.isArray(steps), 'E-PRECOND', { need: 'agent-steps' });
+    const fork = createWorkbench({ model, view, viewport, tool, selection, selectionScope, display, settings });
+    const outputs = [], results = [];
+    for (const [index, step] of steps.entries()) {
+      let result;
+      try {
+        assert(step && typeof step === 'object' && !Array.isArray(step) &&
+          Object.keys(step).every(key=>key==='action' || key==='args') &&
+          typeof step.action === 'string' && Array.isArray(step.args ?? []), 'E-PRECOND', { need: 'agent-step' });
+        const action = actions.get(step.action);
+        assert(action, 'E-NOTFOUND', { action: step.action });
+        assert(action.type !== 'unsupported', 'E-UNSUPPORTED', { action: step.action, reason: action.reason });
+        assert(action.batchable,
+          'E-PRECOND', { need: 'agent-model-action', action: step.action });
+        const args = (step.args ?? []).map(value => resolveAgentValue(value, outputs));
+        assert(args.length >= action.inputs.filter(input=>!input.optional).length && args.length <= action.inputs.length,
+          'E-PRECOND', {need:'action-arguments',action:step.action,inputs:action.inputs,received:args.length});
+        result = fork.api.run(step.action, ...args);
+      } catch (error) { result = failure(error); }
+      results.push({ index, action: step?.action ?? null, ...result });
+      if (!result.ok) return { result: agentFailure(phase, result.code,
+        { ...result.params, failedAt: index }, fork, results) };
+      outputs.push(result.data);
+    }
+    const prepared = fork.checkpoint();
+    return { ...prepared, result: { ok: true, effects: [], data: {
+      protocol: AGENT_PROTOCOL, phase, baseRevision: revision, changed: serialize(prepared.model) !== serialize(model),
+      committed: false, steps: results, changes: structuredClone({
+        added: [...prepared.cache.values()].filter(e=>!index.has(serialize(e.ref.path))).map(e=>e.ref),
+        removed: [...cache.values()].filter(e=>!prepared.cache.has(e.n.id)).map(e=>e.ref),
+        moved: [...prepared.cache.values()].flatMap(e=>{
+          const old=index.get(serialize(e.ref.path));
+          return old && norm(sub(old.p,e.p))>EPS ? [{ref:e.ref,from:old.p,to:e.p}] : [];
+        })}), document: fork.api.run('file.save').data,
+      snapshot: fork.api.snapshot(), diagnostics: agentDiagnostics(fork, phase) } } };
+  }
+  function agentInspect() {
+    const snap = snapshot(), diagnostics = actions.get('model.diagnostics').run();
+    return structuredClone({ protocol: AGENT_PROTOCOL, revision, phase: 'observe', capabilities: api.actions(),
+      state: { ...snap, graph: actions.get('model.graph').run(), constraints: diagnostics.system,
+        solver: diagnostics.solver, events: diagnostics.events } });
+  }
+  function agentPreview(steps) {
+    try { return prepareAgent(steps, 'preview').result; }
+    catch (error) { return agentFailure('preview', error.code ?? 'E-INTERNAL', error.params ?? {}); }
+  }
+  function agentApply(steps, options = {}) {
+    let prepared;
+    try {
+      assert(options && typeof options === 'object' && !Array.isArray(options) &&
+        Object.keys(options).every(key=>key==='ifRevision'), 'E-PRECOND', { need: 'agent-options' });
+      if (options.ifRevision !== undefined) assert(options.ifRevision === revision, 'E-STALE',
+        { expected: revision, received: options.ifRevision });
+      prepared = prepareAgent(steps, 'apply');
+    } catch (error) { return agentFailure('apply', error.code ?? 'E-INTERNAL', error.params ?? {}); }
+    const { result } = prepared;
+    if (!result.ok) return result;
+    const changed = result.data.changed;
+    if (changed) {
+      undo.push({ next: model, ratio: 1 / prepared.calibration }); redo.length = 0;
+      install(prepared.model, prepared.cache); view = prepared.view; revision++;
+    }
+    journal.push({ sequence: ++sequence, action: 'agent.apply', args: [{ count: steps.length }], ok: true });
+    if (journal.length > 64) journal.shift();
+    const response = { ok: true, effects: changed ? ['model', 'cache'] : [], data: {
+      ...result.data, phase: 'commit', revision, changed, committed: true, snapshot: snapshot(),
+      diagnostics: agentDiagnostics({ api }, 'commit', 'live-commit') } };
+    if (changed) {
+      const failures=notify(response.effects);
+      if (failures.length) response.notifications=failures;
+    }
+    return response;
+  }
+  const agent = Object.freeze({ describe: () => ({
+    protocol: AGENT_PROTOCOL, workflow: ['describe','inspect','preview','apply','inspect'],
+    revision: 'Opaque token covering model, history, view, viewport, selection, tool, settings and display. Read; never predict.',
+    units: {angle:'radian',position:'model-unit',screen:'CSS-pixel, canvas top-left'},
+    transaction: {steps:'[{action,args}]',reference:'{$from: previous step index | "last", path?: [own keys]}',
+      options:'{ifRevision: observed.revision}',atomic:true,undo:'one point per changed batch',tool:'bone drawing independent of UI tool',
+      feedback:'data.steps + snapshot + diagnostics; success also includes changes.added/removed/moved',
+      failure:'Live state unchanged; data contains the last valid isolated state, not the rejected candidate.'},
+    types: {
+      PointRef:'{path: string[]}; origin: {path:[]}; use returned paths, not display labels or IDs',
+      BoneRef:'[parent PointRef, child PointRef]; existing directed bone only',
+      LineRef:'[PointRef, PointRef]; existing bone or muscle (query only for muscles)',
+      AngleRef:'BoneRef | {t:"guide",ref:PointRef}; guide must be visible in current base view',
+      Position:'[finite x, finite y, finite z]',Pixel:'[finite x, finite y]',
+      ScreenPoint:'{at:Pixel}; plane through parent, parallel to screen',ScreenStroke:'{from:Pixel,at:Pixel}; first bone on empty model',
+      PointRefs:'PointRef[]; non-empty',Selectable:'{t:"point"|"segment"|"muscle"|"guide",ref:appropriate ref} | {t:"marker",id:string}',
+      Length:'finite number >= 1e-12',Radians:'finite radians; two-line included angle 0..PI; zero/dihedral wraps modulo 2PI',
+      DrawPlane:'"screen" (default) | "base" | "zero"; explicit base/zero require endpoint on that plane',
+      ParallelSide:'"same" | "opposite"; explicit choice required',Slot:'"r" (length) | "a" (parent direction) | "b" (zero angle)',
+      TranslationResult:'{targets:PointRef[],delta:Position}',TranslateScope:'"exact" (default) | "subtree"',
+      MoveScope:'"exact" | "follow" | "subtree"; translate defaults exact; move defaults follow for one root, otherwise exact',
+      MoveOptions:'{scope?:MoveScope,anchor?:PointRef}; anchor must be in targets',Tool:'"bone" | "muscle" | "select"; "draw" is bone alias',
+      ScreenRect:'{x0:number,y0:number,x1:number,y1:number}',OrbitDelta:'{dyaw:Radians,dpitch:Radians}',PanDelta:'{dx:number,dy:number}',
+      PositiveNumber:'finite number > 0',Label:'non-empty sibling-unique string, trimmed; cannot rename origin',
+      SettingsPatch:'{keys?:partial snapshot.settings.keys,hit?:partial snapshot.settings.hit}',
+      Frame:'[Position,Position,Position]; column vectors',Document:'Poge3D.skeleton/4 JSON document from file.save',
+      DimensionResult:'{ref:BoneRef,slot:Slot}',AngleResult:'{kind:string}',RemovedAngleResult:'{lines:AngleRef[]}',
+      MuscleResult:'{points:PointRef[]}',DistanceResult:'{points:PointRef[],value:Length}',
+      AngleEqualityResult:'{terms:[{lines:BoneRef[],sign:1|-1}]}; signed cosine equality',
+      AngleInfo:'{kind:string,value:Radians,constrained:boolean}',ModelPreview:'{data,changed,moved,nodeCount,definition,warning?}',
+      Definition:'snapshot.definition; relative-structure separate from placement; dof:null is not zero',
+      Graph:'model.graph; bone tree + muscle chords, cycleRank is not rigidity',
+      Constraint:'typed original relation, not temporary evaluated angle',Diagnostics:'model.diagnostics; system/equations/solver/events',
+      LineInfo:'{kind,points,vector,length,drivingConstraints,expression}'
+    }, actions: api.actions()
+  }), inspect: agentInspect, preview: agentPreview, apply: agentApply });
+
   function snapshot() {
     const {result,poses}=definition();
     const relations=[], owned=new Map();
@@ -1967,6 +2143,12 @@ function createWorkbench() {
       view: { ...view, target: cache.get(view.target)?.ref ?? null }, display, selection, selectionScope, tool, settings,
       history: { undo: undo.length, redo: redo.length }, viewport });
   }
-  const api = Object.freeze({ run, snapshot, actions: () => Object.fromEntries([...actions].map(([name, {type, reason}]) => [name, { type, ...(reason ? { reason } : {}) }])) });
-  return { api, subscribe: listener => listeners.add(listener), resize: size => { viewport = size; }, project };
+  const api = Object.freeze({ run, snapshot, actions: () => structuredClone(Object.fromEntries(
+    [...actions].map(([name, {type, reason, batchable, inputs, output}]) => [name,
+      {type,batchable:!!batchable,...(reason ? {reason} : {inputs,output})}]))), agent });
+  return { api, subscribe: listener => listeners.add(listener), resize: size => {
+    assert(vector(size,2) && size.every(v=>v>0),'E-RANGE',{slot:'viewport'});
+    if (serialize(size)!==serialize(viewport)) { viewport=[...size]; revision++; }
+  }, project,
+    checkpoint: () => ({ model, cache, view, calibration }) };
 }

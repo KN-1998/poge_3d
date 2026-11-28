@@ -89,7 +89,7 @@ export function fixture(wrap=api=>api) {
     assert.equal(api.run('file.save').data,saved,'rejection must preserve equations');
     geometry(api); return result;
   };
-  return {api,ok,reject,trace,project:work.project};
+  return {api,ok,reject,trace,project:work.project,resize:work.resize,subscribe:work.subscribe};
 }
 
 // Only user-visible facts are compared, never elimination plans or proof names.

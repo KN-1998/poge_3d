@@ -92,7 +92,7 @@ test('root and child extend at the parent depth without changing the view', () =
 test('point references, ordered selection and labels', () => {
   const {api, ok, reject, draw} = fixture();
   draw();
-  reject('E-PRECOND', 'label.rename', A, '骨架');
+  reject('E-PRECOND', 'label.rename', A, '   '); // UI selection is not a model-command input.
   ok('select.set', point(A));
   assert.deepEqual(api.snapshot().selection, [point(A)]);
   ok('label.rename', A, '骨架');
@@ -129,7 +129,7 @@ test('move edits free slots once, subtree follows, failures preserve history', (
   const {api, ok, reject, draw} = fixture();
   draw();
   ok('tool.set', 'select');
-  reject('E-PRECOND', 'draw.extend', A, [10, 0, -2]);
+  reject('E-PRECOND', 'draw.extend', A, [10, 0, -2], 'unknown');
   ok('edit.move', [A, B], [20, 0, 0]);
   near(api.snapshot().points[2].position, [20, 0, -3]);
   ok('edit.move', [B], [25, 0, -4]);

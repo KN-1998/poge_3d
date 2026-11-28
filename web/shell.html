@@ -20,11 +20,11 @@
   tool.set 接受 bone/muscle/select（旧 draw 兼容）。肌线驱动约束尚未实现。
 - 本轮没有添加非线性迭代、位姿组合枚举或当前位形 Jacobian 数值秩。
   局部投影不代表已证明任意联动的全局最小移动；任意等价约束集的完整规范式尚未完成。
-- 使用 model.preview 后再提交。diagnostics.events 保留最近 64 次动作/错误，运行时有效。
+- 多步使用 agent.preview/apply，单步可用 model.preview。diagnostics.events 保留最近 64 次动作/错误，运行时有效。
 
 Poge3D · AI 调用规范 / Agent API
 
-入口：页面加载后用 window.Poge3D。UI 和 AI 共用 run(name, ...args)，不要模拟点击或直接改画布/存档。
+入口：页面加载后用 window.Poge3D。UI 和 AI 共用动作与求解路径；Agent 优先用 agent 事务，不模拟点击或直接改画布/存档。
 1. actions() 读能力：model 写模型，query 只读，session 改选取/工具，view 改相机，history 撤销/重做。
    type: "unsupported" 只是预留，不能当成已完成能力；先检查能力再调用。
 2. snapshot() 读当前状态副本。点引用为 {path:["A4","B1"]}（用自动名，不用可改的显示名），原点 {path:[]}。
@@ -55,6 +55,21 @@ Poge3D · AI 调用规范 / Agent API
    snapshot().siblingDistances / angleEqualities 列出原始关系和 remove.action/args。
    新关系已接入 API、预览、拖动、冲突、存档及历史；面板尚无其专用编辑/标注入口。
 
+
+Agent 原生操作流（P = window.Poge3D；完整说明见 Poge3D_Agent操作流.md）：
+  0. P.agent.describe() 读协议、单位、类型和全部动作的 inputs/output/batchable；来自唯一动作注册表。
+  1. const o=P.agent.inspect() 读 state（结构、关系、判定、图、选择、日志）并保留 o.revision。
+  2. const steps=[{action:"draw.start",args:[[3,0,0]]}, ...]; const p=P.agent.preview(steps)。
+     隔离副本使用同一屏幕上下文和生产求解路径，不改现场；核对 data.steps、snapshot、diagnostics、changes。
+  3. P.agent.apply(steps,{ifRevision:o.revision}) 全部成功才提交，一组一个撤销点；净无变化不增历史或版本。
+     用 {$from:0}、{$from:"last"}、{$from:0,path:["points",1]} 引用前一步 data，不猜自动命名。
+  4. 提交后 inspect 核对最终目标和版本。revision 含模型、历史、视图、画布尺寸、工具、选择、设置与显示变化。
+     E-STALE 必须重读重规划，不盲重试。模型命令依赖明确目标，不要求先切 UI 工具或选中点。
+  5. apply 只收 batchable:true 动作，文件新建/打开、相机、选取、历史不混入；后者单独用 run。
+  返回 {ok,code?,params?,effects?,data:{protocol:"Poge3D.agent/1",phase,...}}。
+  data.steps 保留每步结果/警告；成功 data.changes 给出增删及实际移动点。ok 不保证符合全部建模意图，仍需核对目标。
+  失败 params.failedAt 定位步骤；data.snapshot/document/diagnostics 是最后有效隔离状态，不是失败候选或现场。
+  来源 isolated-sandbox / live / live-commit 明确区分；committed 与 changed 分开。通知失败另报 W-LISTENER，不重做已提交动作。
 典型调用（P = window.Poge3D）：
   P.run("tool.set", "draw"); P.run("draw.start", [10,0,0]);
   const O = {path:[]}, A = {path:["A1"]};

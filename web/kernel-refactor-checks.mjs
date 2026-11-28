@@ -167,3 +167,75 @@ test('[边界/自由极角] 自由等角在当前值为零时不能把临时同�
   assert.notEqual(state.mobility,'full');
   f.ok('dim.setAngle',a,b,Math.PI/3);expectDefinition(f,{dof:3});
 });
+
+test('[agent/inspect] returns protocol capabilities and structural facts',()=>{
+  const f=fixture(), info=f.api.agent.inspect();
+  assert.equal(info.protocol,'Poge3D.agent/1');
+  assert.equal(info.phase,'observe');
+  assert.ok(Number.isInteger(info.revision));
+  assert.equal(info.state.definition.scope,'relative-structure');
+  assert.equal(info.state.constraints.length,0);
+  assert.equal(info.capabilities['model.diagnostics'].type,'query');
+});
+test('[agent/preview-apply] isolates plans and commits one undo point',()=>{
+  const f=fixture(), steps=[
+    {action:'draw.start',args:[[3,0,0]]},
+    {action:'draw.extend',args:[{$from:'last'},[3,2,0]]},
+    {action:'dim.setLength',args:[[{$from:0},{$from:1}],2]}
+  ];
+  const before=f.api.snapshot();
+  const plan=f.api.agent.preview(steps);
+  assert.equal(plan.ok,true,JSON.stringify(plan));
+  assert.equal(plan.data.protocol,'Poge3D.agent/1');
+  assert.equal(plan.data.phase,'preview');
+  assert.equal(plan.data.diagnostics.source,'isolated-sandbox');
+  assert.equal(plan.data.steps[1].data.path.join('/'),'A1/B1');
+  assert.deepEqual(f.api.snapshot(),before,'preview must not change the live model');
+  const revision=f.api.agent.inspect().revision;
+  const committed=f.api.agent.apply(steps,{ifRevision:revision});
+  assert.equal(committed.ok,true,JSON.stringify(committed));
+  assert.equal(committed.data.phase,'commit');
+  assert.equal(committed.data.revision,revision+1);
+  assert.equal(committed.data.snapshot.history.undo,1,'batch is one undo point');
+  assert.equal(f.api.snapshot().points.length,3);
+  f.ok('history.undo');
+  assert.equal(f.api.snapshot().points.length,0,'one undo removes the whole batch');
+});
+test('[agent/atomic-feedback] failed batches and stale revisions are explicit',()=>{
+  const f=fixture(), bad=[
+    {action:'draw.start',args:[[3,0,0]]},
+    {action:'draw.extend',args:[{$from:'last'},[3,0,0]]}
+  ];
+  const revision=f.api.agent.inspect().revision;
+  const before=f.api.snapshot(), result=f.api.agent.apply(bad,{ifRevision:revision});
+  assert.equal(result.ok,false);
+  assert.equal(result.code,'E-RANGE');
+  assert.equal(result.params.failedAt,1);
+  assert.deepEqual(f.api.snapshot(),before,'failed batch must be atomic');
+  const stale=f.api.agent.apply([], {ifRevision:7});
+  assert.equal(stale.ok,false); assert.equal(stale.code,'E-STALE');
+  assert.equal(stale.params.expected,revision);
+  assert.equal(stale.data.protocol,'Poge3D.agent/1');
+  assert.equal(stale.data.diagnostics.source,'live');
+  assert.equal(stale.data.retry,'observe');
+  const malformed=f.api.agent.preview(null);
+  assert.equal(malformed.ok,false); assert.equal(malformed.code,'E-PRECOND');
+  assert.equal(malformed.data.snapshot.points.length,0);
+  assert.equal(malformed.data.diagnostics.source,'live');
+});
+
+test('[agent/failure-feedback] failed plans return isolated facts for recovery',()=>{
+  const f=fixture(), bad=[
+    {action:'draw.start',args:[[3,0,0]]},
+    {action:'draw.extend',args:[{$from:'last'},[3,0,0]]}
+  ];
+  const result=f.api.agent.preview(bad);
+  assert.equal(result.ok,false);
+  assert.equal(result.data.protocol,'Poge3D.agent/1');
+  assert.equal(result.data.phase,'preview');
+  assert.equal(result.data.diagnostics.source,'isolated-sandbox');
+  assert.equal(result.data.steps.length,2);
+  assert.equal(result.data.steps[1].code,'E-RANGE');
+  assert.equal(result.data.snapshot.points.length,2,'feedback includes the last valid isolated state');
+  assert.match(result.data.document, /"nodes"/);
+});
