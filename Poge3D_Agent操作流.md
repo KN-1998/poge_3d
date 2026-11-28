@@ -35,6 +35,7 @@ const revision = observed.revision;
 - `state.relations / siblingDistances / angleEqualities / muscles`：现有关系和可用的移除动作。
 - `state.definition`：相对完全度、活动量、冗余与未证明边界；世界姿态另在 `placement`。
 - `state.constraints`：编译后的原始类型化关系，不是临时数值方向行。
+- `state.normalForm`：仿射 Gram 规范式和未消去义务；仅比较 `affine`，不要用其 rank 判断刚性。
 - `state.graph / solver / events`：拓扑、能力边界及最近动作日志。
 - `capabilities[action].batchable`：是否允许放进事务。不能只看 `type:model`，文件新建/打开明确排除。
 
@@ -65,7 +66,7 @@ const plan = Poge3D.agent.preview(steps);
 - 成功时 `data.changes.added/removed/moved`：实际增删点和移动点的原/新坐标；这只是事实报告，不是全局最小移动证明；
 - `data.changed`：是否改变模型；`data.committed` 此时为 false。
 
-**预演成功不等于目标已满足。** Agent 必须按本次意图检查返回的实际端点、尺寸和关系；不能只因为 `ok:true` 就忽略拖动回退警告、冗余或未知活动量。
+**预演成功不等于目标已满足。** Agent 必须按本次意图检查返回的实际端点、尺寸和关系；不能只因为 `ok:true` 就忽略实际投影位置、冗余或未知活动量。
 
 ### 4. 带版本提交
 
@@ -140,6 +141,32 @@ return await page.evaluate(() => window.Poge3D.agent.inspect());
 
 ## 四、验证与边界
 
-本轮检查包括返回副本防污染、屏幕上下文一致性、首段标定及撤销/重做、净无变化、视图/选取过期、嵌套引用、冲突原子性、通知异常、等长/等角/距离关系生命周期，以及独立浏览器七步建模和真实鼠标回归。测试入口为 `web/test.mjs`；浏览器脚本为 `web/browser-agent-checks.js` 和 `web/browser-kernel-checks.js`，只能在独立测试页运行。
+本轮检查包括返回副本防污染、屏幕上下文一致性、首段标定及撤销/重做、净无变化、视图/选取过期、嵌套引用、冲突原子性、通知异常、等长/等角/距离关系生命周期，以及独立浏览器七步建模和真实鼠标回归。测试入口为 `web/test.mjs`；浏览器脚本为 `web/browser-agent-checks.js`、`web/browser-kernel-checks.js` 和 `web/browser-algebra-checks.js`，只能在独立测试页运行。
 
-这次优化了事务执行和接入边界，**没有宣称补齐一般刚性数学证明**。任意非可消闭合块重建、部分混合/移动坐标架、一般径向耦合、任意等价约束集完整规范式、全局最小移动、零位线等角和肌线驱动约束仍未完整支持；`solver.complete` 保持 false。没有增加非线性迭代、位姿枚举或 Jacobian 数值秩判定，也没有新增页面运行依赖。
+已支持域与新接口的严格边界见第五节；**不能由有限测试推称任意场景完备**。一般闭合目标重建、部分混合/移动坐标架、非直角且不等长的径向耦合、完整非线性规范式、柔性多环全局最小移动仍未完成，零位线等角和肌线驱动约束也尚未支持。`solver.complete` 保持 false；无新增非线性迭代、位姿枚举、Jacobian 数值秩判定或页面运行依赖。
+
+## 五、整块关系与有证最小移动
+
+`Poge3D.run("model.normalForm").data`（也在 `inspect().state.normalForm`）返回：
+
+- `affine`：以 `Gᵢⱼ = boneᵢ · boneⱼ` 为共同坐标，长度、等长、兄弟距离及可线性化夹角合并到精确有理行最简式。只在**相同线标签及有限系数的同一仿射行空间**内唯一；不承诺换标签、所有三角恒等式或一般非线性几何等价。
+- `residuals`：未线性化的角度乘积、等角乘积、移动母架零位角。空数组也不等于已完成几何实现：Gram 半正定、秩≤3、正长度及定向/分支条件仍在 `realization` 中。
+- `radial`：直角距离图、等长固定角距离形成的平方长度块。`blocks[].dimension` 只数该径向块；不能与 `affine.rank` 拼凑成结构 DOF。
+- `complete:false`：有理消元不是任意闭环求解器。浮点容差下相容不等于所有有限有理系数精确相等；`affine.inconsistent` 本身不替代生产可行性判定。
+
+径向块按整个连通图归约 `xᵢ=±t+cᵢ`，不枚举树、环长或姿态组合。拖动可由任一成员驱动；不满足正长度区间的指定径向目标明确拒绝。联动失败不再做 24 次二分试探提交。屏幕投影的既有采样/细化另属交互取点，仍保留。
+
+已相对全约束、未被世界方向和零位角锁住的刚体，可显式选择平方位移和目标：
+
+```js
+const observed = Poge3D.agent.inspect();
+const steps = [{action:"edit.moveRigid", args:[pointRef, targetXYZ,
+  {objective:"sum-squared-displacement"}]}];
+const preview = Poge3D.agent.preview(steps);
+if (!preview.ok) return preview;
+// 先核对 data.steps[0].data.certificate 的 scope、objective 和实际位置。
+const committed = Poge3D.agent.apply(steps, {ifRevision:observed.revision});
+return {committed, after:Poge3D.agent.inspect()};
+```
+
+`pointRef` 必须来自当前点列表，且不在原点；目标到原点的距离必须保持不变。接口在所有满足驱动点目标的共同正旋转中，解析求全体点平方位移和最小值，返回 `objectiveValue` 与 `lowerBound`；`rotationUniqueness` 不把平坦/数值不确定的旋转纤维谎报唯一。该目标不是“动点数最少”或“最大位移最小”，所以必须显式选择，**不会替换普通拖动**。柔性多环、世界锁定和其他镜像分支不在该证书内。

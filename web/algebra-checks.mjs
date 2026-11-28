@@ -1,0 +1,222 @@
+// Independent Cartesian/counterexample acceptance for the algebraic extension.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {fixture,O,near,star,geometry,norm,sub,dot,expectDefinition} from './test-support.mjs';
+const normal=f=>f.ok('model.normalForm').affine;
+const radius=f=>f.ok('model.definition').lengthDof;
+const right=(f,a,b)=>f.ok('rel.perpendicular',a,b);
+const dist=(f,a,b,d)=>f.ok('dim.setSibDist',a[1],b[1],d);
+const points=f=>f.api.snapshot().points.map(p=>p.position);
+const options={objective:'sum-squared-displacement'};
+
+for(const order of [[0,1,2],[2,0,1],[1,2,0]]) test(`[algebra/odd-cycle-${order.join('')}] whole radial cycle fixes scale without fixed lengths`,()=>{
+  const f=fixture(),ls=star(f,[[3,0,0],[0,4,0],[0,0,12]],{lengths:false});
+  const edges=[[0,1,5],[0,2,Math.sqrt(153)],[1,2,Math.sqrt(160)]];
+  for(const [i,j] of edges) right(f,ls[i],ls[j]);
+  for(const k of order){const [i,j,d]=edges[k];dist(f,ls[i],ls[j],d);}
+  assert.equal(radius(f),0);expectDefinition(f,{dof:0});
+  const measured=geometry(f.api).lengths;
+  [3,4,12].forEach((r,i)=>near(measured.get(i+1),r,'cycle recovered length'));
+  const saved=f.ok('file.save');f.ok('file.open',saved);assert.equal(radius(f),0);
+  f.ok('dim.removeSibDist',ls[0][1],ls[2][1]);assert.equal(radius(f),1);
+  f.ok('history.undo');assert.equal(radius(f),0);f.ok('history.redo');assert.equal(radius(f),1);
+});
+
+test('[algebra/even-cycle] cycle consistency, freedom, redundancy and conflict are separate',()=>{
+  const f=fixture(),ls=star(f,[[3,0,0],[0,4,0],[-3,0,0],[0,-4,0]],{lengths:false});
+  for(let i=0;i<4;i++) right(f,ls[i],ls[(i+1)%4]);
+  for(let i=0;i<3;i++) dist(f,ls[i],ls[i+1],5);
+  assert.equal(radius(f),1);
+  f.reject('E-CONFLICT','dim.setSibDist',ls[3][1],ls[0][1],6);
+  dist(f,ls[3],ls[0],5);assert.equal(radius(f),1);
+  assert.ok(f.ok('model.definition').redundant.some(r=>r.reason==='distance-implied-by-lengths-and-angle'));
+  f.ok('dim.setLength',ls[3],4);assert.equal(radius(f),0);
+  geometry(f.api).lengths.forEach((v,id)=>near(v,id%2?3:4));
+});
+
+test('[algebra/negative-scale] algebraically pinned but nonpositive radii reject atomically',()=>{
+  const f=fixture(),[a,b,c]=star(f,[[3,0,0],[0,4,0],[0,0,5]],{lengths:false});
+  right(f,a,b);right(f,a,c);right(f,b,c);
+  dist(f,a,b,3);dist(f,a,c,4);
+  f.reject('E-CONFLICT','dim.setSibDist',b[1],c[1],6);
+});
+
+test('[algebra/nonlinear-residual] genuinely nonlinear unequal-radius angle/distance remains explicit',()=>{
+  const f=fixture(),[a,b]=star(f,[[3,0,0],[2,Math.sqrt(12),0]],{lengths:false});
+  f.ok('dim.setAngle',a,b,Math.PI/3);
+  const {point}=geometry(f.api);dist(f,a,b,norm(sub(point(1).position,point(2).position)));
+  const d=f.ok('model.definition');assert.equal(d.dof,null);assert.notEqual(d.mobility,'full');
+  assert.ok(d.issues.some(r=>r.reason==='coupled-length-angle-block'));
+  assert.ok(f.ok('model.normalForm').residuals.some(r=>r.kind==='angle-product'));
+});
+
+for(const drive of [0,1]) test(`[algebra/radial-driver-${drive}] either endpoint drives the common radial equation`,()=>{
+  const f=fixture(),ls=star(f,[[3,0,0],[0,4,0]],{lengths:false});right(f,...ls);dist(f,...ls,5);
+  const before=points(f),target=drive?[0,3,0]:[4,0,0];
+  f.ok('edit.move',[ls[drive][1]],target,{scope:'follow'});
+  points(f)[drive+1].forEach((v,i)=>near(v,target[i],'requested radial driver'));
+  const {lengths}=geometry(f.api);near(lengths.get(1)**2+lengths.get(2)**2,25);
+  assert.notDeepEqual(points(f),before);
+});
+
+test('[algebra/min-length] a valid free bone at the legal minimum never grows during analysis',()=>{
+  const f=fixture();f.ok('draw.start',[0,0,1e-12]);near(geometry(f.api).lengths.get(1),1e-12);
+  assert.equal(geometry(f.api).lengths.get(1),1e-12);
+  const saved=f.ok('file.save');f.ok('model.normalForm');f.ok('model.definition');assert.equal(f.ok('file.save'),saved);
+});
+
+test('[algebra/gram-equivalence] distance and included-angle descriptions have one affine normal form',()=>{
+  const variants=[];
+  for(const kind of ['distance','angle','perpendicular','both']) {
+    const f=fixture(),[a,b]=star(f,[[3,0,0],[0,4,0]]);
+    if(kind==='distance'||kind==='both') dist(f,a,b,5);
+    if(kind==='angle') f.ok('dim.setAngle',a,b,Math.PI/2);
+    if(kind==='perpendicular'||kind==='both') right(f,a,b);
+    variants.push(normal(f));
+    assert.equal(f.ok('model.normalForm').complete,false);
+  }
+  variants.slice(1).forEach(n=>assert.deepEqual(n,variants[0]));
+});
+
+test('[algebra/canonical-input-order] affine normal form ignores row order and redundant descriptions',()=>{
+  const forms=[];
+  for(const order of [[0,1,2],[2,1,0],[1,0,2]]) {
+    const f=fixture(),ls=star(f,[[3,0,0],[0,4,0],[0,0,12]]);
+    const pairs=[[0,1],[0,2],[1,2]];
+    for(const index of order) right(f,...pairs[index].map(i=>ls[i]));
+    forms.push(normal(f));
+    for(const [a,b] of pairs) dist(f,ls[a],ls[b],norm(sub(points(f)[a+1],points(f)[b+1])));
+    // Floating square roots describe finite inputs, not exact radicals: compare
+    // only the integer-distance equivalent, not an invented exact equality.
+    const owned=f.ok('model.normalForm');owned.affine.rows.length=0;
+    assert.notEqual(normal(f).rows.length,0,'queries return detached copies');
+  }
+  forms.slice(1).forEach(n=>assert.deepEqual(n,forms[0]));
+});
+
+test('[algebra/moving-frames] meridians are retained as oriented frame obligations, never discarded',()=>{
+  const f=fixture(),a=f.ok('draw.start',[3,1,2]),b=f.ok('draw.extend',a,[4,3,6]);
+  f.ok('dim.setDihedral',[a,b],.8);
+  const n=f.ok('model.normalForm');assert.equal(n.complete,false);
+  assert.ok(n.residuals.some(r=>r.kind==='moving-frame-meridian'&&r.parent===1));
+  assert.equal(f.ok('model.diagnostics').normalForm.coordinates,'bone-vector-gram');
+});
+
+for(const target of [[0,0,3],[1,2,2],[-3,0,0]]) test(`[algebra/rigid-min-${target.join(',')}] analytic minimum measured against independent circle geometry`,()=>{
+  const f=fixture(),[a,b]=star(f,[[3,0,0],[0,4,0]]);right(f,a,b);expectDefinition(f,{dof:0});
+  const before=points(f),plan=f.ok('model.preview','edit.moveRigid',a[1],target,options);
+  assert.deepEqual(points(f),before,'preview must not mutate geometry');
+  const result=f.ok('edit.moveRigid',a[1],target,options),after=points(f),v=target.map(x=>x/3);
+  const projection=sub(before[2],v.map(x=>x*dot(before[2],v))),len=norm(projection);
+  if(len>1e-10) projection.map(x=>x*4/len).forEach((x,i)=>near(after[2][i],x,'nearest circle point'));
+  after[1].forEach((x,i)=>near(x,target[i],'rigid driver'));
+  const measured=after.reduce((sum,p,i)=>sum+norm(sub(p,before[i]))**2,0);
+  near(result.certificate.lowerBound,measured);near(plan.data.certificate.objectiveValue,measured);
+  assert.equal(result.certificate.objective,'sum-squared-displacement');
+  f.ok('history.undo');points(f).forEach((p,i)=>p.forEach((v,j)=>near(v,before[i][j])));
+  f.ok('history.redo');geometry(f.api);
+  const saved=f.ok('file.save');f.ok('file.open',saved);expectDefinition(f,{dof:0});
+});
+
+test('[algebra/rigid-guardrails] objective, target radius, deformability and frame locks are checked',()=>{
+  const f=fixture(),[a,b]=star(f,[[3,0,0],[0,4,0]]);
+  f.reject('E-PRECOND','edit.moveRigid',a[1],[0,0,3],{});
+  f.reject('E-PRECOND','edit.moveRigid',a[1],[0,0,3],{...options,typo:1});
+  f.reject('E-SOLVE','edit.moveRigid',a[1],[0,0,3],options);
+  right(f,a,b);f.reject('E-CONFLICT','edit.moveRigid',a[1],[0,0,4],options);
+  const c=f.ok('draw.extend',a[1],[3,0,2]),child=[a[1],c];
+  f.ok('dim.setLength',child,2);f.ok('dim.setAngle',a,child,Math.PI/2);
+  f.ok('dim.setDihedral',child,Math.PI);
+  f.reject('E-SOLVE','edit.moveRigid',a[1],[0,0,3],options);
+});
+
+test('[algebra/agent-rigid] registry-native preview/apply returns a minimum certificate in one transaction',()=>{
+  const f=fixture(),[a,b]=star(f,[[3,0,0],[0,4,0]]);right(f,a,b);
+  const observation=f.api.agent.inspect(),steps=[{action:'edit.moveRigid',args:[a[1],[1,2,2],options]}];
+  const p=f.api.agent.preview(steps);assert.equal(p.ok,true,JSON.stringify(p));
+  const r=f.api.agent.apply(steps,{ifRevision:observation.revision});assert.equal(r.ok,true,JSON.stringify(r));
+  geometry(f.api);assert.ok(r.data.steps[0].data.certificate);
+});
+
+// Round two: different objectives/graphs and negative cases, not a rerun of
+// implementation-shaped assertions. Sampling below is a TEST oracle only.
+test('[algebra/round2-infeasible-driver] no hidden feasible-prefix search or successful wrong endpoint',()=>{
+  const f=fixture(),[a,b]=star(f,[[3,0,0],[0,4,0]],{lengths:false});right(f,a,b);dist(f,a,b,5);
+  f.reject('E-CONFLICT','edit.move', [b[1]],[0,6,0],{scope:'follow'});
+  const before=points(f),saved=f.ok('file.save');
+  f.reject('E-CONFLICT','edit.movePreview',[b[1]],[0,6,0],{scope:'follow'});
+  assert.deepEqual(points(f),before);assert.equal(f.ok('file.save'),saved);
+});
+
+test('[algebra/round2-sas-normal-form] equal-radius SAS and two fixed radii yield the same exact affine consequences',()=>{
+  const forms=[];
+  for(const kind of ['derived','fixed']) {
+    const f=fixture(),[a,b]=star(f,[[5,0,0],[2.5,5*Math.sqrt(3)/2,0]],{lengths:false});
+    f.ok('dim.setAngle',a,b,Math.PI/3);
+    if(kind==='derived') {f.ok('rel.equalLength',a,b);dist(f,a,b,5);}
+    else {f.ok('dim.setLength',a,5);f.ok('dim.setLength',b,5);}
+    expectDefinition(f,{dof:0});forms.push(normal(f));
+    geometry(f.api).lengths.forEach(x=>near(x,5));
+  }
+  assert.deepEqual(forms[0],forms[1]);
+});
+
+test('[algebra/round2-three-arm-minimum] independent proper-rotation samples cannot beat the certified minimum',()=>{
+  const f=fixture(),ls=star(f,[[3,0,0],[0,4,0],[0,0,2]]);
+  for(const [a,b] of [[0,1],[1,2],[0,2]]) right(f,ls[a],ls[b]);
+  const before=points(f),target=[1,2,2],v=target.map(x=>x/3);
+  const z=[0,0,1],dotz=dot(v,z),s0=sub(z,v.map(x=>x*dotz)),s=s0.map(x=>x/norm(s0));
+  const k=[v[1]*s[2]-v[2]*s[1],v[2]*s[0]-v[0]*s[2],v[0]*s[1]-v[1]*s[0]];
+  const result=f.ok('edit.moveRigid',ls[0][1],target,options),after=points(f);
+  const measured=after.reduce((sum,p,i)=>sum+norm(sub(p,before[i]))**2,0);
+  let best=Infinity;
+  for(let i=0;i<4096;i++) {
+    const t=i*2*Math.PI/4096,c=Math.cos(t),sn=Math.sin(t);
+    const energy=before.reduce((sum,[x,y,z])=>{
+      const rotated=v.map((a,j)=>x*a+y*(c*s[j]+sn*k[j])+z*(-sn*s[j]+c*k[j]));
+      return sum+norm(sub(rotated,[x,y,z]))**2;
+    },0);
+    best=Math.min(best,energy);
+  }
+  assert.ok(measured<=best+1e-8);assert.ok(best-measured<1e-3);
+  near(result.certificate.lowerBound,measured);
+  near(norm(sub(after[1],after[2])),5,'all relative distances preserved');
+  assert.ok(f.api.snapshot().points.slice(1).every(p=>p.fixed),'fully constrained bones remain fully constrained');
+});
+
+test('[algebra/round2-disconnected-blocks] one closed radial component never locks a disconnected radius',()=>{
+  const f=fixture(),ls=star(f,[[3,0,0],[0,4,0],[0,0,12],[3,2,1]],{lengths:false});
+  for(const [i,j,d] of [[0,1,5],[0,2,Math.sqrt(153)],[1,2,Math.sqrt(160)]]) {right(f,ls[i],ls[j]);dist(f,ls[i],ls[j],d);}
+  assert.equal(radius(f),1);assert.notEqual(f.ok('model.definition').mobility,'full');
+  const n=f.ok('model.normalForm');assert.equal(n.radial.blocks.length,2);
+  f.ok('dim.setLength',ls[3],Math.sqrt(14));assert.equal(radius(f),0);
+  f.ok('dim.removeAngle',ls[0],ls[1]);assert.notEqual(f.ok('model.definition').mobility,'full');
+});
+
+for(const scale of [.1,.3,1e6]) test(`[algebra/round2-decimal-equivalence-${scale}] input decimals are squared as rationals, not rounded first`,()=>{
+  const forms=[];
+  for(const kind of ['angle','distance']) {
+    const f=fixture(),[a,b]=star(f,[[3*scale,0,0],[0,4*scale,0]]);
+    // Normalize intended decimal inputs explicitly; e.g. 3*0.1 is a different
+    // floating input from 0.3. This checks the finite numbers actually given.
+    const x=Number((3*scale).toPrecision(12)),y=Number((4*scale).toPrecision(12)),d=Number((5*scale).toPrecision(12));
+    f.ok('dim.setLength',a,x);f.ok('dim.setLength',b,y);
+    if(kind==='angle') right(f,a,b);else dist(f,a,b,d);
+    forms.push(normal(f));
+  }
+  assert.deepEqual(forms[0],forms[1]);
+});
+
+// Third pass: arithmetic limits must be distinguished from geometric conflict.
+test('[algebra/range] nonrepresentable squared input is rejected without a partial commit',()=>{
+  const f=fixture(),a=f.ok('draw.start',[3,0,0]),before=f.api.agent.inspect();
+  f.reject('E-RANGE','dim.setLength',[O,a],1e155);
+  assert.equal(f.api.agent.inspect().revision,before.revision);
+  assert.deepEqual(points(f),before.state.points.map(p=>p.position));
+});
+
+test('[algebra/derived-range] finite input whose derived squared radius overflows is not a geometric contradiction',()=>{
+  const f=fixture(),[a,b]=star(f,[[3,0,0],[0,3,0]],{lengths:false});
+  f.ok('rel.equalLength',a,b);f.ok('dim.setAngle',a,b,1e-6);
+  f.reject('E-RANGE','dim.setSibDist',a[1],b[1],1e150);
+});

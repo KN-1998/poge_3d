@@ -204,6 +204,7 @@ function setAngleGroups(doc, groups) {
 function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(n=>[n.id,n]))), targets) {
   const nodes=new Map(doc.nodes.map(n=>[n.id,n])), rows=new Map(), freeAngles=[], redundant=[], couplings=[];
   let parameterRegular=true;
+  redundant.push(...(lengths.radial?.redundant??[]));
   const length=id=>lengths.get(id)?.value ?? (targets && nodes.get(id).r.kind==='free'?
     norm(sub(targets.get(id),targets.get(nodes.get(id).parent)??O)):nodes.get(id).r.value);
   const fixedLength=id=>lengths.get(id)?.fixed ?? nodes.get(id).r.kind==='dim';
@@ -222,6 +223,7 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
   };
   for(const row of directionEquations(doc)) put(row.lines,row.angle,'angle');
   for(const {points,value} of doc.siblingDistances ?? []) {
+    if(lengths.radial?.covered.has(angleKey(points))) continue;
     const [a,b]=points.map(length), lo=Math.abs(a-b), hi=a+b, provisional=!points.every(fixedLength);
     assert(value>=lo-TOL && value<=hi+TOL,provisional?'E-SOLVE':'E-CONFLICT',
       {reason:provisional?'coupled-length-distance-block':'triangle-inequality',related:points,required:value,range:[lo,hi]});
@@ -259,7 +261,7 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
   }).map(({lines,angle})=>({lines,angle})).sort(orderPairs);
   return {document:{...doc,nodes:compiledNodes,pairs},rows:[...rows.values()].sort(orderPairs),freeAngles,redundant,couplings,parameterRegular,
     // These rows preserve the defining equations independently of the witness.
-    equations:[
+    radial:lengths.radial, equations:[
       ...doc.nodes.filter(n=>n.id && n.r.kind==='dim').map(n=>({kind:'length',line:n.id,value:n.r.value})),
       ...(doc.equalLengths??[]).map(lines=>({kind:'equal-length',lines})),
       ...directionEquations(doc).map(({lines,angle})=>({kind:'dot',lines,value:Math.cos(angle)})),
@@ -616,6 +618,7 @@ function evaluate(model, continuity, targets, prefer) {
   const nodes = new Map(model.nodes.map(n => [n.id, n]));
   const lengths = lengthGroups(model,nodes,targets);
   const legacy = model.format !== FORMAT;
+  if(!legacy) squaredLengthSpace(model,lengths,prefer);
   if (targets && !legacy) {
     // Exact moves supply the entire proposed witness. Compile every direction
     // from that witness before checking relationships, never against old axes.
@@ -886,6 +889,195 @@ function components() {
   };
   return {find, join(a,b) { a=find(a); b=find(b); if (a===b) return false; parent.set(b,a); return true; }};
 }
+// Finite exact row reduction is algebraic elimination, not a pose/Jacobian
+// rank test. Decimal coefficients denote their finite input values. Trigonometric
+// coefficients remain floating evaluations; no transcendental equality is claimed.
+function rational(value, denominator = 1n) {
+  if (Array.isArray(value)) return value;
+  if (typeof value !== 'bigint') {
+    assert(finite(value),'E-RANGE',{reason:'normal-form-nonfinite-coefficient'});
+    const [mantissa, power = '0'] = String(value).toLowerCase().split('e');
+    const [whole, fraction = ''] = mantissa.split('.');
+    value = BigInt(whole + fraction); const exponent = Number(power) - fraction.length;
+    if (exponent < 0) denominator *= 10n ** BigInt(-exponent); else value *= 10n ** BigInt(exponent);
+  }
+  if (!value) return [0n, 1n];
+  if (denominator < 0n) {value = -value; denominator = -denominator;}
+  let a = value < 0n ? -value : value, b = denominator;
+  while (b) [a,b] = [b,a%b];
+  return [value/a, denominator/a];
+}
+const qAdd = (a,b) => rational(a[0]*b[1]+b[0]*a[1],a[1]*b[1]);
+const qMul = (a,b) => rational(a[0]*b[0],a[1]*b[1]);
+const qNeg = a => [-a[0],a[1]];
+const qSquare = value => {const q=rational(value);return qMul(q,q);};
+const qDiv = (a,b) => {assert(b[0]!==0n,'E-INTERNAL',{reason:'zero-algebraic-pivot'});return rational(a[0]*b[1],a[1]*b[0]);};
+const qText = a => a[1]===1n ? String(a[0]) : `${a[0]}/${a[1]}`;
+const cosine = a => a===0 ? 1 : a===PI ? -1 : a===PI/2 ? 0 :
+  a===PI/3 ? .5 : a===2*PI/3 || a===PI-PI/3 ? -.5 : Math.cos(a);
+function affineNormalForm(equations) {
+  const rows=equations.map(({terms,value})=>{
+    const row=new Map();
+    for(const [key,v] of terms) row.set(key,qAdd(row.get(key)??rational(0),rational(v)));
+    row.set('',rational(value)); return row;
+  });
+  const columns=[...new Set(equations.flatMap(r=>r.terms.map(([key])=>key)))].sort();
+  let rank=0;
+  for(const column of columns) {
+    const pivot=rows.findIndex((r,i)=>i>=rank && r.get(column)?.[0]); if(pivot<0) continue;
+    [rows[rank],rows[pivot]]=[rows[pivot],rows[rank]];
+    const base=rows[rank], scale=base.get(column);
+    for(const [key,v] of base) base.set(key,qDiv(v,scale));
+    for(let i=0;i<rows.length;i++) if(i!==rank && rows[i].get(column)?.[0]) {
+      const row=rows[i], factor=row.get(column);
+      for(const [key,v] of base) row.set(key,qAdd(row.get(key)??rational(0),qNeg(qMul(factor,v))));
+    }
+    rank++;
+  }
+  const inconsistent=rows.slice(rank).some(row=>row.get('')[0]!==0n);
+  return {arithmetic:'rational-finite-coefficients',scope:'affine-row-space-only',rank,inconsistent,
+    columns,rows:inconsistent?[{terms:[],value:'1'}]:rows.slice(0,rank).map(row=>({
+      terms:columns.filter(k=>row.get(k)?.[0]).map(k=>[k,qText(row.get(k))]),value:qText(row.get(''))}))};
+}
+
+// Canonical affine consequences in the edge-vector Gram coordinates G_ij.
+// Distance and angle descriptions share the SAME row space when their radial
+// factors are fixed (or equal). No current-position Gram/Jacobian rank is used.
+// PSD/rank<=3 realization, signed moving-frame charts and nonlinear products
+// remain explicit obligations, NOT a claim of arbitrary-geometry completeness.
+function constraintNormalForm(doc, cache) {
+  const bones=doc.nodes.filter(n=>n.id), nodes=new Map(doc.nodes.map(n=>[n.id,n])), lengths=lengthGroups(doc,nodes);
+  const equations=[], residuals=[], g=(a,b)=>`g:${Math.min(a,b)}:${Math.max(a,b)}`;
+  const owner=id=>lengths.get(id)?.group?.[0]??id;
+  const fixed=id=>id===0?1:lengths.get(id)?.fixed?lengths.get(id).value:nodes.get(id)?.r.kind==='dim'?nodes.get(id).r.value:null;
+  const product=([a,b])=>{const x=fixed(a),y=fixed(b);return x!==null && y!==null?qMul(rational(x),rational(y)):null;};
+  const add=(terms,value=0)=>equations.push({terms,value});
+  for(const n of bones) if(n.r.kind==='dim') add([[g(n.id,n.id),1]],qSquare(n.r.value));
+  for(const ids of doc.equalLengths??[]) for(const id of ids.slice(1)) add([[g(ids[0],ids[0]),1],[g(id,id),-1]]);
+  for(const {points:[a,b],value} of doc.siblingDistances??[]) add([[g(a,a),1],[g(b,b),1],[g(a,b),-2]],qSquare(value));
+  for(const row of directionEquations(doc)) {
+    const [a,b]=row.lines, value=cosine(row.angle), p=product(row.lines);
+    if(value===0) add([[g(a,b),1]]);
+    else if(p!==null) add([[g(a,b),1]],qMul(p,rational(value)));
+    else if(a!==0 && b!==0 && owner(a)===owner(b)) add([[g(a,b),1],[g(a,a),-value]]);
+    else residuals.push({kind:'angle-product',lines:row.lines,value:row.angle,
+      expression:'G[a,b]=sqrt(G[a,a]*G[b,b])*cos(angle); G[0,0]=1'});
+  }
+  for(const group of doc.equalAngles??[]) {
+    const first=group.terms[0], p=product(first.lines);
+    if(group.zero) for(const t of group.terms) add([[g(...t.lines),1]]);
+    else for(const t of group.terms.slice(1)) {
+      const q=product(t.lines), sign=t.sign*first.sign;
+      if(p!==null && q!==null) add([[g(...t.lines),p],[g(...first.lines),qMul(q,rational(-sign))]]);
+      else if(first.lines.map(owner).sort().join(':')===t.lines.map(owner).sort().join(':'))
+        add([[g(...t.lines),1],[g(...first.lines),-sign]]);
+      else residuals.push({kind:'equal-angle-product',terms:[first,t],
+        expression:'sign*G[a,b]/sqrt(G[a,a]*G[b,b]) equal across terms; G[0,0]=1'});
+    }
+  }
+  for(const n of bones) if(n.b.kind==='dim') residuals.push({kind:'moving-frame-meridian',line:n.id,parent:n.parent,value:n.b.value});
+  residuals.sort((a,b)=>serialize(a).localeCompare(serialize(b)));
+  return {coordinates:'bone-vector-gram',equivalenceScope:'identical-labelled-affine-row-space',
+    affine:affineNormalForm(equations),residuals,
+    realization:{positiveLengths:true,gram:'positive-semidefinite-rank-at-most-3',worldAxis:'G[0,0]=1',
+      charts:'oriented-parent-frame-and-branch-conditions-retained-in-model'},
+    radial:cache.compiled.radial?structuredClone({kind:cache.compiled.radial.kind,dof:cache.compiled.radial.dof,blocks:cache.compiled.radial.blocks}):null,
+    complete:false};
+}
+
+// x_i = r_i^2. Fixed right angles give x_i+x_j=d_ij^2; equal
+// radii at a fixed angle give 2(1-cos(a))*x_i=d_ij^2. An arbitrary
+// connected graph in this domain has x_i=s_i*t+c_i, s_i=+/-1.
+// Signed cycle parity, pins and positivity determine its ENTIRE solution set.
+// No shape candidates, convergence, or current-pose differential rank is used.
+function squaredLengthSpace(doc, lengths, prefer) {
+  const square=value=>{const x=value*value;assert(finite(x),'E-RANGE',{reason:'squared-length-arithmetic-range',value});return x;};
+  const bones=doc.nodes.filter(n=>n.id), classes=new Map(), owner=new Map(), angles=new Map();
+  for(const n of bones) {
+    const id=lengths.get(n.id)?.group?.[0]??n.id;
+    owner.set(n.id,id); if(!classes.has(id)) classes.set(id,[]); classes.get(id).push(n);
+  }
+  for(const row of directionEquations(doc)) angles.set(angleKey(row.lines),row.angle);
+  for(const g of doc.equalAngles??[]) {
+    const pin=g.terms.find(t=>angles.has(angleKey(t.lines)));
+    const value=g.zero?PI/2:pin?(pin.sign===1?angles.get(angleKey(pin.lines)):PI-angles.get(angleKey(pin.lines))):null;
+    if(value!==null) for(const t of g.terms) angles.set(angleKey(t.lines),t.sign===1?value:PI-value);
+  }
+  const graph=new Map([...classes.keys()].map(id=>[id,[]])), pins=new Map(), covered=new Set();
+  for(const [id,members] of classes) {
+    const fixed=members.find(n=>n.r.kind==='dim');
+    if(fixed) pins.set(id,[square(fixed.r.value)]);
+  }
+  for(const row of doc.siblingDistances??[]) {
+    const key=angleKey(row.points), angle=angles.get(key); if(angle===undefined) continue;
+    const [a,b]=row.points.map(id=>owner.get(id)), value=square(row.value);
+    if(a!==b && angle!==PI/2) continue;
+    covered.add(key);
+    if(a===b) {
+      const coefficient=2*(1-cosine(angle));
+      assert(coefficient>0,'E-CONFLICT',{reason:'positive-distance-on-equal-parallel-rays',related:row.points});
+      if(!pins.has(a)) pins.set(a,[]); pins.get(a).push(value/coefficient);
+    } else {
+      const edge={a,b,value}; graph.get(a).push(edge); graph.get(b).push(edge);
+    }
+  }
+  const visited=new Set(), blocks=[], redundant=[]; let dof=0;
+  const driver=owner.get(prefer?.drive);
+  for(const start of [...classes.keys()].sort((a,b)=>Number(b===driver)-Number(a===driver)||a-b)) if(!visited.has(start)) {
+    const values=new Map([[start,{sign:1,offset:0}]]), ids=[start], edges=new Set(); visited.add(start);
+    let fixed=null, pinCount=0;
+    const related=()=>ids.flatMap(id=>classes.get(id).map(n=>n.id));
+    const pin=value=>{
+      assert(fixed===null || Math.abs(value-fixed)<=TOL*Math.max(1,Math.abs(value),Math.abs(fixed)),
+        'E-CONFLICT',{reason:'inconsistent-squared-length-block',related:related(),required:value,available:fixed});
+      fixed??=value;
+    };
+    for(const id of ids) {
+      const {sign,offset}=values.get(id);
+      for(const value of pins.get(id)??[]) {pin((value-offset)/sign);pinCount++;}
+      for(const edge of graph.get(id)) {
+        if(edges.has(edge)) continue; edges.add(edge);
+        const peer=edge.a===id?edge.b:edge.a, known=values.get(peer);
+        if(!known) {values.set(peer,{sign:-sign,offset:edge.value-offset});ids.push(peer);visited.add(peer);}
+        else if(sign+known.sign) pin((edge.value-offset-known.offset)/(sign+known.sign));
+        else assert(Math.abs(edge.value-offset-known.offset)<=TOL*Math.max(1,edge.value),
+          'E-CONFLICT',{reason:'inconsistent-squared-length-cycle',related:related()});
+      }
+    }
+    let low=-Infinity,high=Infinity;
+    for(const {sign,offset} of values.values()) {
+      if(sign===1) low=Math.max(low,EPS**2-offset); else high=Math.min(high,offset-EPS**2);
+    }
+    assert(low<=high,'E-CONFLICT',{reason:'no-positive-lengths',related:related()});
+    let t=fixed??square(lengths.get(start)?.value??classes.get(start)[0].r.value);
+    if(fixed!==null) assert(t>=low-TOL*Math.max(1,Math.abs(t)) && t<=high+TOL*Math.max(1,Math.abs(t)),
+      'E-CONFLICT',{reason:'no-positive-lengths',related:related()});
+    else {
+      if(start===driver) assert(t>=low && t<=high && [...values.values()].every(({sign,offset})=>sign*t+offset>=EPS**2),
+        'E-CONFLICT',{reason:'radial-driver-outside-positive-interval',related:related(),required:t,range:[finite(low)?low:null,finite(high)?high:null]});
+      dof++; // A nonempty OPEN interval is one freedom; a point boundary needs separate proof.
+      assert(low<high,'E-SOLVE',{reason:'squared-length-positive-boundary',related:related()});
+      if(t<low || t>high || [...values.values()].some(({sign,offset})=>sign*t+offset<EPS**2)) t=finite(low)&&finite(high)?(low+high)/2:finite(low)?Math.max(t,low+Math.max(1,Math.abs(low))):t;
+    }
+    const excess=edges.size+pinCount-ids.length+Number(fixed===null);
+    if(excess>0) redundant.push({reason:'distance-implied-by-lengths-and-angle',lines:related(),excess});
+    for(const [id,{sign,offset}] of values) {
+      const x=sign*t+offset;
+      assert(x>=EPS**2,'E-CONFLICT',{reason:'no-positive-lengths',related:related()});
+      for(const n of classes.get(id)) {
+        const old=lengths.get(n.id), value=Math.sqrt(x);
+        lengths.set(n.id,{...old,value:Math.abs(value-(old?.value??n.r.value))<=EPS?(old?.value??n.r.value):value,
+          fixed:fixed!==null});
+      }
+    }
+    blocks.push({variables:ids.sort((a,b)=>a-b),dimension:fixed===null?1:0,
+      parameter:fixed,interval:[finite(low)?low:null,finite(high)?high:null],
+      expressions:[...values].sort((a,b)=>a[0]-b[0]).map(([id,v])=>({variable:id,...v})),excess});
+  }
+  const program={kind:'signed-affine-squared-lengths',dof,covered,redundant,blocks};
+  lengths.radial=program; return program;
+}
+
 function lengthDefinition(doc, cache) {
   let dof=0; const redundant=[];
   for(const e of cache.values()) if(e.n.id && !e.fixedR && (!e.lengthGroup || e.lengthGroup[0]===e.n.id)) dof++;
@@ -893,7 +1085,7 @@ function lengthDefinition(doc, cache) {
     const dims=group.filter(id=>cache.get(id).n.r.kind==='dim');
     if(dims.length>1) redundant.push({reason:'shared-length-dimensions',refs:dims.map(id=>cache.get(id).ref),excess:dims.length-1});
   }
-  return {dof,redundant};
+  return {dof:cache.compiled.radial?.dof??dof,redundant};
 }
 
 // A graph-elimination certificate counts continuous direction freedoms from
@@ -1616,7 +1808,6 @@ function createWorkbench(initial) {
   }
   command('edit.translate', ['targets:PointRefs', 'delta:Position', 'scope?:TranslateScope'], 'TranslationResult', (draft, targets, delta, scope = 'exact') => translateExact(draft, moveEntries(targets), delta, scope));
   function planMove(draft, targets, to, options = {}) {
-    const reportLimit = !!draft;
     const entries = moveEntries(targets);
     assert(options && typeof options === 'object', 'E-PRECOND', { need: 'movement-options' });
     const scope = options.scope ?? (selectionRoots(entries).length > 1 ? 'exact' : 'follow');
@@ -1654,45 +1845,57 @@ function createWorkbench(initial) {
     }
     draft ??= structuredClone(model);
     const n = withDraft(draft, entry), continuity = { cache };
-    let blocker, warning;
-    const solve = v => {
-      writeMove(n, entry, v, rAt(v));
-      try { return evaluate(draft, continuity,null,prefer); }
-      catch (error) { if (!['E-CONFLICT','E-SOLVE'].includes(error.code)) throw error; blocker ??= error; return null; }
-    };
-    let solved = solve(d);
-    if (!solved) {
-      // AUDIT-S3: bisect using evaluate() success as feasibility. Back off on the arc, not a chord that
-      // would violate its dimensions. Preview and commit use the same solve.
-      const from = sub(start, entry.center), end = sub(d, entry.center);
-      let axis = entry.dof === 1 ? entry.normal : cross(from, end);
-      if (norm(axis) <= EPS) axis = cross(from, I.find(v => Math.abs(dot(from, v)) < .9));
-      axis = unit(axis);
-      const sweep = Math.atan2(dot(axis, cross(from, end)), dot(from, end));
-      const meridian = entry.dof === 1 && n.b.kind === 'dim';
-      const lastA = meridian ? anglesOf(d, n.b.value)[0] : 0;
-      const along = t => !t ? start : meridian
-        ? direction(entry.values[1] + (lastA-entry.values[1])*t, n.b.value)
-        : entry.pick(rotate(from, axis, sweep*t), start);
-      let lo = 0, hi = 1;
-      for (let i = 0; i < 24; i++) {
-        const mid = (lo + hi) / 2;
-        if (solve(along(mid))) lo = mid;
-        else hi = mid;
-      }
-      solved = solve(along(lo));
-      if (!solved) throw blocker;
-      if (reportLimit) warning = withConflict(draft, blocker);
-    }
-    return { entry, position: solved.get(entry.n.id).p, solved, warning };
+    // One algebraic solve. A failed requested target is not evidence that a
+    // binary-searched prefix is the nearest feasible move. Leave the model intact.
+    writeMove(n, entry, d, rAt(d));
+    const solved = evaluate(draft, continuity, null, prefer);
+    return { entry, position: solved.get(entry.n.id).p, solved };
   }
+  // Certified least-squares rotation on the entire same-shape SO(3) fibre.
+  // Objective is explicit: this does NOT silently redefine "move as little as possible".
+  command('edit.moveRigid', ['point:PointRef', 'to:Position', 'options:RigidMoveOptions'], 'RigidMoveResult', (draft, ref, to, options) => {
+    assert(options && !Array.isArray(options) && Object.keys(options).length===1 && options.objective==='sum-squared-displacement','E-PRECOND',{need:'explicit-rigid-movement-objective'});
+    assert(vector(to,3),'E-RANGE',{slot:'end'});
+    const entry=get(ref), d=definition().result;
+    assert(entry.n.id,'E-PRECOND',{need:'non-origin-point'});
+    assert(d.mobility==='full','E-SOLVE',{reason:'rigid-movement-needs-relative-rigidity',definition:d});
+    assert(model.nodes.every(n=>!n.id || n.b.kind!=='dim') &&
+      directionEquations(model).every(row=>!row.lines.includes(0)) &&
+      (model.equalAngles??[]).every(g=>g.terms.every(t=>!t.lines.includes(0))),
+      'E-SOLVE',{reason:'rigid-movement-world-frame-restriction'});
+    const r=norm(entry.p), radius=norm(to);
+    assert(r>EPS && radius>EPS && Math.abs(radius-r)<=TOL*Math.max(1,r),
+      'E-CONFLICT',{reason:'rigid-target-radius',required:radius,available:r});
+    const u=unit(entry.p), v=unit(to), c=cross(u,v), sine=norm(c), cosine=dot(u,v);
+    const axis=sine>EPS?mul(c,1/sine):unit(cross(u,I.reduce((a,b)=>Math.abs(dot(u,a))<=Math.abs(dot(u,b))?a:b)));
+    const angle=Math.atan2(sine,cosine), entries=[...cache.values()].filter(e=>e.n.id);
+    const base=entries.map(e=>rotate(e.p,axis,angle));
+    let A=0,B=0,C=0;
+    entries.forEach((e,i)=>{
+      const q=base[i], p=e.p, qp=sub(q,mul(v,dot(v,q))), pp=sub(p,mul(v,dot(v,p)));
+      A+=dot(qp,pp); B+=dot(cross(v,q),p);
+      C+=dot(qp,qp)+dot(pp,pp)+(dot(v,q)-dot(v,p))**2;
+    });
+    const phase=Math.atan2(B,A), amplitude=Math.hypot(A,B);
+    const targets=new Map([[0,O],...entries.map((e,i)=>[e.n.id,rotate(base[i],v,phase)])]);
+    const solved=evaluate(draft,null,targets);
+    const achieved=entries.reduce((sum,e)=>sum+norm(sub(solved.get(e.n.id).p,e.p))**2,0);
+    const lowerBound=Math.max(0,C-2*amplitude);
+    assert(Math.abs(achieved-lowerBound)<=TOL*Math.max(1,C,achieved) && norm(sub(solved.get(entry.n.id).p,to))<=TOL*Math.max(1,r),
+      'E-SOLVE',{reason:'rigid-minimum-verification',achieved,lowerBound});
+    return {solved,data:{point:entry.ref,position:solved.get(entry.n.id).p,
+      certificate:{scope:'proper-rotations-about-origin-with-driver-target',objective:options.objective,
+        objectiveValue:achieved,lowerBound,phase,amplitude,
+        rotationUniqueness:amplitude>EPS*Math.max(1,C)?'unique-on-fibre':'unresolved-or-flat',
+        excludes:['other-discrete-shapes','deformable-blocks','world-frame-restricted-motion']}}};
+  });
   bind('edit.movePreview', 'query', ['targets:PointRefs', 'to:Position|ScreenPoint', 'options?:MoveOptions'], 'Position', (targets, to, options) => {
     try { return planMove(null, targets, to, options).position; }
     catch (error) { throw withConflict(model, error); }
   });
   command('edit.move', ['targets:PointRefs', 'to:Position|ScreenPoint', 'options?:MoveOptions'], 'PointRef', (draft, targets, to, options) => {
-    const {entry, solved, warning} = planMove(draft, targets, to, options);
-    return { data: entry.ref, solved, warning };
+    const {entry, solved} = planMove(draft, targets, to, options);
+    return { data: entry.ref, solved };
   });
   command('label.rename', ['point:PointRef', 'label:Label'], 'PointRef', (draft, ref, label) => {
     const entry = get(ref);
@@ -1848,13 +2051,15 @@ function createWorkbench(initial) {
       next = change.document ?? draft;
       if (!change.reset && !change.solved && serialize(next)===serialize(model)) return {change,next:model,changed:false,solved:cache};
       let solved = change.solved ?? evaluate(next, change.reset ? null : {cache}, null, change.prefer);
-      if ((next.pairs?.length || next.siblingDistances?.length || next.equalAngles?.length) && !change.reset) {
-        // Only independent slot values / branch seeds survive the transaction; never a pivot graph.
-        for (const e of solved.values()) if (e.n.id && norm(sub(e.localFrame[2],direction(e.n.a.value,e.n.b.value)))>EPS)
+      const relational=!!(next.pairs?.length || next.siblingDistances?.length || next.equalAngles?.length) && !change.reset;
+      // Persist the WHOLE witness before a seed-only reevaluation. Otherwise a
+      // non-first radial driver can be silently undone by the old first seed.
+      for (const e of solved.values()) if(e.n.id) {
+        if(e.n.r.kind==='free' && Math.abs(e.n.r.value-e.values[0])>EPS) e.n.r=param(e.values[0]);
+        if(relational && norm(sub(e.localFrame[2],direction(e.n.a.value,e.n.b.value)))>EPS)
           writeDirection(e.n,e.localFrame[2]);
-        solved=evaluate(next);
       }
-      for (const e of solved.values()) if (e.lengthGroup && e.n.r.kind==='free' && e.n.r.value!==e.values[0]) e.n.r=param(e.values[0]);
+      if(relational) solved=evaluate(next);
       const changed = serialize(next) !== serialize(model);
       return { change, next, changed, solved };
     } catch (error) {
@@ -1892,9 +2097,11 @@ function createWorkbench(initial) {
   });
   bind('model.definition','query', [], 'Definition', ()=>definition().result);
   bind('model.constraints','query', [], 'Constraint[]', ()=>structuredClone(cache.compiled.equations));
+  bind('model.normalForm','query', [], 'ConstraintNormalForm', ()=>constraintNormalForm(model,cache));
   bind('model.diagnostics','query', [], 'Diagnostics', ()=>{
     const program=cache.sphere?.program ?? sphereProgram(model);
     return {equationScope:'compiled-relations',equations:directionEquations(cache.compiled.document),system:cache.compiled.equations,definition:definition().result,
+      normalForm:constraintNormalForm(model,cache),
       solver:{domain:program?'world-dot-products':'relative-frame',complete:false,
         unresolved:program?.unresolved ?? null, blocks:program?.blocks ?? null,
         elimination:program?.plan.map(({id,rows})=>({axis:id,references:rows.map(r=>r.base)})) ?? null},
@@ -2038,7 +2245,7 @@ function createWorkbench(initial) {
     const snap = snapshot(), diagnostics = actions.get('model.diagnostics').run();
     return structuredClone({ protocol: AGENT_PROTOCOL, revision, phase: 'observe', capabilities: api.actions(),
       state: { ...snap, graph: actions.get('model.graph').run(), constraints: diagnostics.system,
-        solver: diagnostics.solver, events: diagnostics.events } });
+        normalForm: diagnostics.normalForm, solver: diagnostics.solver, events: diagnostics.events } });
   }
   function agentPreview(steps) {
     try { return prepareAgent(steps, 'preview').result; }
@@ -2092,6 +2299,7 @@ function createWorkbench(initial) {
       ParallelSide:'"same" | "opposite"; explicit choice required',Slot:'"r" (length) | "a" (parent direction) | "b" (zero angle)',
       TranslationResult:'{targets:PointRef[],delta:Position}',TranslateScope:'"exact" (default) | "subtree"',
       MoveScope:'"exact" | "follow" | "subtree"; translate defaults exact; move defaults follow for one root, otherwise exact',
+      RigidMoveOptions:'{objective:"sum-squared-displacement"}; explicit opt-in; only certified unrestricted rigid rotation fibre',
       MoveOptions:'{scope?:MoveScope,anchor?:PointRef}; anchor must be in targets',Tool:'"bone" | "muscle" | "select"; "draw" is bone alias',
       ScreenRect:'{x0:number,y0:number,x1:number,y1:number}',OrbitDelta:'{dyaw:Radians,dpitch:Radians}',PanDelta:'{dx:number,dy:number}',
       PositiveNumber:'finite number > 0',Label:'non-empty sibling-unique string, trimmed; cannot rename origin',
@@ -2103,6 +2311,8 @@ function createWorkbench(initial) {
       AngleInfo:'{kind:string,value:Radians,constrained:boolean}',ModelPreview:'{data,changed,moved,nodeCount,definition,warning?}',
       Definition:'snapshot.definition; relative-structure separate from placement; dof:null is not zero',
       Graph:'model.graph; bone tree + muscle chords, cycleRank is not rigidity',
+      RigidMoveResult:'{point,position,certificate}; analytic lower bound on the explicitly certified rotation fibre',
+      ConstraintNormalForm:'model.normalForm; exact finite-coefficient affine Gram row space plus explicit residual/realization obligations, not universal equivalence',
       Constraint:'typed original relation, not temporary evaluated angle',Diagnostics:'model.diagnostics; system/equations/solver/events',
       LineInfo:'{kind,points,vector,length,drivingConstraints,expression}'
     }, actions: api.actions()

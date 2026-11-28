@@ -145,10 +145,10 @@ test('[边界/径向耦合] 合并角目标不能吞掉距离对自由臂长的�
     const {point}=geometry(f.api), distance=norm(point(1).position.map((v,i)=>v-point(2).position[i]));
     f.ok('dim.setSibDist',a[1],b[1],distance);
     const d=f.ok('model.definition');
-    assert.equal(d.dof,null,'unsupported coupled radial dimensions must not be invented');
-    assert.equal(d.mobility,'undetermined');
-    assert.ok(d.issues.some(r=>r.reason==='coupled-length-angle-block'));
-    assert.equal(d.solution.uniqueness,'undetermined');
+    expectDefinition(f,{dof:equal?0:1});
+    const {lengths}=geometry(f.api);
+    near(lengths.get(1)**2+lengths.get(2)**2,distance**2,'right-angle radial identity');
+    if(equal) near(lengths.get(1),distance/Math.sqrt(2),'equal-leg scale');
   }
 });
 

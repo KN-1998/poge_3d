@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
-const files=['contract-checks.mjs','interaction-checks.mjs','oracle-checks.mjs','kernel-refactor-checks.mjs','agent-checks.mjs'];
+const files=['contract-checks.mjs','interaction-checks.mjs','oracle-checks.mjs','kernel-refactor-checks.mjs','agent-checks.mjs','algebra-checks.mjs'];
 const hash=file=>createHash('sha256').update(readFileSync(new URL(file,import.meta.url))).digest('hex');
 const report={baseline:{engineSha256:hash('./engine.js'),htmlSha256:hash('../Poge3D.html')},passed:0,failed:0,skipped:0,tests:[],limitations:[
   '规范自检不代表应用已经支持ASA、AAA和空间四边形全部距离约束。',

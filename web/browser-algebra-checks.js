@@ -1,0 +1,42 @@
+// Run in a NEW Tabbit task; never acquire/reset a user's working page.
+const errors=[];
+page.on('pageerror',e=>errors.push(String(e)));
+await page.goto('file:///D:/poge3d/Poge3D.html',{waitUntil:'domcontentloaded'});
+await page.evaluate(()=>{document.title='Poge algebra 20261128 isolated verification';});
+const result=await page.evaluate(()=>{
+  const P=Poge3D,A=P.agent,checks=[];
+  const check=(value,label)=>{if(!value)throw Error(label);checks.push(label);};
+  const run=(name,...args)=>{const r=P.run(name,...args);check(r.ok,name);return r.data;};
+  const O={path:[]},a=run('draw.start',[3,0,0]),b=run('draw.extend',O,[0,4,0]);
+  const la=[O,a],lb=[O,b];run('rel.perpendicular',la,lb);run('dim.setSibDist',a,b,5);
+  const target=[0,3,0],observation=A.inspect();
+  const steps=[{action:'edit.move',args:[[b],target,{scope:'follow'}]}];
+  check(A.preview(steps).ok,'reverse radial preview');
+  check(A.apply(steps,{ifRevision:observation.revision}).ok,'reverse radial commit');
+  let s=P.snapshot();
+  const point=ref=>s.points.find(p=>JSON.stringify(ref)===JSON.stringify(p.ref));
+  check(Math.hypot(...point(b).position.map((x,i)=>x-target[i]))<1e-8,'actual requested reverse radial endpoint');
+  const saved=run('file.save'),history=JSON.stringify(s.history),revision=A.inspect().revision;
+  check(!P.run('edit.move',[b],[0,6,0],{scope:'follow'}).ok,'infeasible radius rejects');
+  check(run('file.save')===saved && JSON.stringify(P.snapshot().history)===history && A.inspect().revision===revision,'rejection is atomic');
+  check(A.inspect().state.normalForm.affine.arithmetic==='rational-finite-coefficients','inspect native serializable normal form');
+  run('rel.equalLength',la,lb);
+  check(P.snapshot().definition.dof===0,'distance plus equal right legs fixes common scale');
+  const r=5/Math.sqrt(2),intent=[0,0,r],options={objective:'sum-squared-displacement'};
+  const before=P.snapshot().points.map(p=>p.position),plan=A.preview([{action:'edit.moveRigid',args:[a,intent,options]}]);
+  check(plan.ok,'native rigid preview');
+  const committed=A.apply([{action:'edit.moveRigid',args:[a,intent,options]}],{ifRevision:A.inspect().revision});
+  check(committed.ok,'native rigid commit');
+  s=P.snapshot();const cert=committed.data.steps[0].data.certificate;
+  const measured=s.points.reduce((sum,p,i)=>sum+p.position.reduce((s,x,j)=>s+(x-before[i][j])**2,0),0);
+  check(Math.abs(measured-cert.lowerBound)<1e-7,'measured energy meets analytic lower bound');
+  check(s.points.filter(p=>p.parent).every(p=>p.fixed),'all constrained line flags remain full');
+  check(Math.hypot(...point(a).position.map((x,i)=>x-intent[i]))<1e-8,'rigid target achieved');
+  run('history.undo');check(run('file.save')!==committed.data.document,'one-step undo');run('history.redo');
+  return {checks,certificate:cert,definition:P.snapshot().definition,normalForm:P.run('model.normalForm').data.affine,
+    pointCount:P.snapshot().points.length};
+});
+await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+if(!(await page.locator('#definition').innerText()).includes('全约束'))throw Error('UI full-constraint feedback');
+if(errors.length)throw Error(errors.join('; '));
+return {...result,ui:'full-constraint label verified',errors};
