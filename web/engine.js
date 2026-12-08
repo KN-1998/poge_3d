@@ -2411,8 +2411,9 @@ function createWorkbench(initial) {
   function agentDescribe(options = {}) {
     try {
       assert(options && typeof options==='object' && !Array.isArray(options) &&
-        Object.keys(options).every(key=>key==='actions') && (options.actions===undefined ||
-        (Array.isArray(options.actions) && options.actions.every(name=>typeof name==='string' && actions.has(name)))),
+        Object.keys(options).every(key=>['actions','detail'].includes(key)) &&
+        (options.detail===undefined || ['index','full'].includes(options.detail)) && (options.actions===undefined ||
+        (Array.isArray(options.actions) && Array.from(options.actions).every(name=>typeof name==='string' && actions.has(name)))),
         'E-PRECOND',{need:'registered-action-names'});
       const description={
         protocol: AGENT_PROTOCOL, workflow: ['describe','inspect','preview','apply','inspect'],
@@ -2431,7 +2432,7 @@ function createWorkbench(initial) {
           AngleRef:'BoneRef | {t:"guide",ref:PointRef}; guide must be visible in current base view',
           Position:'[finite x, finite y, finite z] in the same embedding as points.position; not root-chart coordinates',Pixel:'[finite x, finite y]',
           ScreenPoint:'{at:Pixel}; plane through parent, parallel to screen',ScreenStroke:'{from:Pixel,at:Pixel}; first bone on empty model',
-          PointRefs:'PointRef[]; non-empty',Selectable:'{t:"point"|"segment"|"muscle"|"guide",ref:appropriate ref} | {t:"marker",id:string}',
+          PointRefs:'PointRef[]; non-empty',Selectable:'{t:"point"|"guide",ref:PointRef} | {t:"segment",ref:BoneRef} | {t:"muscle",ref:LineRef} | {t:"marker",id:string}',
           Length:'finite number >= 1e-12',Radians:'finite radians; two-line included angle 0..PI; zero/dihedral wraps modulo 2PI',
           DrawPlane:'"screen" (default) | "base" | "zero"; explicit base/zero require endpoint on that plane',
           ParallelSide:'"same" | "opposite"; explicit choice required',Slot:'"r" (length) | "a" (parent direction) | "b" (zero angle)',
@@ -2453,10 +2454,30 @@ function createWorkbench(initial) {
           RigidMoveResult:'{point,position,certificate}; analytic lower bound on the explicitly certified rotation fibre',
           ConstraintNormalForm:'model.normalForm; exact finite-coefficient affine Gram row space plus explicit residual/realization obligations, not universal equivalence',
           Constraint:'typed original relation, not temporary evaluated angle',Diagnostics:'model.diagnostics; system/equations/solver/events',
-          LineInfo:'{kind,points,vector,length,drivingConstraints,expression}'
+          LineInfo:'{kind:"bone"|"muscle",points:PointRef[],vector:Position,length:number,drivingConstraints:boolean,expression:{operation:"sum-signed-bone-vectors",terms:{line:BoneRef,sign:1|-1}[]}}; measured length may be zero; drivingConstraints means direct BoneRef action support, not absence of endpoint relations'
         }, actions: api.actions()
       };
       if(options.actions) description.actions=Object.fromEntries(options.actions.map(name=>[name,description.actions[name]]));
+      if(options.detail==='index') return {
+        protocol:AGENT_PROTOCOL,workflow:description.workflow,
+        discovery:'Catalog only; call describe({actions:[exact names]}) for signatures, units and rules. Cache per loaded page.',
+        actions:Object.fromEntries(Object.entries(description.actions).map(([name,{type,batchable,reason}])=>
+          [name,{type,batchable,...(reason?{reason}:{})}]))
+      };
+      if(options.actions) {
+        // Descriptive type names are resolved from the same dictionary, never a
+        // second capability/dependency table. Scan each reachable definition once.
+        const needed=new Set(),include=text=>{
+          for(const name of text?.match(/\b[A-Z][A-Za-z0-9]*\b/g)??[]) if(Object.hasOwn(description.types,name) && !needed.has(name)) {
+            needed.add(name);include(description.types[name]);
+          }
+        };
+        for(const action of Object.values(description.actions)) {
+          for(const input of action.inputs??[]) include(input.type);
+          include(action.output);
+        }
+        description.types=Object.fromEntries(Object.entries(description.types).filter(([name])=>needed.has(name)));
+      }
       return description;
     } catch(error) { return failure(error,{phase:'describe'}); }
   }

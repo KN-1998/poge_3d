@@ -405,3 +405,98 @@ test('[coordinates/round2-rotated-screen] root chart follows real first bones, s
   assert.deepEqual(f.ok('model.coordinates').root.zeroLine,[O,b]);
   f.ok('history.undo');check();geometry(f.api);
 });
+
+
+test('[agent/discovery-index] catalog preserves exact action identity and admission without full schemas',()=>{
+  const f=fixture(),A=f.api.agent,before=state(f),catalog=A.describe({detail:'index'}),registry=f.api.actions();
+  assert.deepEqual(Object.keys(catalog.actions),Object.keys(registry));
+  for(const [name,action] of Object.entries(registry)) {
+    const {type,batchable,reason}=action;
+    assert.deepEqual(catalog.actions[name],{type,batchable,...(reason?{reason}:{})});
+  }
+  assert.equal(catalog.types,undefined);assert.equal(catalog.transaction,undefined);
+  assert.match(catalog.discovery,/signatures/);assert.equal(catalog.protocol,A.describe().protocol);
+  catalog.actions['dim.setLength'].batchable=false;
+  assert.equal(A.describe({detail:'index'}).actions['dim.setLength'].batchable,true);
+  assert.deepEqual(state(f),before);
+});
+
+test('[agent/discovery-types] narrow signatures include transitive input and result types, not unrelated types',()=>{
+  const A=fixture().api.agent,names=object=>Object.keys(object.types).sort();
+  assert.deepEqual(names(A.describe({actions:['draw.start','draw.extend']})),
+    ['DrawPlane','Pixel','PointRef','Position','ScreenPoint','ScreenStroke'].sort());
+  assert.deepEqual(names(A.describe({actions:['dim.setLength']})),['BoneRef','DimensionResult','Length','PointRef','Slot'].sort());
+  assert.deepEqual(names(A.describe({actions:['edit.move']})),
+    ['MoveOptions','MoveScope','Pixel','PointRef','PointRefs','Position','ScreenPoint'].sort());
+  assert.deepEqual(names(A.describe({actions:['line.info']})),['BoneRef','LineInfo','LineRef','PointRef','Position'].sort());
+  assert.deepEqual(names(A.describe({actions:['edit.delete']})),['BoneRef','LineRef','PointRef','Selectable'].sort());
+  assert.deepEqual(A.describe({actions:[]}).types,{});
+  assert.deepEqual(A.describe({actions:['draw.arc']}).types,{});
+  const d=A.describe();
+  for(const name of Object.keys(d.actions)) assert.deepEqual(A.describe({actions:[name]}).actions[name],d.actions[name]);
+});
+
+test('[agent/discovery-wire] demand-driven disclosure reduces actual bytes without hiding failure boundaries',t=>{
+  const A=fixture().api.agent,bytes=v=>Buffer.byteLength(JSON.stringify(v)),full=A.describe(),
+    index=A.describe({detail:'index'}),small=A.describe({actions:['dim.setLength']}),
+    combined=A.describe({actions:['dim.setLength','draw.start','draw.extend']});
+  assert.ok(bytes(index)<bytes(full)*.5);assert.ok(bytes(small)<bytes(full)*.3);
+  assert.ok(bytes(combined)<bytes(full)*.35);assert.equal(index.actions['draw.arc'].type,'unsupported');
+  assert.equal(index.actions['file.open'].batchable,false);
+  assert.deepEqual(small.units,full.units);assert.deepEqual(small.transaction,full.transaction);
+  t.diagnostic('DISCOVERY_BYTES '+JSON.stringify({full:bytes(full),index:bytes(index),length:bytes(small),drawingAndLength:bytes(combined)}));
+});
+
+test('[agent/discovery-round2-admission] invalid discovery is read-only; a discovered plan still obeys live version and atomic rejection',()=>{
+  const f=fixture(),A=f.api.agent,before=state(f);
+  for(const options of [null,[],{detail:'compact'},{detail:'typo'},{actions:[null]},{actions:Array(1)},
+    {actions:['draw.start','invented']},{actions:'draw.start'},{index:true}])
+    assert.equal(A.describe(options).code,'E-PRECOND');
+  assert.deepEqual(state(f),before);
+  const names=['draw.start','draw.extend','muscle.add'],catalog=A.describe({detail:'index',actions:names});
+  assert.deepEqual(Object.keys(catalog.actions),names);
+  const signatures=A.describe({actions:names}),observed=A.inspect();
+  assert.equal(signatures.actions['draw.start'].inputs[0].type,'Position|ScreenStroke');
+  const steps=[step('draw.start',[3,0,0]),step('draw.extend',O,[0,4,0]),step('muscle.add',{$from:0},{$from:1})];
+  assert.equal(A.preview(steps).ok,true);assert.deepEqual(state(f),before);
+  f.resize([777,555]);assert.equal(A.apply(steps,{ifRevision:observed.revision}).code,'E-STALE');
+  assert.equal(f.api.snapshot().points.length,0);
+  const result=A.apply(steps,{ifRevision:A.inspect().revision});assert.equal(result.ok,true);
+  const muscle=result.data.steps.slice(0,2).map(r=>r.data),read=f.ok('line.info',muscle);near(read.length,5);
+  assert.equal(read.drivingConstraints,false);
+  const live=state(f),bad=A.apply([step('dim.setLength',muscle,5)],{ifRevision:live.revision});
+  assert.equal(bad.ok,false);assert.deepEqual(state(f),live);geometry(f.api);
+});
+
+test('[muscle/reference-vs-driver] measurement adds no equation; sibling distance is already a separate explicit driving relation',()=>{
+  const f=fixture(),[a,b]=star(f,[[3,0,0],[0,4,0]]),A=f.api.agent;
+  const definition=f.ok('model.definition'),equations=f.ok('model.constraints');
+  f.ok('muscle.add',a[1],b[1]);const live=state(f);
+  const measured=f.ok('line.info',[a[1],b[1]]);near(measured.length,5);
+  assert.equal(measured.drivingConstraints,false);assert.deepEqual(f.ok('model.constraints'),equations);
+  assert.deepEqual(f.ok('model.definition'),definition);assert.deepEqual(state(f),live);
+  // Not a new muscle dimension: this existing relation constrains sibling endpoints,
+  // whether or not a chord has been drawn between them.
+  f.ok('dim.setSibDist',a[1],b[1],5);
+  assert.ok(f.ok('model.constraints').some(row=>row.kind==='distance' && row.value===5));
+  f.ok('dim.setLength',a,4);const forward=f.ok('line.info',[a[1],b[1]]),reverse=f.ok('line.info',[b[1],a[1]]);
+  near(forward.length,5);near(reverse.length,5);forward.vector.forEach((v,i)=>near(v,-reverse.vector[i]));
+  assert.equal(A.inspect().state.muscles.length,1);geometry(f.api);
+});
+
+test('[muscle/reference-round2-path] signed branch paths cancel the common trunk, stay live, and allow zero measured length',()=>{
+  const f=fixture(),trunk=f.ok('draw.start',[2,0,0]),a=f.ok('draw.extend',trunk,[2,3,0]),
+    b=f.ok('draw.extend',trunk,[2,0,4]),c=f.ok('draw.extend',b,[3,0,4]);
+  f.ok('muscle.add',a,c);const original=f.ok('model.constraints'),before=state(f),info=f.ok('line.info',[a,c]);
+  near(info.length,Math.sqrt(26));assert.equal(info.expression.terms.length,3);
+  assert.ok(info.expression.terms.every(term=>JSON.stringify(term.line)!==JSON.stringify([O,trunk])));
+  const positions=new Map(f.api.snapshot().points.map(p=>[JSON.stringify(p.ref),p.position])),sum=[0,0,0];
+  for(const {line,sign} of info.expression.terms) for(let i=0;i<3;i++)
+    sum[i]+=sign*(positions.get(JSON.stringify(line[1]))[i]-positions.get(JSON.stringify(line[0]))[i]);
+  sum.forEach((v,i)=>near(v,info.vector[i]));assert.deepEqual(state(f),before);
+  const bad=f.api.agent.preview([step('dim.setSibDist',a,c,6)]);
+  assert.equal(bad.code,'E-PRECOND');assert.equal(bad.params.need,'same-mother-points');
+  assert.deepEqual(f.ok('model.constraints'),original);assert.deepEqual(state(f),before);
+  const g=fixture(),[u,v]=star(g,[[3,0,0],[3,0,0]]);g.ok('muscle.add',u[1],v[1]);
+  assert.equal(g.ok('line.info',[u[1],v[1]]).length,0);geometry(f.api);geometry(g.api);
+});
