@@ -123,3 +123,109 @@ test('[coordinates/round2-no-snapping] literal right angles share zero but adjac
     }
   }
 });
+
+// Do not use the suite's absolute display tolerance to test a tiny component:
+// the former incorrect, orthogonal result was comfortably inside that tolerance.
+const pointPosition=(f,ref)=>f.api.snapshot().points.find(p=>JSON.stringify(p.ref)===JSON.stringify(ref)).position;
+const transverseClose=(actual,expected)=>{
+  const scale=Math.hypot(expected[0],expected[1]);
+  assert.ok(scale>0);
+  const relative=Math.hypot(actual[0]-expected[0],actual[1]-expected[1])/scale;
+  assert.ok(relative<1e-14,JSON.stringify({actual,expected,relative}));
+  assert.ok(Math.abs(actual[2]-expected[2])<=4*Number.EPSILON*Math.abs(expected[2]));
+};
+
+test('[coordinates/pole-azimuth] a nonzero transverse component keeps its direction at every length scale',()=>{
+  for(const scale of [1e-6,1,1e6])for(const [x,y] of [[0,1],[0,-1],[1,0],[-1,0],[1,1],[-1,1],[-1,-1],[1,-1]]) {
+    const f=fixture(),end=[x*1e-13*scale,y*1e-13*scale,2*scale],a=f.ok('draw.start',end);
+    transverseClose(pointPosition(f,a),end);
+    const saved=f.ok('file.save');f.ok('file.open',saved);transverseClose(pointPosition(f,a),end);
+    f.ok('dim.setLength',[O,a],2*scale);transverseClose(pointPosition(f,a),end);
+    geometry(f.api);
+  }
+});
+
+test('[coordinates/pole-zero-side] an explicit zero-plane stroke preserves either side of the zero line',()=>{
+  for(const scale of [1e-6,1,1e6])for(const sign of [-1,1]) {
+    const f=fixture(),a=f.ok('draw.start',[0,0,scale]),end=[sign*1e-13*scale,0,3*scale];
+    const b=f.ok('draw.extend',a,end,'zero');transverseClose(pointPosition(f,b),end);
+    assert.equal(JSON.parse(f.ok('file.save')).nodes[2].b.value,sign===-1?Math.PI:0);
+    f.ok('history.undo');assert.equal(f.api.snapshot().points.length,2);
+    f.ok('history.redo');transverseClose(pointPosition(f,b),end);
+  }
+});
+
+// Independent second round: mother-frame permutations, existing phase at a
+// true pole, and both native transaction interfaces rather than drawing alone.
+test('[coordinates/pole-round2-parents] near-axis children follow the mother frame, not global axes',()=>{
+  for(const scale of [1e-6,1,1e6])for(const axis of [[1,0,0],[0,1,0],[0,0,1]]) {
+    const f=fixture(),a=f.ok('draw.start',axis.map(x=>x*scale)),parent=f.api.snapshot().points[1];
+    const end=parent.position.map((p,i)=>p+2*scale*parent.frame[2][i]+1e-13*scale*parent.frame[1][i]);
+    const b=f.ok('draw.extend',a,end),position=pointPosition(f,b);
+    const transverseAxis=parent.frame[1].findIndex(x=>x!==0);
+    const error=Math.abs(position[transverseAxis]-end[transverseAxis])/(1e-13*scale);
+    assert.ok(error<1e-14,JSON.stringify({position,end,error}));
+    const saved=f.ok('file.save');f.ok('file.open',saved);assert.deepEqual(pointPosition(f,b),position);
+    geometry(f.api);
+  }
+});
+
+test('[coordinates/pole-round2-phase] reaching a true pole retains the existing phase and undo restores the original relation',()=>{
+  const f=fixture(),a=f.ok('draw.start',[0,1e-13,2]),saved=f.ok('file.save');
+  const phase=JSON.parse(saved).nodes[1].b.value;assert.equal(phase,Math.PI/2);
+  f.ok('edit.translate',[a],[0,-1e-13,0]);assert.deepEqual(pointPosition(f,a),[0,0,2]);
+  assert.equal(JSON.parse(f.ok('file.save')).nodes[1].b.value,phase);
+  f.ok('history.undo');assert.equal(f.ok('file.save'),saved);transverseClose(pointPosition(f,a),[0,1e-13,2]);
+  f.ok('history.redo');assert.deepEqual(pointPosition(f,a),[0,0,2]);
+});
+
+test('[coordinates/pole-round2-feedback] preview, commit and delta report every actually changed coordinate below display tolerance',()=>{
+  for(const delta of [[0,1e-13,0],[1e-13,0,0],[0,-1e-13,0]]) {
+    const f=fixture(),a=f.ok('draw.start',[0,0,2]),A=f.api.agent,observed=A.inspect(),saved=f.ok('file.save');
+    const expected=[delta[0],delta[1],2],steps=[{action:'edit.translate',args:[[a],delta]}];
+    const direct=f.ok('model.preview','edit.translate',[a],delta);
+    assert.equal(direct.moved.length,1);assert.deepEqual(direct.moved[0].to,expected);
+    const preview=A.preview(steps);assert.equal(preview.ok,true,JSON.stringify(preview));
+    assert.deepEqual(preview.data.changes.moved,direct.moved);assert.equal(f.ok('file.save'),saved);
+    assert.equal(A.inspect().revision,observed.revision);
+    const committed=A.apply(steps,{ifRevision:observed.revision});assert.equal(committed.ok,true,JSON.stringify(committed));
+    assert.deepEqual(committed.data.changes.moved,direct.moved);assert.deepEqual(pointPosition(f,a),expected);
+    const change=A.inspect({since:observed.revision});assert.equal(change.mode,'delta');
+    assert.deepEqual(change.delta.points.upsert.map(p=>p.ref),[a]);assert.deepEqual(change.delta.points.upsert[0].position,expected);
+    f.ok('history.undo');assert.equal(f.ok('file.save'),saved);
+    f.ok('history.redo');assert.deepEqual(pointPosition(f,a),expected);
+    const noMove=A.preview([{action:'edit.translate',args:[[a],[0,0,0]]}]);
+    assert.equal(noMove.ok,true,JSON.stringify(noMove));assert.deepEqual(noMove.data.changes.moved,[]);
+  }
+});
+
+
+test('[coordinates/pole-round2-chord-boundary] an unresolved nonzero chord is not falsely declared impossible',()=>{
+  for(const angle of [1e-9,0]) {
+    const f=fixture(),a=f.ok('draw.start',[1,0,0]),b=f.ok('draw.extend',O,[1,1e-7,0]);
+    f.ok('rel.equalLength',[O,a],[O,b]);f.ok('dim.setAngle',[O,a],[O,b],angle);
+    const saved=f.ok('file.save'),observed=f.api.agent.inspect(),A=f.api.agent;
+    const steps=[{action:'dim.setSibDist',args:[a,b,1e-9]}];
+    for(const result of [f.api.run('dim.setSibDist',a,b,1e-9),A.preview(steps),A.apply(steps,{ifRevision:observed.revision})]) {
+      assert.equal(result.ok,false);
+      assert.equal(result.code,angle===0?'E-CONFLICT':'E-SOLVE',JSON.stringify(result));
+      assert.equal(result.params.candidateSolution.existence,angle===0?'none':'undetermined');
+      assert.equal(result.params.reason,angle===0?'positive-distance-on-equal-parallel-rays':'unresolved-chord-coefficient');
+      if(angle) assert.equal(result.params.angle,angle);
+      assert.equal(f.ok('file.save'),saved);assert.equal(A.inspect().revision,observed.revision);
+    }
+    geometry(f.api);
+  }
+});
+
+
+test('[coordinates/pole-round2-oblique-parents] resolved transverse intent also survives non-cardinal mother frames',()=>{
+  for(const scale of [1e-6,1,1e6])for(const axis of [[1,2,3],[-2,1,4]])for(const side of [-1,1]) {
+    const f=fixture(),a=f.ok('draw.start',axis.map(x=>x*scale)),parent=f.api.snapshot().points[1];
+    const end=parent.position.map((p,i)=>p+2*scale*parent.frame[2][i]+side*1e-13*scale*parent.frame[1][i]);
+    const b=f.ok('draw.extend',a,end),actual=pointPosition(f,b);
+    const error=Math.hypot(...actual.map((v,i)=>v-end[i]));
+    assert.ok(error<=16*Number.EPSILON*Math.hypot(...end),JSON.stringify({actual,end,error}));
+    const saved=f.ok('file.save');f.ok('file.open',saved);assert.deepEqual(pointPosition(f,b),actual);
+  }
+});

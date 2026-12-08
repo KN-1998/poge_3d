@@ -68,8 +68,10 @@ const plan = Poge3D.agent.preview(steps);
 
 - `data.steps`：每一步的 `ok/data/effects/info?/warning?`，失败包括 `code/params`；
 - `data.definition`：最后有效状态的完全度摘要；只有 `preview(steps,{detail:"full"})` 才附带 document/snapshot/diagnostics。需要检查新点位置时可用 full 预演，或提交后增量读取；既有点实际移动位置在 changes 中。
-- 成功时 `data.changes.added/removed/moved`：实际增删点和移动点的原/新坐标；这只是事实报告，不是全局最小移动证明；
+- 成功时 `data.changes.added/removed/moved`：实际增删点和移动点的原/新坐标；moved 按实际 Number 坐标逐分量比较，不再用显示容差隐藏小位移。这只是事实报告，不是全局最小移动证明，也不保证请求的每个微小位移都已执行；
 - `data.changed`：是否改变模型；`data.committed` 此时为 false。
+
+`E-SOLVE / unresolved-chord-coefficient` 表示非零小角的弦长系数在当前浮点求值中丢失，不能按平行零角判成无解。保留现场，记录请求与回执；不换选序重试、不冒称已完成高精度求解。
 
 **预演成功不等于目标已满足。** Agent 必须按本次意图检查返回的实际端点、尺寸和关系；不能只因为 `ok:true` 就忽略实际投影位置、冗余或未知活动量。
 

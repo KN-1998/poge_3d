@@ -35,6 +35,7 @@ const mul = (a, s) => a.map(v => v * s);
 const dot = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0);
 const cross = ([x, y, z], [a, b, c]) => [y*c-z*b, z*a-x*c, x*b-y*a];
 const norm = a => Math.hypot(...a);
+const positionChanged = (a,b) => a.some((v,i)=>v!==b[i]);
 const unit = a => mul(a, 1 / norm(a));
 const world = (f, v) => add(add(mul(f[0], v[0]), mul(f[1], v[1])), mul(f[2], v[2]));
 const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
@@ -72,9 +73,9 @@ function relative(frame, a, b) {
 function inverse(parent, p, previousB = 0) {
   assert(vector(p, 3), 'E-RANGE', { slot: 'end' });
   const [x, y, z] = parent.f.map(axis => dot(axis, sub(p, parent.p)));
-  const rho = Math.hypot(x, y), r = Math.hypot(rho, z);
+  const r = Math.hypot(x, y, z);
   assert(finite(r) && r >= EPS, 'E-RANGE', { slot: 'r' });
-  return [r, Math.atan2(rho, z), rho > EPS ? wrap(Math.atan2(y, x)) : previousB];
+  return [r, ...anglesOf([x,y,z], previousB)];
 }
 
 function depthName(depth, number) {
@@ -88,7 +89,9 @@ function depthName(depth, number) {
 }
 
 const direction = (a, b) => relative(I, a, b)[2];
-const azimuth = (x, y, fallback) => Math.hypot(x, y) > EPS ? wrap(Math.atan2(y, x)) : fallback;
+// A chart pole has no transverse component, not merely a small one.
+// Absolute geometric tolerances must not rotate a representable direction.
+const azimuth = (x, y, fallback) => x===0 && y===0 ? fallback : wrap(Math.atan2(y, x));
 const anglesOf = ([x, y, z], b) => [Math.atan2(Math.hypot(x, y), z), azimuth(x, y, b)];
 const siblingAngle = (u, v) => Math.atan2(norm(cross(u, v)), dot(u, v));
 const local = (f, v) => f.map(axis => dot(axis, v));
@@ -1038,6 +1041,9 @@ function squaredLengthSpace(doc, lengths, prefer) {
     covered.add(key);
     if(a===b) {
       const coefficient=2*(1-cosine(angle));
+      // A rounded cosine of one does not prove that a nonzero angle is zero.
+      // Keep the unsupported construction distinct from an exact contradiction.
+      assert(angle===0 || coefficient>0,'E-SOLVE',{reason:'unresolved-chord-coefficient',angle,related:row.points});
       assert(coefficient>0,'E-CONFLICT',{reason:'positive-distance-on-equal-parallel-rays',related:row.points});
       if(!pins.has(a)) pins.set(a,[]); pins.get(a).push(value/coefficient);
     } else {
@@ -1587,7 +1593,7 @@ function createWorkbench(initial) {
     } else if (parent.n.id && mode === 'zero') {
       const delta = sub(end, parent.p);
       assert(Math.abs(dot(parent.f[1], delta)) <= values[0] * ANGLE, 'E-PRECOND', { need: 'point-on-parent-zero-plane' });
-      values[2] = dot(parent.f[0], delta) < -EPS ? PI : 0;
+      values[2] = dot(parent.f[0], delta) < 0 ? PI : 0;
     }
     const data = addPoint(draft, parent, values);
     if (inBase) draft.nodes.at(-1).a = param(PI/2, 'dim');
@@ -2163,7 +2169,7 @@ function createWorkbench(initial) {
     const { change, next, changed, solved } = prepareModel(name, action, args);
     const moved = [...solved.values()].flatMap(e => {
       const old = cache.get(e.n.id);
-      return old && serialize(old.ref) === serialize(e.ref) && norm(sub(e.p, old.p)) > EPS ? [{ref:e.ref, from:old.p, to:e.p}] : [];
+      return old && serialize(old.ref) === serialize(e.ref) && positionChanged(e.p,old.p) ? [{ref:e.ref, from:old.p, to:e.p}] : [];
     });
     return { data: change.data ?? null, changed: changed || !!change.reset, moved, nodeCount: next.nodes.length, definition:definition(next,solved).result,
       ...(change.warning ? { warning: change.warning } : {}) };
@@ -2301,7 +2307,7 @@ function createWorkbench(initial) {
         removed: [...cache.values()].filter(e=>!prepared.cache.has(e.n.id)).map(e=>e.ref),
         moved: [...prepared.cache.values()].flatMap(e=>{
           const old=index.get(serialize(e.ref.path));
-          return old && norm(sub(old.p,e.p))>EPS ? [{ref:e.ref,from:old.p,to:e.p}] : [];
+          return old && positionChanged(e.p,old.p) ? [{ref:e.ref,from:old.p,to:e.p}] : [];
         })}), definition:definitionSummary(fork.api.run('model.definition').data),
       ...(full && phase==='preview' ? {document:fork.api.run('file.save').data,snapshot:fork.api.snapshot(),
         diagnostics:agentDiagnostics(fork,phase)} : {}) } } };

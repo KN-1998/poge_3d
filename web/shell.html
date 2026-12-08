@@ -51,6 +51,8 @@ The matching source revision is provided with the release tag.
   只支持已证相对刚性、无世界角/零位角限制、驱动点离原点距离保持不变的共同正旋转纤维。
   返回 certificate 的 objectiveValue/lowerBound/适用域；不覆盖柔性闭环或其他离散装配分支。
   仍走同一预演、事务、原式复核；普通 edit.move 不擅自改用此目标。
+- changes.moved / model.preview.moved 按实际坐标分量变化报告，不用显示容差过滤；
+  不代表请求目标必定已满足，仍须核对实际位置。unresolved-chord-coefficient 是 E-SOLVE，不是无解。
 - 多步使用 agent.preview/apply，单步可用 model.preview。diagnostics.events 保留最近 64 次动作/错误，运行时有效。
 
 Poge3D · AI 调用规范 / Agent API
