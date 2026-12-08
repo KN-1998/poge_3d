@@ -19,6 +19,15 @@
 // Compact observations/receipts by default; detail:'full' explicitly requests debug state. No mouse simulation.
 // Relative geometry and the shared action registry. Frames use column vectors.
 const PI = Math.PI, TAU = 2 * PI, EPS = 1e-12, ANGLE = 1e-11;
+// Literal identities are shared by construction, equations and normal forms.
+// No tolerance snapping: a nearby angle is still evaluated as that nearby angle.
+const cosine = angle => {
+  const a=Math.abs(angle);
+  return a===0 || a===TAU ? 1 : a===PI ? -1 : a===PI/2 || a===3*PI/2 ? 0 :
+    a===PI/3 ? .5 : a===2*PI/3 || a===PI-PI/3 ? -.5 : Math.cos(angle);
+};
+const sine = a => a===0 || Math.abs(a)===PI || Math.abs(a)===TAU ? 0 :
+  Math.abs(a)===PI/2 ? Math.sign(a) : Math.abs(a)===3*PI/2 ? -Math.sign(a) : Math.sin(a);
 const X = [1, 0, 0], Y = [0, 1, 0], Z = [0, 0, 1], O = [0, 0, 0], I = [X, Y, Z];
 const add = (a, b) => a.map((v, i) => v + b[i]);
 const sub = (a, b) => a.map((v, i) => v - b[i]);
@@ -30,7 +39,7 @@ const unit = a => mul(a, 1 / norm(a));
 const world = (f, v) => add(add(mul(f[0], v[0]), mul(f[1], v[1])), mul(f[2], v[2]));
 const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 const wrap = v => v < 0 ? (v % TAU + TAU) % TAU : v % TAU || 0;
-const rotate = (v, axis, a) => add(add(mul(v, Math.cos(a)), mul(cross(axis, v), Math.sin(a))), mul(axis, dot(axis, v) * (1 - Math.cos(a))));
+const rotate = (v, axis, a) => add(add(mul(v, cosine(a)), mul(cross(axis, v), sine(a))), mul(axis, dot(axis, v) * (1 - cosine(a))));
 const slots = ['r', 'a', 'b'];
 const finite = Number.isFinite;
 const vector = (v, size) => Array.isArray(v) && v.length === size && v.every(finite);
@@ -56,7 +65,7 @@ const front = () => ({ mode: '3d', frame: [X, Z, mul(Y, -1)], center: O, scale: 
 const param = (value, kind = 'free') => ({ kind, value });
 
 function relative(frame, a, b) {
-  const c = Math.cos(a), s = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b);
+  const c = cosine(a), s = sine(a), cb = cosine(b), sb = sine(b);
   return [[cb*c, sb*c, -s], [-sb, cb, 0], [cb*s, sb*s, c]].map(v => world(frame, v));
 }
 
@@ -87,7 +96,7 @@ const TOL = 2e-9;
 
 // Polar interval of unit directions at angle gamma to a direction at polar a.
 function polarRange(a, gamma) {
-  const z = Math.cos(a) * Math.cos(gamma), dz = Math.sin(a) * Math.sin(gamma);
+  const z = cosine(a) * cosine(gamma), dz = sine(a) * sine(gamma);
   return [Math.acos(clamp(z + dz, -1, 1)), Math.acos(clamp(z - dz, -1, 1))];
 }
 
@@ -111,27 +120,27 @@ function angularSpace(n, rows, frames, uncertain, hemisphere = null) {
     normals.push(u); return true;
   };
   for (const [i, {angle, arm}] of rows.entries()) {
-    const axis = frames[i][2], target = Math.cos(angle);
+    const axis = frames[i][2], target = cosine(angle);
     if (!arm) {
-      if (!plane(axis,target,angle===0 || angle===PI ? 0 : Math.sin(angle))) dependentRows.push(i);
+      if (!plane(axis,target,sine(angle))) dependentRows.push(i);
       continue;
     }
     // Rz(b)Ry(a) carries the entire locked arm. With one angle fixed the dot
     // product is a single sinusoid in the other: another plane on the same sphere.
     const [x,y,z] = arm, [tx,ty,tz] = axis;
     if (n.b.kind==='dim') {
-      const c=Math.cos(n.b.value), s=Math.sin(n.b.value), h=tx*c+ty*s, B=h*z-tz*x;
+      const c=cosine(n.b.value), s=sine(n.b.value), h=tx*c+ty*s, B=h*z-tz*x;
       plane([B*c,B*s,h*x+tz*z],target-y*(-tx*s+ty*c));
     } else {
-      assert(n.a.kind==='dim' && Math.sin(n.a.value)>EPS,'E-SOLVE',{node:n.id,reason:'rigid-arm-chart',related:rows[i].lines});
-      const c=Math.cos(n.a.value), s=Math.sin(n.a.value), h=c*x+s*z;
+      assert(n.a.kind==='dim' && sine(n.a.value)>EPS,'E-SOLVE',{node:n.id,reason:'rigid-arm-chart',related:rows[i].lines});
+      const c=cosine(n.a.value), s=sine(n.a.value), h=c*x+s*z;
       plane([tx*h+ty*y,ty*h-tx*y,0],s*(target-tz*(c*z-s*x)));
     }
   }
-  if (n.a.kind === 'dim') plane(Z, Math.cos(n.a.value), n.a.value === PI ? 0 : Math.sin(n.a.value));
+  if (n.a.kind === 'dim') plane(Z, cosine(n.a.value), sine(n.a.value));
   if (n.b.kind === 'dim') {
     const b = n.b.value;
-    forward = [Math.cos(b), Math.sin(b), 0];
+    forward = [cosine(b), sine(b), 0];
     plane(cross(Z, forward), 0);
   }
   conflict(normals.length < 3 || Math.abs(norm(center)-1) <= TOL, 'no-unit-direction', { residual: Math.abs(norm(center)-1) });
@@ -168,7 +177,7 @@ function angularSpace(n, rows, frames, uncertain, hemisphere = null) {
   return { pick, center, normal: normals[0], dof: isolated ? 0 : Math.max(0, 2 - normals.length), branches, dependentRows };
 }
 
-const phaseDirection = (basis, phase) => world(basis, [Math.cos(phase), Math.sin(phase), 0]);
+const phaseDirection = (basis, phase) => world(basis, [cosine(phase), sine(phase), 0]);
 function writeDirection(n, d) {
   const [a, b] = anglesOf(d, n.b.value);
   if (n.a.kind === 'free') n.a = param(a);
@@ -280,7 +289,7 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
     radial:lengths.radial, equations:[
       ...doc.nodes.filter(n=>n.id && n.r.kind==='dim').map(n=>({kind:'length',line:n.id,value:n.r.value})),
       ...(doc.equalLengths??[]).map(lines=>({kind:'equal-length',lines})),
-      ...directionEquations(doc).map(({lines,angle})=>({kind:'dot',lines,value:Math.cos(angle)})),
+      ...directionEquations(doc).map(({lines,angle})=>({kind:'dot',lines,value:cosine(angle)})),
       ...doc.nodes.filter(n=>n.id && n.b.kind==='dim').map(n=>({kind:'meridian',line:n.id,parent:n.parent,value:n.b.value})),
       ...(doc.siblingDistances??[]).map(({points,value})=>({kind:'distance',lines:points,value,
         expression:'r[u]^2+r[v]^2-2*r[u]*r[v]*dot(u,v)=value^2'})),
@@ -561,14 +570,14 @@ function directionalRows(doc, nodes, prefer) {
         const v=world(relative(I,n.a.value,n.b.value),arm);
         const movingB = n.b.kind==='free' && (movingA || Math.hypot(v[0],v[1])>EPS);
         const [tx,ty,tz]=local(frames.get(n.parent),frames.get(side ? i : j)[2]);
-        const movableA=movingA && (!fixedRef || movingB || Math.hypot(tx*Math.cos(n.b.value)+ty*Math.sin(n.b.value),tz)>EPS);
+        const movableA=movingA && (!fixedRef || movingB || Math.hypot(tx*cosine(n.b.value)+ty*sine(n.b.value),tz)>EPS);
         const free=Number(movableA)+Number(movingB && (!fixedRef || Math.hypot(tx,ty)>EPS));
         if (free) {
           // When choosing the yielding side of this edit, exclude slots whose
           // entire reachable arc misses the requested value (not just its current tangent).
           let reachable = true;
           if (prefer && (source ?? row.lines).every((id,k)=>id===prefer.lines?.[k]) && free===1) {
-            const target=Math.cos(angle), c=Math.cos(n.b.value), s=Math.sin(n.b.value);
+            const target=cosine(angle), c=cosine(n.b.value), s=sine(n.b.value);
             if (movingB && !movableA) {
               reachable=Math.abs(target-v[2]*tz)<=Math.hypot(v[0],v[1])*Math.hypot(tx,ty)+TOL;
             } else if (n.b.kind==='dim') {
@@ -726,7 +735,7 @@ function evaluate(model, continuity, targets, prefer) {
       const f = localFrame.map(v => world(parent.f, v)), p = add(parent.p, mul(f[2], values[0]));
       assert(vector(p, 3), 'E-RANGE', { slot: 'position' });
       const axisFixed = spheres ? spheres.fixed.get(axis.axis) : space.dof === 0 && sources.every(e => e.n.parent===n.parent ? e.axisFixed : e.oriented && parent.oriented);
-      const oriented = parent.oriented && axisFixed && (Math.sin(a) > EPS || n.b.kind === 'dim');
+      const oriented = parent.oriented && axisFixed && (sine(a) > EPS || n.b.kind === 'dim');
       cache.set(n.id, { n, p, f, ref: { path: [...parent.ref.path, n.name] }, values, localFrame,
         axisFixed, oriented, fixedR, lengthGroup:length?.group, ...space, rels:worldRows ?? rels });
     }
@@ -929,8 +938,6 @@ const qNeg = a => [-a[0],a[1]];
 const qSquare = value => {const q=rational(value);return qMul(q,q);};
 const qDiv = (a,b) => {assert(b[0]!==0n,'E-INTERNAL',{reason:'zero-algebraic-pivot'});return rational(a[0]*b[1],a[1]*b[0]);};
 const qText = a => a[1]===1n ? String(a[0]) : `${a[0]}/${a[1]}`;
-const cosine = a => a===0 ? 1 : a===PI ? -1 : a===PI/2 ? 0 :
-  a===PI/3 ? .5 : a===2*PI/3 || a===PI-PI/3 ? -.5 : Math.cos(a);
 function affineNormalForm(equations) {
   const rows=equations.map(({terms,value})=>{
     const row=new Map();
@@ -1138,13 +1145,13 @@ function analyzeSpheres(doc, cache) {
   }
   // A polar chart can carry an unobservable frame phase. Do not report a pose
   // dimension across that singular chart unless its downstream phase is pinned.
-  for (const ids of groups.values()) if (ids.length>1 && ids.some(id=>id && Math.sin(cache.get(id).values[1])<=ANGLE && cache.get(id).n.b.kind!=='dim'))
+  for (const ids of groups.values()) if (ids.length>1 && ids.some(id=>id && sine(cache.get(id).values[1])<=ANGLE && cache.get(id).n.b.kind!=='dim'))
     issues.push({reason:'polar-boundary',refs:refs(ids)});
   const poses=new Map([[0,{fixed:true,frame:true}]]);
   for (const e of cache.values()) if (e.n.id) {
     const axisFixed=!!fixed.get(signed.get(e.n.id).axis), parent=poses.get(e.n.parent);
     poses.set(e.n.id,{fixed:parent.fixed && axisFixed && e.fixedR,
-      frame:parent.frame && axisFixed && (Math.sin(e.values[1])>ANGLE || e.n.b.kind==='dim')});
+      frame:parent.frame && axisFixed && (sine(e.values[1])>ANGLE || e.n.b.kind==='dim')});
   }
   const exact=!issues.length, dof=exact?lengthDof+angular:null, mobility=lengthDof+angular?'under':exact?'full':'undetermined';
   return {result:{state:redundant.length?'over':issues.length?'undetermined':mobility,mobility,dof,lengthDof,angularDof:exact?angular:null,redundant,issues},poses};
@@ -1266,7 +1273,7 @@ function directionFibres(program, cache) {
 function frameTreeFibres(doc, cache) {
   if(doc.pairs?.length || doc.siblingDistances?.length || doc.equalAngles?.length) return null;
   const bones=doc.nodes.filter(n=>n.id), roots=bones.filter(n=>!n.parent);
-  if(roots.length!==1 || bones.some(n=>n.parent && Math.sin(n.a.value)<=ANGLE)) return null;
+  if(roots.length!==1 || bones.some(n=>n.parent && sine(n.a.value)<=ANGLE)) return null;
   const root=roots[0], first=bones.filter(n=>n.parent===root.id);
   const clock=first.length && first.every(n=>n.b.kind==='free')?1:0;
   const dimensions=bones.filter(n=>n.parent).reduce((sum,n)=>sum+Number(n.a.kind==='free')+Number(n.b.kind==='free'),0)-clock;
@@ -1932,14 +1939,30 @@ function createWorkbench(initial) {
   function coordinates() {
     if (coordinateCache?.cache === cache) return coordinateCache.value;
     let first, root = {status:'undetermined',reason:'no-noncollinear-bones',frame:null};
+    // Reuse explicit direction rows and literal polar constructions. Do not
+    // infer a natural plane from the display residue of a parallel relation.
+    const axes=components();
+    for (const {lines,angle} of directionEquations(model)) if (pole(angle)) axes.join(...lines);
+    for (const e of cache.values()) if (e.n.id && pole(e.values[1])) axes.join(e.n.parent,e.n.id);
     for (const n of model.nodes.filter(n=>n.id).sort((a,b)=>a.id-b.id)) {
       const e=cache.get(n.id);
       if (!first) { first=e; continue; }
-      const normal=cross(first.f[2],e.f[2]);
-      if (norm(normal)<=EPS) continue;
-      const x=unit(first.f[2]), z=unit(normal);
-      root={status:'ready',frame:[x,cross(z,x),z],zeroLine:[cache.get(0).ref,first.ref],
-        source:[first.ref,e.ref]};
+      if (axes.find(first.n.id)===axes.find(n.id)) continue;
+      const u=unit(first.f[2]), v=unit(e.f[2]);
+      if (u.every((x,i)=>x===v[i]) || u.every((x,i)=>x===-v[i])) continue;
+      const normal=cross(u,v), sine=norm(normal);
+      // This is an evaluation-resolution guard, NOT an exact predicate on the
+      // original relations. Include accumulated frame construction depth. Below
+      // it, retain uncertainty; never assert collinearity or skip an earlier plane.
+      const resolution=8*Number.EPSILON*(first.ref.path.length+e.ref.path.length+1);
+      const source=[first.ref,e.ref], zeroLine=[cache.get(0).ref,first.ref];
+      if (sine<=resolution) {
+        root={status:'undetermined',reason:'plane-below-evaluation-resolution',frame:null,zeroLine,source,resolution};
+        break;
+      }
+      const z=unit(normal), y=unit(cross(z,u));
+      root={status:'ready',frame:[u,y,z],zeroLine,source,
+        conditioning:sine<=Math.sqrt(Number.EPSILON)?'sensitive':'regular'};
       break;
     }
     const value={positionSpace:'embedding',root};
@@ -1949,7 +1972,8 @@ function createWorkbench(initial) {
   bind('model.coordinates','query', [], 'Coordinates', coordinates);
   bind('model.rootFrame', 'query', [], 'Frame', () => {
     const {root}=coordinates();
-    assert(root.status==='ready','E-DEGENERATE',{kind:'root-pose'});
+    assert(root.status==='ready',root.reason==='plane-below-evaluation-resolution'?'E-SOLVE':'E-DEGENERATE',
+      {kind:'root-pose',reason:root.reason,...(root.source?{source:root.source,resolution:root.resolution}:{})});
     return root.frame;
   });
   session('tool.set', ['tool:Tool'], value => {

@@ -57,6 +57,36 @@ check(result.history.undo===1,'successful batch is one undo point after undo/red
 check(result.feedback.conflictConstraints>0,'incompatible relationship returns constraint equations without changing live model');
 await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
 check((await page.locator('#definition').innerText()).includes('全约束'),'UI renders the native build as fully constrained');
+// A second task-owned page exercises the numerical chart boundary independently.
+const rootPage=await context.newPage();
+rootPage.on('pageerror',e=>errors.push(String(e)));
+rootPage.on('request',r=>{if(/^https?:/.test(r.url()))remoteRequests.push(r.url());});
+await rootPage.goto('file:///D:/poge3d/Poge3D.html',{waitUntil:'domcontentloaded'});
+await rootPage.waitForFunction(()=>!!window.Poge3D?.agent);
+const rootChecks=await rootPage.evaluate(()=>{
+  const P=Poge3D,A=P.agent,O={path:[]},check=(v,m)=>{if(!v)throw Error(m);};
+  const run=(action,...args)=>{const r=P.run(action,...args);check(r.ok,JSON.stringify(r));return r.data;};
+  const steps=y=>[{action:'draw.start',args:[[1,0,0]]},{action:'draw.extend',args:[O,[2,y,0]]}];
+  A.describe();let observed=A.inspect();
+  const plan=A.preview(steps(1e-13),{detail:'full'});check(plan.ok,'narrow preview');
+  check(plan.data.snapshot.coordinates.root.status==='ready','narrow plane was discarded');
+  const applied=A.apply(steps(1e-13),{ifRevision:observed.revision});check(applied.ok,'narrow commit');
+  const narrow=A.inspect().state.coordinates.root;
+  check(narrow.conditioning==='sensitive' && narrow.frame[2][2]===1,'narrow frame feedback');
+  run('file.new');observed=A.inspect();
+  const unresolved=A.apply(steps(1e-16),{ifRevision:observed.revision});check(unresolved.ok,'tiny build');
+  run('draw.extend',O,[0,1,0]);const unknown=run('model.coordinates').root;
+  check(unknown.reason==='plane-below-evaluation-resolution' && unknown.frame===null,'unknown was guessed away');
+  check(JSON.stringify(unknown.source[1])===JSON.stringify(unresolved.data.steps[1].data),'later source replaced the first');
+  check(P.run('model.rootFrame').code==='E-SOLVE','unknown misreported as geometric degeneracy');
+  const revision=A.inspect().revision;run('model.coordinates');
+  check(A.inspect({since:revision}).mode==='unchanged','chart query mutated the model');
+  return {narrow,unknown};
+});
+await rootPage.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+check(rootChecks.narrow.status==='ready','browser retains a narrow natural plane with conditioning feedback');
+check(rootChecks.unknown.frame===null,'browser preserves an unresolved earlier candidate instead of inventing axes');
+await rootPage.close();
 check(errors.length===0,'no page runtime exceptions');
 check(remoteRequests.length===0,'standalone model makes no HTTP runtime requests');
-return {checks,errors,remoteRequests,result};
+return {checks,errors,remoteRequests,result,rootChecks};

@@ -35,7 +35,7 @@ const revision = observed.revision;
 
 - `mode:"snapshot"`：`state.points` 为路径引用、父点、位置和固定状态；`state.constraints` 是共享编译器原始关系的路径引用投影，`muscles` 仅给端点，不添加方程。
 - `state.definition`：全模型相对完全度摘要、冗余及未证明边界；`placement` 单列世界姿态。按点读取不把全局判定变成局部判定。
-- `state.coordinates`：明确 `positionSpace:"embedding"`；`root` 是初始折线派生的标架。未产生非共线自然平面时 `frame:null`，不假造世界 XYZ。现阶段动作位置仍用数值承载坐标，不能直接把根标架下的坐标当作输入。
+- `state.coordinates`：明确 `positionSpace:"embedding"`；`root` 是初始折线派生的标架。未产生非共线自然平面时 `frame:null`，不假造世界 XYZ。`root.conditioning` 的 `regular/sensitive` 只描述当前求值标架的敏感程度，不判定结构完全度；`reason:"plane-below-evaluation-resolution"` 表示更早候选尚不能可靠求值，不等于共线或无解，此时保留 `source/resolution`，不得跳选后面的平面。`model.rootFrame` 对此返回 `E-SOLVE`；没有自然平面则为 `E-DEGENERATE`。现阶段动作位置仍用数值承载坐标，不能直接把根标架下的坐标当作输入。
 - 关系中的 length.line / dot.lines / meridian.line / equal-angle.terms[].lines 均使用骨线引用；distance.lines 是从共同母点出发的两条骨线，value 为两子点间距。meridian.parent 是母点引用。旧档若包含根极角，方向基准会明确返回 `{t:"embedding-axis",axis:"z"}`，不能冒称用户定义的世界基轴，也不能当 BoneRef 传回。
 - `state.context`：视图、画布尺寸、选取、工具；仅屏幕输入需要依赖它。
 - `inspect({refs:[pointRef]})`：请求点、与其骨线直接关联的关系参与者及父点；只扩展一层，不递归搬回整图。`missing` 明确报告已不存在的引用。

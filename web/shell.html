@@ -104,6 +104,8 @@ Agent 原生操作流（P = window.Poge3D；完整说明见 Poge3D_Agent操作�
   失败 params.failedAt 定位步骤；默认仅回传冲突、步骤和诊断摘要；full 的 snapshot/document 是最后有效隔离状态，非现场。
   不重复请求 describe，不默认发日志/方程证明。describe({actions:[动作名]}) 可按名裁剪共享注册表。
   state.coordinates.positionSpace 当前仍为 embedding；派生 root 标架不等于求值器根已重构。禁止混用坐标。
+  root.conditioning 仅描述显示敏感度；plane-below-evaluation-resolution 保留原 source，不跳选后面的平面。
+  model.rootFrame 对求值未决返回 E-SOLVE，不把它当共线退化 E-DEGENERATE，也不据此判断全约束。
   来源 isolated-sandbox / live / live-commit 明确区分；committed 与 changed 分开。通知失败另报 W-LISTENER，不重做已提交动作。
 典型调用（P = window.Poge3D）：
   P.run("tool.set", "draw"); P.run("draw.start", [10,0,0]);
