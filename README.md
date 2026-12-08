@@ -49,7 +49,7 @@
 
 ## Agent 原生入口
 
-页面内入口为 `window.Poge3D.agent`，协议 `Poge3D.agent/1`。固定流程：
+页面内入口为 `window.Poge3D.agent`，协议 `Poge3D.agent/2`。固定流程：
 
 ```text
 describe → inspect → preview → apply(steps, {ifRevision}) → inspect
@@ -74,6 +74,8 @@ describe → inspect → preview → apply(steps, {ifRevision}) → inspect
   return {result, after: A.inspect()}; // 仍须核对实际端点和本次建模意图
 })();
 ```
+
+默认读取/预演/提交采用精简反馈；`inspect({refs,since})` 支持按需、增量读取，完整诊断显式用 `{detail:"full"}`。协议 /1 调用方若依赖 snapshot/document，需迁移到显式 full；`run/snapshot` 入口不变。
 
 位置为模型单位，角度传弧度；引用来自现场或前一步真实结果，不猜自动命名。版本过期须重新读取；失败先读反馈，不盲目重试。完整流程、错误恢复及浏览器接入见 [Agent 操作流](Poge3D_Agent操作流.md)。这不是已部署的 HTTP/MCP 服务，也不依赖特定 AI 供应商。
 
@@ -124,3 +126,7 @@ Copyright (C) 2026 KN-1998。项目采用 **GNU General Public License v3.0 or l
 单文件 HTML 内嵌许可声明和完整 GPL 文本，独立分发时仍保留许可。对应的首选修改源码及构建脚本位于本仓库；发行附件应与同一标签的源码一起提供。外部依赖仍遵循各自许可证。上述为使用提示，以英文 GPL 全文为准。
 
 参考 GNU 项目 GPLv3 文本与 [Blender 官方源码许可说明](https://github.com/blender/blender#license)：Blender 整体采用 GPLv3；本项目明确选择 v3 或后续版本。项目之间没有隶属或代码来源关系。
+
+## 本轮架构决定（2026-12-08）
+
+缓存递推精化与闲时提高数学精度按用户最新要求暂缓。CGAL 借鉴范围、根坐标架尚未贯通的边界及 RAG 分层设计见 [调研与接口精简记录](Poge3D_调研笔记.md)。不引入页面运行依赖或自动上传模型。

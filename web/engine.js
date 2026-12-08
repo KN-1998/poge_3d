@@ -16,7 +16,7 @@
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 // Agent API contract: see the header comment in the generated HTML (web/shell.html).
 // Native flow: agent.inspect() -> agent.preview(modelSteps) -> agent.apply(modelSteps,{ifRevision}).
-// Preview/apply return structured step, snapshot and diagnostics feedback; no mouse simulation.
+// Compact observations/receipts by default; detail:'full' explicitly requests debug state. No mouse simulation.
 // Relative geometry and the shared action registry. Frames use column vectors.
 const PI = Math.PI, TAU = 2 * PI, EPS = 1e-12, ANGLE = 1e-11;
 const X = [1, 0, 0], Y = [0, 1, 0], Z = [0, 0, 1], O = [0, 0, 0], I = [X, Y, Z];
@@ -50,7 +50,7 @@ const controls = () => ({ keys: { draw: 'l', muscle: 'm', select: 'v', fit: 'f',
   hit: { point: 7, touch: 14, segment: 6, marker: 5, drag: 4 } });
 const root = () => ({ id: 0, parent: null, name: 'O', label: 'O', issued: 0 });
 const FORMAT = 'Poge3D.skeleton/4', V3 = 'Poge3D.skeleton/3', V2 = 'Poge3D.skeleton/2', LEGACY = 'Poge3D.skeleton/1';
-const AGENT_PROTOCOL = 'Poge3D.agent/1';
+const AGENT_PROTOCOL = 'Poge3D.agent/2';
 const empty = () => ({ format: FORMAT, nextId: 1, nodes: [] });
 const front = () => ({ mode: '3d', frame: [X, Z, mul(Y, -1)], center: O, scale: 4, target: null });
 const param = (value, kind = 'free') => ({ kind, value });
@@ -1926,23 +1926,31 @@ function createWorkbench(initial) {
   bind('file.save', 'query', [], 'string', () => serialize(Object.fromEntries(
     ['format','nextId','nodes','seedFrame','pairs','equalLengths','siblingDistances','equalAngles','muscles']
       .filter(key=>model[key]!==undefined).map(key=>[key,model[key]])),null,2));
+  // The embedding is a numerical carrier, NOT the user's line-defined world frame.
+  // Do not feed this derived chart back into its own evaluation or reinterpret saved zero angles.
+  let coordinateCache;
+  function coordinates() {
+    if (coordinateCache?.cache === cache) return coordinateCache.value;
+    let first, root = {status:'undetermined',reason:'no-noncollinear-bones',frame:null};
+    for (const n of model.nodes.filter(n=>n.id).sort((a,b)=>a.id-b.id)) {
+      const e=cache.get(n.id);
+      if (!first) { first=e; continue; }
+      const normal=cross(first.f[2],e.f[2]);
+      if (norm(normal)<=EPS) continue;
+      const x=unit(first.f[2]), z=unit(normal);
+      root={status:'ready',frame:[x,cross(z,x),z],zeroLine:[cache.get(0).ref,first.ref],
+        source:[first.ref,e.ref]};
+      break;
+    }
+    const value={positionSpace:'embedding',root};
+    coordinateCache={cache,value};
+    return value;
+  }
+  bind('model.coordinates','query', [], 'Coordinates', coordinates);
   bind('model.rootFrame', 'query', [], 'Frame', () => {
-    function triad(first, second) {
-      if (norm(first) < EPS || norm(second) < EPS) return null;
-      const x = unit(first), normal = cross(x, unit(second));
-      if (norm(normal) <= EPS) return null;
-      const z = unit(normal);
-      return [x, cross(z, x), z];
-    }
-    // Node IDs are creation order, independent of dependency evaluation order.
-    let first;
-    for (const n of model.nodes) if (n.id) {
-      const e=cache.get(n.id), parent=cache.get(n.parent);
-      if (!n.parent && !first) { first=e; continue; }
-      const frame=triad(n.parent ? parent.f[2] : first.f[2], e.f[2]);
-      if (frame) return frame;
-    }
-    assert(false, 'E-DEGENERATE', { kind: 'root-pose' });
+    const {root}=coordinates();
+    assert(root.status==='ready','E-DEGENERATE',{kind:'root-pose'});
+    return root.frame;
   });
   session('tool.set', ['tool:Tool'], value => {
     assert(['bone', 'muscle', 'draw', 'select'].includes(value), 'E-PRECOND', { need: 'tool' });
@@ -2192,13 +2200,29 @@ function createWorkbench(initial) {
     assert(result.ok, 'E-INTERNAL', { reason: 'agent-diagnostics' });
     return { ...result.data, source, phase };
   }
-  function agentFailure(phase, code, params = {}, workbench, steps = []) {
+  const observations = new Map();
+  function agentOptions(options, allowed) {
+    assert(options && typeof options==='object' && !Array.isArray(options) &&
+      Object.keys(options).every(key=>allowed.includes(key)) &&
+      (options.detail===undefined || ['compact','full'].includes(options.detail)),
+      'E-PRECOND',{need:'agent-options'});
+    return options.detail==='full';
+  }
+  function definitionSummary(d) {
+    const {scope,state,mobility,dof,issues,redundant,solution,placement}=d;
+    const summarize=s=>s && {existence:s.existence,uniqueness:s.uniqueness};
+    return {scope,state,mobility,dof,issues,redundant,solution:summarize(solution),
+      placement:placement && {state:placement.state,mobility:placement.mobility,dof:placement.dof}};
+  }
+  function agentFailure(phase, code, params = {}, workbench, steps = [], full = false) {
     const live = !workbench, target = workbench ?? { api };
     return { ...failure({code,params}, {phase}), effects: [],
       data: { protocol: AGENT_PROTOCOL, phase, baseRevision: revision, currentRevision: revision,
         changed: false, committed: false, steps, ...(code === 'E-STALE' ? { retry: 'observe' } : {}),
-        document: target.api.run('file.save').data, snapshot: target.api.snapshot(),
-        diagnostics: agentDiagnostics(target, phase, live ? 'live' : 'isolated-sandbox') } };
+        ...(full ? {document:target.api.run('file.save').data,snapshot:target.api.snapshot(),
+          diagnostics:agentDiagnostics(target,phase,live?'live':'isolated-sandbox')} : {
+          diagnostics:{source:live?'live':'isolated-sandbox',phase,solver:{complete:false},
+            definition:definitionSummary(target.api.run('model.definition').data)}}) } };
   }
   function resolveAgentValue(value, outputs) {
     if (Array.isArray(value)) return value.map(item => resolveAgentValue(item, outputs));
@@ -2220,7 +2244,7 @@ function createWorkbench(initial) {
     }
     return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, resolveAgentValue(item, outputs)]));
   }
-  function prepareAgent(steps, phase) {
+  function prepareAgent(steps, phase, full) {
     assert(Array.isArray(steps), 'E-PRECOND', { need: 'agent-steps' });
     const fork = createWorkbench({ model, view, viewport, tool, selection, selectionScope, display, settings });
     const outputs = [], results = [];
@@ -2242,7 +2266,7 @@ function createWorkbench(initial) {
       } catch (error) { result = failure(error); }
       results.push({ index, action: step?.action ?? null, ...result });
       if (!result.ok) return { result: agentFailure(phase, result.code,
-        { ...result.params, failedAt: index }, fork, results) };
+        { ...result.params, failedAt: index }, fork, results, full) };
       outputs.push(result.data);
     }
     const prepared = fork.checkpoint();
@@ -2254,28 +2278,88 @@ function createWorkbench(initial) {
         moved: [...prepared.cache.values()].flatMap(e=>{
           const old=index.get(serialize(e.ref.path));
           return old && norm(sub(old.p,e.p))>EPS ? [{ref:e.ref,from:old.p,to:e.p}] : [];
-        })}), document: fork.api.run('file.save').data,
-      snapshot: fork.api.snapshot(), diagnostics: agentDiagnostics(fork, phase) } } };
+        })}), definition:definitionSummary(fork.api.run('model.definition').data),
+      ...(full && phase==='preview' ? {document:fork.api.run('file.save').data,snapshot:fork.api.snapshot(),
+        diagnostics:agentDiagnostics(fork,phase)} : {}) } } };
   }
-  function agentInspect() {
-    const snap = snapshot(), diagnostics = actions.get('model.diagnostics').run();
-    return structuredClone({ protocol: AGENT_PROTOCOL, revision, phase: 'observe', capabilities: api.actions(),
-      state: { ...snap, graph: actions.get('model.graph').run(), constraints: diagnostics.system,
-        normalForm: diagnostics.normalForm, solver: diagnostics.solver, events: diagnostics.events } });
+  function compactState(refs) {
+    const chosen=refs && new Set(refs.map(ref=>serialize(ref.path)));
+    const selected=new Set([...cache.values()].filter(e=>!chosen || chosen.has(serialize(e.ref.path))).map(e=>e.n.id));
+    const included=new Set(selected);
+    const line=id=>id ? [cache.get(cache.get(id).n.parent).ref,cache.get(id).ref] : {t:'embedding-axis',axis:'z'};
+    // Project the SAME compiled equations; no separate AI constraint compiler.
+    const projectEquation=value=>Array.isArray(value) ? value.map(projectEquation) :
+      value && typeof value==='object' ? Object.fromEntries(Object.entries(value).map(([key,v])=>
+        [key,key==='line'?line(v):key==='lines'?v.map(line):key==='parent'?cache.get(v).ref:projectEquation(v)])) : value;
+    const idsOf=value=>Array.isArray(value) ? value.flatMap(idsOf) : value && typeof value==='object' ?
+      Object.entries(value).flatMap(([key,v])=>key==='line'?[v]:key==='lines'?v:idsOf(v)) : [];
+    const constraints=cache.compiled.equations.filter(row=>!chosen || idsOf(row).some(id=>selected.has(id)));
+    const muscles=(model.muscles??[]).filter(ids=>!chosen || ids.some(id=>selected.has(id)));
+    for(const id of [...constraints.flatMap(idsOf),...muscles.flat()]) included.add(id);
+    for(const id of [...included]) if(id) included.add(cache.get(id).n.parent);
+    const {result,poses}=definition();
+    return {points:[...cache.values()].filter(e=>included.has(e.n.id)).map(e=>({ref:e.ref,label:e.n.label,
+        parent:e.n.parent===null?null:cache.get(e.n.parent).ref,position:e.p,
+        fixed:poses.get(e.n.id).fixed || result.mobility==='full',worldFixed:poses.get(e.n.id).fixed})),
+      constraints:constraints.map(projectEquation),muscles:muscles.map(ids=>({refs:ids.map(id=>cache.get(id).ref)})),
+      definition:definitionSummary(result),coordinates:coordinates(),solver:{complete:false},
+      missing:refs?.filter(ref=>!index.has(serialize(ref.path))) ?? [],
+      context:{view:{...view,target:cache.get(view.target)?.ref ?? null},viewport,selection,tool}};
   }
-  function agentPreview(steps) {
-    try { return prepareAgent(steps, 'preview').result; }
-    catch (error) { return agentFailure('preview', error.code ?? 'E-INTERNAL', error.params ?? {}); }
+  function observationDelta(before,after) {
+    const diff=(old,now,key)=>{
+      const a=new Map(old.map(v=>[key(v),v])), b=new Map(now.map(v=>[key(v),v]));
+      return {upsert:now.filter(v=>serialize(a.get(key(v)))!==serialize(v)),
+        remove:old.filter(v=>!b.has(key(v)))};
+    };
+    const points=diff(before.points,after.points,p=>serialize(p.ref.path));
+    points.remove=points.remove.map(p=>p.ref);
+    return {points,constraints:diff(before.constraints,after.constraints,serialize),
+      muscles:diff(before.muscles,after.muscles,serialize),
+      ...Object.fromEntries(['definition','coordinates','solver','missing','context']
+        .filter(key=>serialize(before[key])!==serialize(after[key])).map(key=>[key,after[key]]))};
+  }
+  function agentInspect(options = {}) {
+    try {
+      const full=agentOptions(options,['detail','refs','since']);
+      assert(!full || (options.refs===undefined && options.since===undefined),'E-PRECOND',{need:'compact-scope-or-delta'});
+      if(full) {
+        const snap=snapshot(), diagnostics=actions.get('model.diagnostics').run();
+        return structuredClone({protocol:AGENT_PROTOCOL,revision,phase:'observe',mode:'full',capabilities:api.actions(),
+          state:{...snap,graph:actions.get('model.graph').run(),constraints:diagnostics.system,
+            normalForm:diagnostics.normalForm,solver:diagnostics.solver,events:diagnostics.events}});
+      }
+      let refs=options.refs;
+      assert(refs===undefined || (Array.isArray(refs) && refs.every(ref=>ref && Array.isArray(ref.path) &&
+        Object.keys(ref).every(key=>key==='path') && ref.path.every(part=>typeof part==='string'))),
+        'E-PRECOND',{need:'point-refs'});
+      assert(options.since===undefined || (Number.isInteger(options.since) && options.since>=0),
+        'E-PRECOND',{need:'observed-revision'});
+      if(refs) refs=[...new Set(refs.map(ref=>serialize(ref.path)))].sort().map(path=>({path:JSON.parse(path)}));
+      const scope=refs===undefined ? '*' : serialize(refs);
+      const key=serialize([revision,scope]), previous=observations.get(serialize([options.since,scope]));
+      const current=observations.get(key) ?? structuredClone(compactState(refs));
+      observations.delete(key); observations.set(key,current);
+      while(observations.size>8) observations.delete(observations.keys().next().value);
+      const base={protocol:AGENT_PROTOCOL,revision,phase:'observe'};
+      if(previous && options.since===revision) return {...base,mode:'unchanged'};
+      return structuredClone(previous ? {...base,mode:'delta',baseRevision:options.since,delta:observationDelta(previous,current)} :
+        {...base,mode:'snapshot',...(options.since!==undefined?{reset:'baseline-unavailable'}:{}),state:current});
+    } catch(error) { return failure(error,{phase:'observe'}); }
+  }
+  function agentPreview(steps, options = {}) {
+    let full=false;
+    try { full=agentOptions(options,['detail']); return prepareAgent(steps,'preview',full).result; }
+    catch(error) { return agentFailure('preview',error.code ?? 'E-INTERNAL',error.params ?? {},undefined,[],full); }
   }
   function agentApply(steps, options = {}) {
-    let prepared;
+    let prepared, full=false;
     try {
-      assert(options && typeof options === 'object' && !Array.isArray(options) &&
-        Object.keys(options).every(key=>key==='ifRevision'), 'E-PRECOND', { need: 'agent-options' });
+      full=agentOptions(options,['ifRevision','detail']);
       if (options.ifRevision !== undefined) assert(options.ifRevision === revision, 'E-STALE',
         { expected: revision, received: options.ifRevision });
-      prepared = prepareAgent(steps, 'apply');
-    } catch (error) { return agentFailure('apply', error.code ?? 'E-INTERNAL', error.params ?? {}); }
+      prepared = prepareAgent(steps, 'apply', full);
+    } catch (error) { return agentFailure('apply', error.code ?? 'E-INTERNAL', error.params ?? {},undefined,[],full); }
     const { result } = prepared;
     if (!result.ok) return result;
     const changed = result.data.changed;
@@ -2286,53 +2370,67 @@ function createWorkbench(initial) {
     journal.push({ sequence: ++sequence, action: 'agent.apply', args: [{ count: steps.length }], ok: true });
     if (journal.length > 64) journal.shift();
     const response = { ok: true, effects: changed ? ['model', 'cache'] : [], data: {
-      ...result.data, phase: 'commit', revision, changed, committed: true, snapshot: snapshot(),
-      diagnostics: agentDiagnostics({ api }, 'commit', 'live-commit') } };
+      ...result.data, phase:'commit', revision, changed, committed:true,
+      ...(full ? {document:actions.get('file.save').run(),snapshot:snapshot(),diagnostics:agentDiagnostics({api},'commit','live-commit')} : {}) } };
     if (changed) {
       const failures=notify(response.effects);
       if (failures.length) response.notifications=failures;
     }
     return response;
   }
-  const agent = Object.freeze({ describe: () => ({
-    protocol: AGENT_PROTOCOL, workflow: ['describe','inspect','preview','apply','inspect'],
-    revision: 'Opaque token covering model, history, view, viewport, selection, tool, settings and display. Read; never predict.',
-    units: {angle:'radian',position:'model-unit',screen:'CSS-pixel, canvas top-left'},
-    transaction: {steps:'[{action,args}]',reference:'{$from: previous step index | "last", path?: [own keys]}',
-      options:'{ifRevision: observed.revision}',atomic:true,undo:'one point per changed batch',tool:'bone drawing independent of UI tool',
-      feedback:'data.steps + snapshot + diagnostics; success also includes changes.added/removed/moved',
-      failure:'Live state unchanged; data contains the last valid isolated state, not the rejected candidate.'},
-    types: {
-      PointRef:'{path: string[]}; origin: {path:[]}; use returned paths, not display labels or IDs',
-      BoneRef:'[parent PointRef, child PointRef]; existing directed bone only',
-      LineRef:'[PointRef, PointRef]; existing bone or muscle (query only for muscles)',
-      AngleRef:'BoneRef | {t:"guide",ref:PointRef}; guide must be visible in current base view',
-      Position:'[finite x, finite y, finite z]',Pixel:'[finite x, finite y]',
-      ScreenPoint:'{at:Pixel}; plane through parent, parallel to screen',ScreenStroke:'{from:Pixel,at:Pixel}; first bone on empty model',
-      PointRefs:'PointRef[]; non-empty',Selectable:'{t:"point"|"segment"|"muscle"|"guide",ref:appropriate ref} | {t:"marker",id:string}',
-      Length:'finite number >= 1e-12',Radians:'finite radians; two-line included angle 0..PI; zero/dihedral wraps modulo 2PI',
-      DrawPlane:'"screen" (default) | "base" | "zero"; explicit base/zero require endpoint on that plane',
-      ParallelSide:'"same" | "opposite"; explicit choice required',Slot:'"r" (length) | "a" (parent direction) | "b" (zero angle)',
-      TranslationResult:'{targets:PointRef[],delta:Position}',TranslateScope:'"exact" (default) | "subtree"',
-      MoveScope:'"exact" | "follow" | "subtree"; translate defaults exact; move defaults follow for one root, otherwise exact',
-      RigidMoveOptions:'{objective:"sum-squared-displacement"}; explicit opt-in; only certified unrestricted rigid rotation fibre',
-      MoveOptions:'{scope?:MoveScope,anchor?:PointRef}; anchor must be in targets',Tool:'"bone" | "muscle" | "select"; "draw" is bone alias',
-      ScreenRect:'{x0:number,y0:number,x1:number,y1:number}',OrbitDelta:'{dyaw:Radians,dpitch:Radians}',PanDelta:'{dx:number,dy:number}',
-      PositiveNumber:'finite number > 0',Label:'non-empty sibling-unique string, trimmed; cannot rename origin',
-      SettingsPatch:'{keys?:partial snapshot.settings.keys,hit?:partial snapshot.settings.hit}',
-      Frame:'[Position,Position,Position]; column vectors',Document:'Poge3D.skeleton/4 JSON document from file.save',
-      DimensionResult:'{ref:BoneRef,slot:Slot}',AngleResult:'{kind:string}',RemovedAngleResult:'{lines:AngleRef[]}',
-      MuscleResult:'{points:PointRef[]}',DistanceResult:'{points:PointRef[],value:Length}',
-      AngleEqualityResult:'{terms:[{lines:BoneRef[],sign:1|-1}]}; signed cosine equality',
-      AngleInfo:'{kind:string,value:Radians,constrained:boolean}',ModelPreview:'{data,changed,moved,nodeCount,definition,warning?}',
-      Definition:'snapshot.definition; relative-structure separate from placement; dof:null is not zero',
-      Graph:'model.graph; bone tree + muscle chords, cycleRank is not rigidity',
-      RigidMoveResult:'{point,position,certificate}; analytic lower bound on the explicitly certified rotation fibre',
-      ConstraintNormalForm:'model.normalForm; exact finite-coefficient affine Gram row space plus explicit residual/realization obligations, not universal equivalence',
-      Constraint:'typed original relation, not temporary evaluated angle',Diagnostics:'model.diagnostics; system/equations/solver/events',
-      LineInfo:'{kind,points,vector,length,drivingConstraints,expression}'
-    }, actions: api.actions()
-  }), inspect: agentInspect, preview: agentPreview, apply: agentApply });
+  function agentDescribe(options = {}) {
+    try {
+      assert(options && typeof options==='object' && !Array.isArray(options) &&
+        Object.keys(options).every(key=>key==='actions') && (options.actions===undefined ||
+        (Array.isArray(options.actions) && options.actions.every(name=>typeof name==='string' && actions.has(name)))),
+        'E-PRECOND',{need:'registered-action-names'});
+      const description={
+        protocol: AGENT_PROTOCOL, workflow: ['describe','inspect','preview','apply','inspect'],
+        revision: 'Opaque token covering model, history, view, viewport, selection, tool, settings and display. Read; never predict.',
+        units: {angle:'radian',position:'model-unit',screen:'CSS-pixel, canvas top-left'},
+        transaction: {steps:'[{action,args}]',reference:'{$from: previous step index | "last", path?: [own keys]}',
+          options:'{ifRevision: observed.revision, detail?:"compact"|"full"}',atomic:true,undo:'one point per changed batch',tool:'bone drawing independent of UI tool',
+          feedback:'Compact by default: steps + changes + definition; detail:full adds document/snapshot/diagnostics',
+          observation:'inspect({refs?,since?}); snapshot | delta | unchanged; keep the same refs scope; reset means replace cached state',
+          retrieval:'describe once; filter actions by exact names; retrieve live geometry by refs, never from historical vectors',
+          failure:'Live unchanged; diagnostics.source identifies last valid isolated/live facts. Full state only on detail:full, never the rejected candidate.'},
+        types: {
+          PointRef:'{path: string[]}; origin: {path:[]}; use returned paths, not display labels or IDs',
+          BoneRef:'[parent PointRef, child PointRef]; existing directed bone only',
+          LineRef:'[PointRef, PointRef]; existing bone or muscle (query only for muscles)',
+          AngleRef:'BoneRef | {t:"guide",ref:PointRef}; guide must be visible in current base view',
+          Position:'[finite x, finite y, finite z] in the same embedding as points.position; not root-chart coordinates',Pixel:'[finite x, finite y]',
+          ScreenPoint:'{at:Pixel}; plane through parent, parallel to screen',ScreenStroke:'{from:Pixel,at:Pixel}; first bone on empty model',
+          PointRefs:'PointRef[]; non-empty',Selectable:'{t:"point"|"segment"|"muscle"|"guide",ref:appropriate ref} | {t:"marker",id:string}',
+          Length:'finite number >= 1e-12',Radians:'finite radians; two-line included angle 0..PI; zero/dihedral wraps modulo 2PI',
+          DrawPlane:'"screen" (default) | "base" | "zero"; explicit base/zero require endpoint on that plane',
+          ParallelSide:'"same" | "opposite"; explicit choice required',Slot:'"r" (length) | "a" (parent direction) | "b" (zero angle)',
+          TranslationResult:'{targets:PointRef[],delta:Position}',TranslateScope:'"exact" (default) | "subtree"',
+          MoveScope:'"exact" | "follow" | "subtree"; translate defaults exact; move defaults follow for one root, otherwise exact',
+          RigidMoveOptions:'{objective:"sum-squared-displacement"}; explicit opt-in; only certified unrestricted rigid rotation fibre',
+          MoveOptions:'{scope?:MoveScope,anchor?:PointRef}; anchor must be in targets',Tool:'"bone" | "muscle" | "select"; "draw" is bone alias',
+          ScreenRect:'{x0:number,y0:number,x1:number,y1:number}',OrbitDelta:'{dyaw:Radians,dpitch:Radians}',PanDelta:'{dx:number,dy:number}',
+          PositiveNumber:'finite number > 0',Label:'non-empty sibling-unique string, trimmed; cannot rename origin',
+          SettingsPatch:'{keys?:partial snapshot.settings.keys,hit?:partial snapshot.settings.hit}',
+          Coordinates:'{positionSpace:embedding,root:{status,frame,zeroLine?,source?}}; derived root chart, not a replacement solver root',
+          Frame:'[Position,Position,Position]; column vectors',Document:'Poge3D.skeleton/4 JSON document from file.save',
+          DimensionResult:'{ref:BoneRef,slot:Slot}',AngleResult:'{kind:string}',RemovedAngleResult:'{lines:AngleRef[]}',
+          MuscleResult:'{points:PointRef[]}',DistanceResult:'{points:PointRef[],value:Length}',
+          AngleEqualityResult:'{terms:[{lines:BoneRef[],sign:1|-1}]}; signed cosine equality',
+          AngleInfo:'{kind:string,value:Radians,constrained:boolean}',ModelPreview:'{data,changed,moved,nodeCount,definition,warning?}',
+          Definition:'snapshot.definition; relative-structure separate from placement; dof:null is not zero',
+          Graph:'model.graph; bone tree + muscle chords, cycleRank is not rigidity',
+          RigidMoveResult:'{point,position,certificate}; analytic lower bound on the explicitly certified rotation fibre',
+          ConstraintNormalForm:'model.normalForm; exact finite-coefficient affine Gram row space plus explicit residual/realization obligations, not universal equivalence',
+          Constraint:'typed original relation, not temporary evaluated angle',Diagnostics:'model.diagnostics; system/equations/solver/events',
+          LineInfo:'{kind,points,vector,length,drivingConstraints,expression}'
+        }, actions: api.actions()
+      };
+      if(options.actions) description.actions=Object.fromEntries(options.actions.map(name=>[name,description.actions[name]]));
+      return description;
+    } catch(error) { return failure(error,{phase:'describe'}); }
+  }
+  const agent=Object.freeze({describe:agentDescribe,inspect:agentInspect,preview:agentPreview,apply:agentApply});
 
   function snapshot() {
     const {result,poses}=definition();
@@ -2365,7 +2463,7 @@ function createWorkbench(initial) {
       const lines=t.lines.map(id=>segRef(cache.get(id)));
       return {lines,sign:t.sign,remove:{action:'rel.detachAngle',args:lines}};
     }),...(g.zero?{zero:true}:{})}));
-    return structuredClone({ points, relations, muscles, siblingDistances, angleEqualities, definition:result, baseLength: cache.get(1)?.n.r.kind === 'dim' ? cache.get(1).n.r.value : null,
+    return structuredClone({ points, relations, muscles, siblingDistances, angleEqualities, coordinates:coordinates(), definition:result, baseLength: cache.get(1)?.n.r.kind === 'dim' ? cache.get(1).n.r.value : null,
       view: { ...view, target: cache.get(view.target)?.ref ?? null }, display, selection, selectionScope, tool, settings,
       history: { undo: undo.length, redo: redo.length }, viewport });
   }

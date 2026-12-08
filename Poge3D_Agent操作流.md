@@ -1,6 +1,6 @@
 # Poge3D Agent 原生操作流
 
-协议：`Poge3D.agent/1` · 入口：`window.Poge3D.agent`
+协议：`Poge3D.agent/2` · 入口：`window.Poge3D.agent`
 
 目标：不猜画布、不模拟选取、不修改内部对象；用明确的目标和关系快速建模。人和 Agent 使用同一动作注册表、约束编译和求解路径，不维护另一套 AI 求解器。
 
@@ -10,7 +10,7 @@
 
 ### 0. 首次接入：发现接口
 
-`Poge3D.agent.describe()` 返回协议、工作流、单位、引用语法、类型说明及全部动作。`actions` 与 `Poge3D.actions()` 来自同一注册表，不是手写的另一份能力列表：
+`Poge3D.agent.describe()` 首次接入时读取并缓存；也可用 `describe({actions:["draw.extend","dim.setAngle"]})` 只取所需动作签名。不带 actions 筛选时返回协议、工作流、单位、引用语法、类型说明及全部动作。`actions` 与 `Poge3D.actions()` 来自同一注册表，不是手写的另一份能力列表：
 
 ```js
 const contract = Poge3D.agent.describe();
@@ -31,13 +31,18 @@ const observed = Poge3D.agent.inspect();
 const revision = observed.revision;
 ```
 
-- `state.points`：路径引用、父子关系、位置、局部参数及固定状态。
-- `state.relations / siblingDistances / angleEqualities / muscles`：现有关系和可用的移除动作。
-- `state.definition`：相对完全度、活动量、冗余与未证明边界；世界姿态另在 `placement`。
-- `state.constraints`：编译后的原始类型化关系，不是临时数值方向行。
-- `state.normalForm`：仿射 Gram 规范式和未消去义务；仅比较 `affine`，不要用其 rank 判断刚性。
-- `state.graph / solver / events`：拓扑、能力边界及最近动作日志。
-- `capabilities[action].batchable`：是否允许放进事务。不能只看 `type:model`，文件新建/打开明确排除。
+默认是精简协议，不附带能力表、存档、界面快照、规范式或日志：
+
+- `mode:"snapshot"`：`state.points` 为路径引用、父点、位置和固定状态；`state.constraints` 是共享编译器原始关系的路径引用投影，`muscles` 仅给端点，不添加方程。
+- `state.definition`：全模型相对完全度摘要、冗余及未证明边界；`placement` 单列世界姿态。按点读取不把全局判定变成局部判定。
+- `state.coordinates`：明确 `positionSpace:"embedding"`；`root` 是初始折线派生的标架。未产生非共线自然平面时 `frame:null`，不假造世界 XYZ。现阶段动作位置仍用数值承载坐标，不能直接把根标架下的坐标当作输入。
+- 关系中的 length.line / dot.lines / meridian.line / equal-angle.terms[].lines 均使用骨线引用；distance.lines 是从共同母点出发的两条骨线，value 为两子点间距。meridian.parent 是母点引用。旧档若包含根极角，方向基准会明确返回 `{t:"embedding-axis",axis:"z"}`，不能冒称用户定义的世界基轴，也不能当 BoneRef 传回。
+- `state.context`：视图、画布尺寸、选取、工具；仅屏幕输入需要依赖它。
+- `inspect({refs:[pointRef]})`：请求点、与其骨线直接关联的关系参与者及父点；只扩展一层，不递归搬回整图。`missing` 明确报告已不存在的引用。
+- `inspect({since:previous.revision,refs:原来的范围})`：`mode:"unchanged"` 不重传数据；`mode:"delta"` 返回增量。points 的 `upsert` 按 ref 替换/加入、`remove` 是删除引用；constraints/muscles 按完整对象匹配删除后加入。其他字段只在变化时整体替换。数组顺序不作为语义。
+- 增量基线按版本+规范化 refs 范围保存，内存最多 8 份；基线丢失、范围变化时返回 `mode:"snapshot",reset:"baseline-unavailable"`，必须整体替换本地缓存，不能当作增量。跨页面不能复用版本；接入新页先完整读取。
+- 需要调试时显式 `inspect({detail:"full"})`，或按需 `run("model.normalForm")`、`run("model.graph")`、`run("model.diagnostics")`。full 不接受 refs/since。
+- 能力及 batchable 从首次 `describe().actions` 读取，不再每次 inspect 重发。
 
 返回值都是副本，修改它不会写入模型。`revision` 是不透明现场版本：模型、撤销/重做，以及相机、画布尺寸、选取、工具、显示、设置的实际变化都会使旧版本失效。**读取它，不要预测或手动递增。** 查询和无变化动作不递增。
 
@@ -62,7 +67,7 @@ const plan = Poge3D.agent.preview(steps);
 预演复制当前模型和屏幕上下文，逐步走生产动作。现场模型、视图、选取和撤销栈不变。先检查 `ok`，再检查：
 
 - `data.steps`：每一步的 `ok/data/effects/info?/warning?`，失败包括 `code/params`；
-- `data.snapshot / diagnostics`：最后有效状态及原式、完全度、冗余、未证明边界；
+- `data.definition`：最后有效状态的完全度摘要；只有 `preview(steps,{detail:"full"})` 才附带 document/snapshot/diagnostics。需要检查新点位置时可用 full 预演，或提交后增量读取；既有点实际移动位置在 changes 中。
 - 成功时 `data.changes.added/removed/moved`：实际增删点和移动点的原/新坐标；这只是事实报告，不是全局最小移动证明；
 - `data.changed`：是否改变模型；`data.committed` 此时为 false。
 
@@ -73,12 +78,12 @@ const plan = Poge3D.agent.preview(steps);
 ```js
 const committed = Poge3D.agent.apply(steps, {ifRevision: revision});
 if (!committed.ok) return committed;
-const after = Poge3D.agent.inspect();
+const after = Poge3D.agent.inspect({since: revision}); // 合并增量；有 reset 则整体替换
 ```
 
 提交重新在隔离副本执行整个计划；全部成功才安装已验证状态，不再存档、解析并重求解一遍。一批有变化的动作只有一个撤销点；净无变化不清除重做、不增加撤销点或版本。必须用 `ifRevision` 才有过期保护，不带它是显式无条件提交，不推荐 Agent 使用。
 
-成功结果 `phase:commit`、`committed:true`，诊断来源为 `live-commit`。核对 `after.revision === committed.data.revision` 及最终模型；若又有其他动作，重新读取，不相信旧回执。界面通知失败单独列为 `notifications:[{code:"W-LISTENER",message}]`，不会把已提交成功伪装成失败；此时不要重试建模，应检查显示并重读现场。
+成功结果 `phase:commit`、`committed:true`；默认只有步骤回执、changes 和完全度摘要。显式 `{ifRevision,detail:"full"}` 才附加存档/快照和 `live-commit` 诊断。核对 `after.revision === committed.data.revision` 及最终模型；若又有其他动作，重新读取，不相信旧回执。界面通知失败单独列为 `notifications:[{code:"W-LISTENER",message}]`，不会把已提交成功伪装成失败；此时不要重试建模，应检查显示并重读现场。
 
 ### 5. 按原因恢复，不盲目重试
 
@@ -92,7 +97,7 @@ const after = Poge3D.agent.inspect();
 | `dof:null / state:undetermined` | 尚未证明，不能当成零自由度。 |
 | `state:over` | 存在已证明冗余；不等于内部完全稳定，也不等于无解。 |
 
-失败时 `params.failedAt` 是失败步骤下标。`data.snapshot/document/diagnostics` 描述**最后有效隔离状态**，不是现场，也不是被拒绝候选的可行性证明。失败计划不必撤销现场。来源为 `isolated-sandbox`；版本错误或整组格式错误的反馈来源为 `live`。
+失败时 `params.failedAt` 是失败步骤下标；默认保留 code、冲突 params、每步回执、未提交标记和诊断来源/完全度摘要，不附带日志或整份文档。显式 full 时的 `data.snapshot/document/diagnostics` 描述**最后有效隔离状态**，不是现场，也不是被拒绝候选的可行性证明。失败计划不必撤销现场。来源为 `isolated-sandbox`；版本错误或整组格式错误的反馈来源为 `live`。
 
 ## 二、可以直接运行的完整例子
 
@@ -116,7 +121,7 @@ const steps = [
 ];
 const preview = A.preview(steps);
 if (!preview.ok) return preview;
-if (preview.data.snapshot.definition.dof !== 0) return preview; // 本例要求相对全约束
+if (preview.data.definition.dof !== 0) return preview; // 本例要求相对全约束
 const committed = A.apply(steps, {ifRevision: before.revision});
 if (!committed.ok) return committed;
 return {committed, after: A.inspect()};
@@ -147,7 +152,7 @@ return await page.evaluate(() => window.Poge3D.agent.inspect());
 
 ## 五、整块关系与有证最小移动
 
-`Poge3D.run("model.normalForm").data`（也在 `inspect().state.normalForm`）返回：
+`Poge3D.run("model.normalForm").data`（也在 `inspect({detail:"full"}).state.normalForm`）返回：
 
 - `affine`：以 `Gᵢⱼ = boneᵢ · boneⱼ` 为共同坐标，长度、等长、兄弟距离及可线性化夹角合并到精确有理行最简式。只在**相同线标签及有限系数的同一仿射行空间**内唯一；不承诺换标签、所有三角恒等式或一般非线性几何等价。
 - `residuals`：未线性化的角度乘积、等角乘积、移动母架零位角。空数组也不等于已完成几何实现：Gram 半正定、秩≤3、正长度及定向/分支条件仍在 `realization` 中。

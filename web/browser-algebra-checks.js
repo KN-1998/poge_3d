@@ -2,7 +2,7 @@
 const errors=[];
 page.on('pageerror',e=>errors.push(String(e)));
 await page.goto('file:///D:/poge3d/Poge3D.html',{waitUntil:'domcontentloaded'});
-await page.evaluate(()=>{document.title='Poge algebra 20261128 isolated verification';});
+await page.evaluate(()=>{document.title='Poge algebra 20261208 isolated verification';});
 const result=await page.evaluate(()=>{
   const P=Poge3D,A=P.agent,checks=[];
   const check=(value,label)=>{if(!value)throw Error(label);checks.push(label);};
@@ -19,7 +19,7 @@ const result=await page.evaluate(()=>{
   const saved=run('file.save'),history=JSON.stringify(s.history),revision=A.inspect().revision;
   check(!P.run('edit.move',[b],[0,6,0],{scope:'follow'}).ok,'infeasible radius rejects');
   check(run('file.save')===saved && JSON.stringify(P.snapshot().history)===history && A.inspect().revision===revision,'rejection is atomic');
-  check(A.inspect().state.normalForm.affine.arithmetic==='rational-finite-coefficients','inspect native serializable normal form');
+  check(run('model.normalForm').affine.arithmetic==='rational-finite-coefficients','inspect native serializable normal form');
   run('rel.equalLength',la,lb);
   check(P.snapshot().definition.dof===0,'distance plus equal right legs fixes common scale');
   const r=5/Math.sqrt(2),intent=[0,0,r],options={objective:'sum-squared-displacement'};
@@ -32,7 +32,9 @@ const result=await page.evaluate(()=>{
   check(Math.abs(measured-cert.lowerBound)<1e-7,'measured energy meets analytic lower bound');
   check(s.points.filter(p=>p.parent).every(p=>p.fixed),'all constrained line flags remain full');
   check(Math.hypot(...point(a).position.map((x,i)=>x-intent[i]))<1e-8,'rigid target achieved');
-  run('history.undo');check(run('file.save')!==committed.data.document,'one-step undo');run('history.redo');
+  const committedDocument=run('file.save');
+  run('history.undo');check(run('file.save')!==committedDocument,'one-step undo');run('history.redo');
+  check(run('file.save')===committedDocument,'one-step redo restores exact document');
   return {checks,certificate:cert,definition:P.snapshot().definition,normalForm:P.run('model.normalForm').data.affine,
     pointCount:P.snapshot().points.length};
 });

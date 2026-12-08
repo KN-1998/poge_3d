@@ -266,9 +266,10 @@ function drawScene() {
     ctx.fillStyle = '#6eb7c12e'; ctx.fillRect(a[0], a[1], b[0] - a[0], b[1] - a[1]);
     stroke([a, [b[0], a[1]], b, [a[0], b[1]], a], '#298298', 1, [4, 2]);
   }
-  // Orientation cue uses the same projection as the geometry.
+  // Only show the line-derived world chart. Before its first natural plane, no invented XYZ.
   const anchor = [34, h-32], origin = project(O);
-  for (const [label, axis, color] of [['X', X, '#a45a51'], ['Y', Y, '#4e7757'], ['Z', Z, '#5176a2']]) {
+  for (const [i, [label, color]] of (state.coordinates.root.frame ? [['X','#a45a51'],['Y','#4e7757'],['Z','#5176a2']] : []).entries()) {
+    const axis=state.coordinates.root.frame[i];
     const d = sub(project(axis), origin).slice(0, 2);
     if (norm(d) < state.view.scale * .15) continue;
     const end = add(anchor, mul(d, 19 / state.view.scale));
