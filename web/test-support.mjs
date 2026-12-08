@@ -55,7 +55,7 @@ export function geometry(api) {
     }
   }
   for(const {lines,angle} of doc.pairs??[]) near(dot(...lines.map(id=>vectors.get(id))),Math.cos(angle),'pair angle');
-  for(const {points:ids,value} of doc.siblingDistances??[]) near(norm(sub(...ids.map(id=>point(id).position))),value,'sibling distance');
+  for(const {points:ids,value} of doc.distances??[]) near(norm(sub(...ids.map(id=>point(id).position))),value,'endpoint distance');
   for(const group of doc.equalAngles??[]) {
     const cosine=t=>t.sign*dot(...t.lines.map(id=>vectors.get(id)));
     for(const t of group.terms) near(cosine(t),cosine(group.terms[0]),'equal angle expression');

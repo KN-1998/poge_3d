@@ -39,6 +39,12 @@ const errors = {
 const constraintNames = { length: '长度', fold: '母子折角', zero: '零位线角', sibling: '兄弟夹角', space: '空间夹角' };
 const definitionNames = {empty:'空骨架', under:'不完全约束', full:'全约束', over:'过定义（冗余）', undetermined:'约束待判'};
 const conflictReasons = {
+  'inconsistent-endpoint-distance':'端点距离与已确定的骨路径方程矛盾',
+  'path-length-bounds':'端点距离超出骨路径总长度允许的范围',
+  'unreduced-endpoint-distance-block':'端点距离块尚不能归约到已支持的解析求解域',
+  'dependent-endpoint-distance':'端点距离与已有方程线性相关',
+  'gram-dot-outside-unit-interval':'端点距离要求的方向内积超出可实现范围',
+  'unresolved-gram-pole':'近共线系数的精度不足以证明平行或反向',
   'distance-implied-by-lengths-and-angle':'距离已由定长和夹角确定',
   'equal-angle-fixed-values':'等角关系已由相同的定值角确定',
   'triangle-inequality':'距离不满足两臂长度的三角不等式',
@@ -78,7 +84,7 @@ function conflictText(result) {
     if (p.reason === 'fixed-length') notes.push(`目标距离 ${format(p.required)}，固定长度 ${format(p.available)}`);
     const constraints = p.constraints?.filter(c => c.kind !== 'length' || ['fixed-length', 'no-local-freedom','unequal-fixed-lengths','unequal-target-lengths'].includes(p.reason));
     if (constraints?.length) notes.push('相关尺寸：' + constraints.map(c => {
-      if (c.kind==='siblingDistance') return `兄弟距离（${c.refs.map(refPath).join('、')}） ${format(c.value)}`;
+      if (c.kind==='siblingDistance' || c.kind==='endpointDistance') return `端点距离（${c.refs.map(refPath).join('、')}） ${format(c.value)}`;
       if (c.kind==='equalAngle') return `等角（${c.terms.map(t=>t.refs.map(refPath).join('–')).join(' = ')}）`;
       if (c.kind==='equalLength') return `等长（${c.refs.map(refPath).join('、')}）`;
       const refs = c.base ? `${refPath(c.ref)}–${refPath(c.base)}` : refPath(c.ref);
@@ -135,6 +141,7 @@ function markerShape(a, b) {
   return [add(origin.slice(0, 2), u), add(add(origin.slice(0, 2), u), v), add(origin.slice(0, 2), v)];
 }
 
+const distanceFor=refs=>state.distances.find(r=>r.points.every(p=>refs.some(q=>same(p,q))));
 const degrees = v => format(v * 180 / PI) + '°';
 function drawDimensions(ordered) {
   let ink = '#50626c';
@@ -167,6 +174,10 @@ function drawDimensions(ordered) {
       const at = project(add(parent.position, mul(add(mul(x, Math.cos(b.value/2)), mul(y, Math.sin(b.value/2))), 39/state.view.scale)));
       label(`零 ${degrees(b.value)}`, at);
     }
+  }
+  for(const r of state.distances) {
+    const [a,b]=r.points.map(getPoint), from=project(a.position), to=project(b.position), mid=mul(add(from,to),.5);
+    ink=accents(a.ref,b.ref);stroke([from,to],ink,.7,[3,4]);label(`距 ${format(r.value)}`,[mid[0]+10,mid[1]-10]);
   }
   const offsets=new Map(), badges=new Map();
   for (const rel of state.relations) {
@@ -378,7 +389,10 @@ function renderPanels() {
   dims.replaceChildren();
   const muscle=state.selection.length===1 && state.selection[0].t==='muscle' && state.muscles.find(e=>serialize(e.refs)===serialize(state.selection[0].ref));
   if (muscle) {
-    dims.textContent=`肌线 ${muscle.refs.map(refPath).join(' - ')}\n测量长度 ${format(muscle.length)}\n未添加驱动约束（该能力尚未完成）`;
+    const rel=distanceFor(muscle.refs);
+    dims.textContent=`肌线 ${muscle.refs.map(refPath).join(' - ')}\n测量长度 ${format(muscle.length)}\n${rel?'端点距离驱动 '+format(rel.value):'仅测量；尚无端点距离驱动'}`;
+    dims.append(button('标注端点距离',()=>editForm('端点距离',rel?.value??muscle.length,true,[12,12],v=>act('dim.setDistance',...muscle.refs,v))));
+    if(rel) dims.append(button('解除端点距离',()=>act(rel.remove.action,...rel.remove.args)));
     dims.append(button('删除肌线',()=>act('muscle.remove',...muscle.refs)));
     return;
   }
@@ -399,6 +413,8 @@ function renderPanels() {
     const peer=rel.lines.find(line=>!same(line[1],p.ref))[1];
     row(`与 ${refPath(peer)}：${relationName(rel)} · 解除`,rel.remove.action,rel.remove.args);
   }
+  for(const rel of state.distances.filter(r=>r.path.some(t=>same(t.line[1],p.ref))))
+    row(`端点距离（${rel.points.map(refPath).join('–')}） ${format(rel.value)} · 解除`,rel.remove.action,rel.remove.args);
   if (p.equalLengths.length) row(`与 ${p.equalLengths.map(line=>refPath(line[1])).join('、')} 等长 · 退出等长组`,'rel.detachLength',[seg.ref]);
 }
 function update(panels = true) {
@@ -454,8 +470,13 @@ function context(hit, at) {
   }
   menu.replaceChildren();
   const item = (label, fn) => menu.append(button(label, () => { closePopups(); fn(); }));
+  const distanceItems=refs=>{
+    const rel=distanceFor(refs),[a,b]=refs.map(getPoint), value=rel?.value??norm(sub(b.position,a.position));
+    item('标注端点距离',()=>editForm('端点距离',value,true,at,v=>act('dim.setDistance',...refs,v)));
+    if(rel) item('解除端点距离',()=>act(rel.remove.action,...rel.remove.args));
+  };
   if (ref?.t==='muscle') {
-    act('select.set',ref);
+    act('select.set',ref);distanceItems(ref.ref);
     item('删除肌线',()=>act('muscle.remove',...ref.ref));
     show(menu,at); return;
   }
@@ -474,7 +495,10 @@ function context(hit, at) {
     return true;
   };
   const onSelection=!ref || selected(ref);
-  if (onSelection && segments.length === 2 && !guides.length) {
+  const points=state.selection.filter(r=>r.t==='point');
+  if(onSelection && points.length===2 && state.selection.length===2) {
+    distanceItems(points.map(r=>r.ref));
+  } else if (onSelection && segments.length === 2 && !guides.length) {
     const [a,b]=segments.map(s=>s.ref);
     angle(a,b);
     item('等长',()=>act('rel.equalLength',a,b));

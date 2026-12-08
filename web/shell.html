@@ -39,11 +39,13 @@ The matching source revision is provided with the release tag.
 - solver.complete=false：任意非可消闭合块的新目标、部分移动混合坐标架、自由长度与
   距离/角的普遍耦合仍未完整求解。E-SOLVE 表示能力不足，不是无解；不能翻换选序掩盖。
   E-CONFLICT 仅用于当前支持域内已证不相容；失败事务不改模型和撤销历史。
-- 长度、等长、两线角、零位角、兄弟距离、等角共用关系编译器。兄弟距离保留余弦
-  定理原式；等角保留有符号余弦等式。没有定值的等角组不能当作固定角尺寸。
+- 长度、等长、两线角、零位角、任意端点距离、等角共用关系编译器。距离存端点关系，
+  沿公共母点间骨路径展开 norm(sum(sign*boneVector))^2=d^2；公共母链抵消。
+  定长路径的 Gram 仿射块联合消元，能提取确定内积才进入既有方向求解；自由长度或未归约块不冒称全约束。
+  等角保留有符号余弦等式；没有定值的等角组不能当作固定角尺寸。
 - 肌线连接已有点，仅为显示/拓扑边；画肌线不加方程。muscle.add/remove、model.graph、
-  line.info 可查询/操作。graph.cycles 给出树路径有符号和；cycleRank 不能判断刚性。兄弟端点距离仍可由 dim.setSibDist 驱动。
-  tool.set 接受 bone/muscle/select（旧 draw 兼容）。通用肌线驱动约束尚未实现；line.info.drivingConstraints 仅表示能否直接接受 BoneRef 驱动动作。
+  line.info 可查询/操作。graph.cycles 给出树路径有符号和；cycleRank 不能判断刚性。端点距离用 dim.setDistance(u,v,d)，不要求先画肌线。
+  tool.set 接受 bone/muscle/select（旧 draw 兼容）。肌线角度等直接 BoneRef 约束仍未支持；line.info.drivingConstraints 仅表示能否直接接受 BoneRef 驱动动作。
 - 本轮没有添加非线性迭代、位姿组合枚举或当前位形 Jacobian 数值秩。
   直角/等长加距离的平方长度块已作整图有符号势归约，奇环/钉值定尺度，偶环检验一致性。
   局部投影不代表任意联动的全局最小移动；完整规范式仍未完成。
@@ -85,11 +87,13 @@ Poge3D · AI 调用规范 / Agent API
    type 为 parallel / perpendicular / angle，平行另有 side。按任一端查询，run(remove.action,...remove.args) 解除。
    点快照 equalLengths 给出同组其他线；退出一条线用 rel.detachLength，不删除整组。
    dim.removeAngle(s,t) 解除两线角；rel.detachLength(s) 让这一条线退出等长组。
-7. dim.setSibDist(aPoint,bPoint,d) 设置同母两子点距离，dim.removeSibDist(aPoint,bPoint) 解除。
+7. dim.setDistance(aPoint,bPoint,d) 设置任意两点间距离，dim.removeDistance(aPoint,bPoint) 解除。
+   支持原点、祖孙和跨母端点；d>=1e-12，不支持零长尺寸。旧 dim.setSibDist/removeSibDist 保留兼容。
    rel.equalAngle(s,t,u,v) 设置两对骨线等角；rel.detachAngle(s,t) 让这一角退出组。
    母子折角自动使用补角符号；零位线等角域尚未支持，会返回 E-UNSUPPORTED。
-   snapshot().siblingDistances / angleEqualities 列出原始关系和 remove.action/args。
-   新关系已接入 API、预览、拖动、冲突、存档及历史；面板尚无其专用编辑/标注入口。
+   snapshot().distances / angleEqualities 列出原始关系和 remove.action/args。
+   距离在肌线右键、双点 Ctrl 选择右键、肌线面板编辑；路径上任一骨线面板可解除。
+   存档为 Poge3D.skeleton/5，仅有 distances 关系表；导入 /1 至 /4，迁移旧 siblingDistances，禁止双表。
 
 
 Agent 原生操作流（P = window.Poge3D；完整说明见 Poge3D_Agent操作流.md）：

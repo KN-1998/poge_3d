@@ -331,6 +331,6 @@ test('muscle persistence canonicalizes edge ordering and migrates bone-only v3 d
   doc.muscles.reverse().forEach(edge=>edge.reverse());
   ok('file.open',doc); assert.equal(ok('file.save'),saved); assert.deepEqual(ok('model.graph'),graph);
   delete doc.muscles; doc.format='Poge3D.skeleton/3';
-  ok('file.open',doc); assert.equal(JSON.parse(ok('file.save')).format,'Poge3D.skeleton/4');
+  ok('file.open',doc); assert.equal(JSON.parse(ok('file.save')).format,'Poge3D.skeleton/5');
   assert.equal(ok('model.graph').cycleRank,0);
 });

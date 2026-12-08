@@ -353,7 +353,7 @@ test('[coordinates/shared-chart] no invented world axes before a plane; first na
 test('[agent/round2-typed-relations] distances and equal-angle terms retain exact native semantics and paths',()=>{
   const f=fixture(),[a,b]=star(f,[[3,0,0],[0,4,0]]);f.ok('dim.setSibDist',a[1],b[1],5);
   const row=f.api.agent.inspect({refs:[b[1]]}).state.constraints.find(r=>r.kind==='distance');
-  assert.equal(row.value,5);assert.deepEqual(row.lines,[a,b]);
+  assert.equal(row.value,5);assert.deepEqual(row.points,[a[1],b[1]]);assert.deepEqual(row.path,[{line:a,sign:-1},{line:b,sign:1}]);
   const g=fixture(),[l,m,n,o]=star(g,[[3,0,0],[0,3,0],[0,0,3],[0,3,0]]);
   g.ok('rel.equalAngle',l,m,n,o);const scoped=g.api.agent.inspect({refs:[l[1]]});
   const eq=scoped.state.constraints.find(r=>r.kind==='equal-angle');

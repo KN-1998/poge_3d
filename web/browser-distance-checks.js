@@ -1,0 +1,63 @@
+// Run in a NEW isolated Tabbit task; never claim or reset a user's model page.
+const checks=[],errors=[],remoteRequests=[];
+const check=(condition,label)=>{if(!condition)throw Error(label);checks.push(label);};
+const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+page.setDefaultTimeout(4000);
+page.on('pageerror',e=>errors.push(String(e)));
+page.on('request',r=>{if(/^https?:/.test(r.url()))remoteRequests.push(r.url());});
+await page.goto('file:///D:/poge3d/Poge3D.html',{waitUntil:'domcontentloaded'});
+await page.waitForFunction(()=>!!window.Poge3D?.agent && Poge3D.snapshot().viewport[0]>300);
+const run=async(name,...args)=>{
+  const r=await page.evaluate(({name,args})=>Poge3D.run(name,...args),{name,args});
+  if(!r.ok)throw Error(name+': '+JSON.stringify(r));return r.data;
+};
+const snap=()=>page.evaluate(()=>Poge3D.snapshot());
+const tick=()=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+const O={path:[]};
+const t=await run('draw.start',[0,0,2]),a=await run('draw.extend',t,[3,0,2]),b=await run('draw.extend',O,[0,4,0]);
+for(const [line,L] of [[[O,t],2],[[t,a],3],[[O,b],4]])await run('dim.setLength',line,L);
+await run('rel.perpendicular',[O,t],[t,a]);await run('rel.perpendicular',[O,t],[O,b]);
+const agentResult=await page.evaluate(({a,b})=>{
+  const A=Poge3D.agent,contract=A.describe({actions:['dim.setDistance','dim.removeDistance']}),before=A.inspect();
+  const saved=Poge3D.run('file.save').data,steps=[{action:'dim.setDistance',args:[a,b,Math.sqrt(17)]}];
+  const preview=A.preview(steps),unchanged=Poge3D.run('file.save').data===saved;
+  const apply=A.apply(steps,{ifRevision:before.revision}),after=A.inspect();
+  return {contract,preview,unchanged,apply,after};
+},{a,b});
+check(agentResult.contract.actions['dim.setDistance'].batchable && agentResult.preview.ok && agentResult.unchanged && agentResult.apply.ok,'native discovery/preview/revision-guarded apply');
+const actual=async()=>{const s=await snap(),p=r=>s.points.find(p=>same(p.ref,r)).position;return Math.hypot(...p(a).map((v,i)=>v-p(b)[i]));};
+check(Math.abs(await actual()-Math.sqrt(17))<1e-8,'agent receipt agrees with independently measured endpoint distance');
+check((await snap()).points.slice(1).every(p=>p.fixed) && (await snap()).definition.mobility==='full','resolved endpoint relation reaches relative-full display flags');
+await run('muscle.add',a,b);await run('tool.set','select');await run('view.orbit',{dyaw:.45,dpitch:.3});await run('view.fit');await tick();
+const screen=ref=>page.evaluate(ref=>{
+  const s=Poge3D.snapshot(),p=s.points.find(p=>JSON.stringify(p.ref)===JSON.stringify(ref));
+  const v=p.position.map((x,i)=>x-s.view.center[i]),d=a=>a.reduce((sum,x,i)=>sum+x*v[i],0);
+  return [s.viewport[0]/2+d(s.view.frame[0])*s.view.scale,s.viewport[1]/2-d(s.view.frame[1])*s.view.scale];
+},ref);
+const pointer=async(refs,f=.38)=>{const box=await page.locator('#canvas').boundingBox(),x=await screen(refs[0]),y=await screen(refs[1]);return [box.x+x[0]*(1-f)+y[0]*f,box.y+x[1]*(1-f)+y[1]*f];};
+await page.mouse.click(...await pointer([a,b]),{button:'right'});
+await page.getByRole('button',{name:'标注端点距离',exact:true}).last().click();
+await page.locator('#editValue').fill(String(Math.sqrt(20)));await page.locator('#editor button[type=submit]').click();await tick();
+check(Math.abs(await actual()-Math.sqrt(20))<1e-8 && (await snap()).distances.length===1,'muscle context editor updates one endpoint relation, not a second pose variable');
+await page.mouse.click(...await pointer([a,b]),{button:'right'});
+await page.getByRole('button',{name:'标注端点距离',exact:true}).last().click();
+const saved=await run('file.save');await page.locator('#editValue').fill('20');await page.locator('#editor button[type=submit]').click();await tick();
+check(await page.locator('#editMessage').innerText()!=='' && await page.locator('#editor').isVisible() && await run('file.save')===saved,'impossible UI target reports failure atomically');
+await page.locator('#cancel').click();
+await page.mouse.click(...await pointer([a,b]),{button:'right'});await page.getByRole('button',{name:'解除端点距离',exact:true}).last().click();await tick();
+check((await snap()).distances.length===0 && (await snap()).muscles.length===1 && (await snap()).definition.mobility!=='full','context removal releases the equation while retaining muscle reference');
+const clickPoint=async(ref,ctrl=false)=>{
+  const box=await page.locator('#canvas').boundingBox(),xy=await screen(ref);
+  if(ctrl)await page.keyboard.down('Control');await page.mouse.click(box.x+xy[0],box.y+xy[1]);if(ctrl)await page.keyboard.up('Control');
+};
+await clickPoint(a);await clickPoint(b,true);await tick();
+check((await snap()).selection.filter(r=>r.t==='point').length===2,'real Ctrl pointer selection identifies two existing endpoints');
+const box=await page.locator('#canvas').boundingBox(),bp=await screen(b);await page.mouse.click(box.x+bp[0],box.y+bp[1],{button:'right'});
+await page.getByRole('button',{name:'标注端点距离',exact:true}).last().click();await page.locator('#editValue').fill(String(Math.sqrt(17)));await page.locator('#editor button[type=submit]').click();await tick();
+check(Math.abs(await actual()-Math.sqrt(17))<1e-8,'two-point context menu shares the same distance compiler');
+await run('select.set',{t:'segment',ref:[O,t]});await tick();
+check((await page.locator('#dimensions').innerText()).includes('端点距离'),'an interior support bone exposes its acting endpoint relationship');
+await page.locator('#dimensions').getByRole('button',{name:/端点距离.*解除/}).click();await tick();
+check((await snap()).distances.length===0,'support panel removes a relationship whose endpoints are elsewhere');
+check(errors.length===0 && remoteRequests.length===0,'offline page has no browser runtime exceptions or HTTP dependencies');
+return {checks,errors,remoteRequests};

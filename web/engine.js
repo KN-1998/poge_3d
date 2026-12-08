@@ -59,7 +59,7 @@ const guide = ref => ({ t: 'guide', ref });
 const controls = () => ({ keys: { draw: 'l', muscle: 'm', select: 'v', fit: 'f', remove: 'delete', undo: 'ctrl+z', redo: 'ctrl+y' },
   hit: { point: 7, touch: 14, segment: 6, marker: 5, drag: 4 } });
 const root = () => ({ id: 0, parent: null, name: 'O', label: 'O', issued: 0 });
-const FORMAT = 'Poge3D.skeleton/4', V3 = 'Poge3D.skeleton/3', V2 = 'Poge3D.skeleton/2', LEGACY = 'Poge3D.skeleton/1';
+const FORMAT = 'Poge3D.skeleton/5', V4 = 'Poge3D.skeleton/4', V3 = 'Poge3D.skeleton/3', V2 = 'Poge3D.skeleton/2', LEGACY = 'Poge3D.skeleton/1';
 const AGENT_PROTOCOL = 'Poge3D.agent/2';
 const empty = () => ({ format: FORMAT, nextId: 1, nodes: [] });
 const front = () => ({ mode: '3d', frame: [X, Z, mul(Y, -1)], center: O, scale: 4, target: null });
@@ -233,9 +233,9 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
   const nodes=new Map(doc.nodes.map(n=>[n.id,n])), rows=new Map(), freeAngles=[], redundant=[], couplings=[];
   let parameterRegular=true;
   redundant.push(...(lengths.radial?.redundant??[]));
-  const length=id=>lengths.get(id)?.value ?? (targets && nodes.get(id).r.kind==='free'?
+  const length=id=>id===0?1:lengths.get(id)?.value ?? (targets && nodes.get(id).r.kind==='free'?
     norm(sub(targets.get(id),targets.get(nodes.get(id).parent)??O)):nodes.get(id).r.value);
-  const fixedLength=id=>lengths.get(id)?.fixed ?? nodes.get(id).r.kind==='dim';
+  const fixedLength=id=>id===0 || (lengths.get(id)?.fixed ?? nodes.get(id).r.kind==='dim');
   const put=(lines,angle,source,provisional=false)=>{
     const key=angleKey(lines), old=rows.get(key);
     if(provisional && pole(angle)) parameterRegular=false;
@@ -250,8 +250,11 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
     if(!old) rows.set(key,{lines:pairIds(...lines),angle,source,provisional});
   };
   for(const row of directionEquations(doc)) put(row.lines,row.angle,'angle');
-  for(const {points,value} of doc.siblingDistances ?? []) {
+  const endpointRows=[];
+  for(const row of doc.distances ?? []) {
+    const {points,value}=row;
     if(lengths.radial?.covered.has(angleKey(points))) continue;
+    if(!points.every(id=>id && nodes.get(id).parent===nodes.get(points[0]).parent)) {endpointRows.push(row);continue;}
     const [a,b]=points.map(length), lo=Math.abs(a-b), hi=a+b, provisional=!points.every(fixedLength);
     assert(value>=lo-TOL && value<=hi+TOL,provisional?'E-SOLVE':'E-CONFLICT',
       {reason:provisional?'coupled-length-distance-block':'triangle-inequality',related:points,required:value,range:[lo,hi]});
@@ -280,6 +283,75 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
       if(pole(value)) parameterRegular=false;
     }
   }
+  // General endpoint equations live in the same bone-vector Gram coordinates.
+  // Exact affine elimination extracts fixed dot products jointly, never tests
+  // candidate poses or counts cycle edges as independent constraints.
+  if(endpointRows.length) {
+    const floating=new Set(freeAngles.flatMap(g=>g.terms.map(t=>angleKey(t.lines))));
+    const fixedRows=[...rows.values()].filter(r=>!floating.has(angleKey(r.lines)));
+    const base=[{terms:[[gramKey(0,0),1]],value:1}], pending=[], paths=new Map();
+    for(const n of doc.nodes) if(n.id && fixedLength(n.id))
+      base.push({terms:[[gramKey(n.id,n.id),1]],value:qSquare(length(n.id))});
+    for(const row of fixedRows) if(row.lines.every(fixedLength))
+      base.push({terms:[[gramKey(...row.lines),1]],
+        value:qMul(qMul(rational(length(row.lines[0])),rational(length(row.lines[1]))),rational(cosine(row.angle)))});
+    for(const group of doc.equalAngles??[]) {
+      const product=t=>t.lines.every(id=>id && fixedLength(id))?
+        qMul(rational(length(t.lines[0])),rational(length(t.lines[1]))):null;
+      const first=group.terms[0], p=product(first);
+      if(group.zero) for(const t of group.terms) base.push({terms:[[gramKey(...t.lines),1]],value:0});
+      else if(p) for(const t of group.terms.slice(1)) {
+        const q=product(t);if(q) base.push({terms:[[gramKey(...t.lines),p],
+          [gramKey(...first.lines),qMul(q,rational(-t.sign*first.sign))]],value:0});
+      }
+    }
+    base.push(...parallelGramRows(fixedRows,id=>fixedLength(id)?length(id):null,doc.nodes.map(n=>n.id)));
+    const pinned=new Set([0]);
+    for(const n of doc.nodes) if(n.id && pinned.has(n.parent) && n.a.kind==='dim' && n.b.kind==='dim') pinned.add(n.id);
+    const anchorKeys=new Set();
+    for(const row of endpointRows) {
+      const path=pathBetween(id=>nodes.get(id),row.points);paths.set(row,path);
+      if(!path.every(t=>fixedLength(t.id))) continue;
+      const radii=path.map(t=>length(t.id)), total=radii.reduce((a,b)=>a+b,0), low=Math.max(0,2*radii.reduce((a,b)=>Math.max(a,b),0)-total);
+      assert(row.value>=low-TOL*Math.max(1,total) && row.value<=total+TOL*Math.max(1,total),
+        'E-CONFLICT',{reason:'path-length-bounds',related:row.points,required:row.value,range:[low,total]});
+      const terms=distanceGram(path);pending.push({terms,value:qSquare(row.value)});
+      for(const [key] of terms) {
+        const [,a,b]=key.split(':').map(Number);
+        if(a===b || !pinned.has(a) || !pinned.has(b) || anchorKeys.has(key)) continue;
+        anchorKeys.add(key);base.push({terms:[[key,1]],value:
+          qMul(qMul(rational(length(a)),rational(length(b))),rational(dot(frames.get(a)[2],frames.get(b)[2])))});
+      }
+    }
+    const baseReduced=affineReduce(base), basis=baseReduced.rows.slice(0,baseReduced.rank).map(r=>new Map([...r].filter(([k,v])=>k && v[0])));
+    const reduced=affineReduce([...base,...pending]), determined=new Set();
+    for(const row of reduced.rows.slice(0,reduced.rank)) {
+      const terms=[...row].filter(([key,v])=>key && v[0]);if(terms.length!==1) continue;
+      const [key,coefficient]=terms[0], [,a,b]=key.split(':').map(Number);
+      determined.add(key);
+      if(a===b || rows.has(angleKey([a,b])) && !floating.has(angleKey([a,b])) || !fixedLength(a) || !fixedLength(b)) continue;
+      const independent=extendAffineBasis(basis,key);if(!independent && !floating.has(angleKey([a,b]))) continue;
+      const q=qDiv(qDiv(row.get(''),coefficient),qMul(rational(length(a)),rational(length(b))));
+      const value=Number(q[0])/Number(q[1]);
+      assert(finite(value),'E-SOLVE',{reason:'gram-coefficient-range',related:[a,b]});
+      assert(value>=-1-TOL && value<=1+TOL,'E-CONFLICT',{reason:'gram-dot-outside-unit-interval',related:[a,b],value});
+      const angle=Math.acos(clamp(value,-1,1));
+      assert(!pole(angle) || q[0]===q[1] || q[0]===-q[1],'E-SOLVE',
+        {reason:'unresolved-gram-pole',related:[a,b]});
+      if(floating.has(angleKey([a,b]))) rows.delete(angleKey([a,b]));
+      put([a,b],angle,'endpoint-distance');
+    }
+    const excess=pending.length-(reduced.rank-baseReduced.rank);
+    if(excess>0) redundant.push({reason:'dependent-endpoint-distance',lines:endpointRows.flatMap(r=>r.points),excess});
+    for(const row of endpointRows) {
+      const path=paths.get(row);
+      const represented=path.every(t=>fixedLength(t.id)) && distanceGram(path).every(([key])=>{
+        const [,a,b]=key.split(':').map(Number);return a===b || determined.has(key);
+      });
+      if(!represented) couplings.push({reason:'unreduced-endpoint-distance-block',lines:path.map(t=>t.id),points:row.points});
+    }
+    for(let i=freeAngles.length-1;i>=0;i--) if(freeAngles[i].terms.every(t=>!floating.has(angleKey(t.lines)) || determined.has(gramKey(...t.lines)))) freeAngles.splice(i,1);
+  }
   const compiledNodes=doc.nodes.map(n=>{
     const row=n.id && rows.get(angleKey([n.parent,n.id]));
     return row?{...n,a:param(row.angle,'dim')}:n;
@@ -294,8 +366,9 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
       ...(doc.equalLengths??[]).map(lines=>({kind:'equal-length',lines})),
       ...directionEquations(doc).map(({lines,angle})=>({kind:'dot',lines,value:cosine(angle)})),
       ...doc.nodes.filter(n=>n.id && n.b.kind==='dim').map(n=>({kind:'meridian',line:n.id,parent:n.parent,value:n.b.value})),
-      ...(doc.siblingDistances??[]).map(({points,value})=>({kind:'distance',lines:points,value,
-        expression:'r[u]^2+r[v]^2-2*r[u]*r[v]*dot(u,v)=value^2'})),
+      ...(doc.distances??[]).map(({points,value})=>({kind:'distance',points,value,
+        path:pathBetween(id=>nodes.get(id),points).map(({id,sign})=>({line:id,sign})),
+        expression:'norm(sum(sign*boneVector))^2=value^2'})),
       ...(doc.equalAngles??[]).map(g=>({kind:'equal-angle',...g}))]};
 }
 
@@ -764,10 +837,12 @@ function evaluate(model, continuity, targets, prefer) {
   }
   // Acceptance always checks the defining equations, not just their evaluated
   // angle targets. A stale compilation must never commit an invalid model.
-  for(const {points,value} of model.siblingDistances??[]) {
+  for(const {points,value} of model.distances??[]) {
     const actual=norm(sub(...points.map(id=>cache.get(id).p)));
-    assert(Math.abs(actual-value)<=TOL*Math.max(1,value),'E-SOLVE',
-      {reason:'distance-equation-residual',related:points,required:value,available:actual});
+    const unresolved=compiled.couplings.some(r=>r.points && angleKey(r.points)===angleKey(points));
+    const general=!points.every(id=>id && nodes.get(id).parent===nodes.get(points[0]).parent);
+    assert(Math.abs(actual-value)<=TOL*Math.max(1,value),general&&!unresolved?'E-CONFLICT':'E-SOLVE',
+      {reason:unresolved?'unreduced-endpoint-distance-block':general?'inconsistent-endpoint-distance':'distance-equation-residual',related:points,required:value,available:actual});
   }
   for(const group of model.equalAngles??[]) {
     const cosine=t=>t.sign*dot(...t.lines.map(id=>cache.get(id).f[2]));
@@ -793,7 +868,7 @@ function validateDocument(input) {
   let doc;
   try { doc = typeof input === 'string' ? JSON.parse(input) : input; }
   catch { assert(false, 'E-FORMAT'); }
-  if (doc?.format===V3) doc={...doc,format:FORMAT};
+  if ([V3,V4].includes(doc?.format)) doc={...doc,format:FORMAT};
   assert([LEGACY, V2, FORMAT].includes(doc?.format) && Array.isArray(doc.nodes) && Number.isSafeInteger(doc.nextId) && doc.nextId >= 1, 'E-FORMAT');
   const parents = new Map(), names = new Set();
   let last = -1;
@@ -868,16 +943,18 @@ function validateDocument(input) {
       return [...g];
     }));
   }
-  if(doc.siblingDistances!==undefined) {
-    assert(Array.isArray(doc.siblingDistances),'E-FORMAT',{slot:'siblingDistances'});
+  assert(doc.distances===undefined || doc.siblingDistances===undefined,'E-FORMAT',{slot:'distances',reason:'duplicate-distance-stores'});
+  const distances=doc.distances!==undefined?doc.distances:doc.siblingDistances;
+  if(distances!==undefined) {
+    assert(Array.isArray(distances),'E-FORMAT',{slot:'distances'});
     const seen=new Set();
-    clean.siblingDistances=doc.siblingDistances.map(r=>{
-      assert(Array.isArray(r?.points) && r.points.length===2 && r.points.every(id=>id && parents.has(id)) &&
-        r.points[0]!==r.points[1] && nodes.find(n=>n.id===r.points[0]).parent===nodes.find(n=>n.id===r.points[1]).parent &&
-        finite(r.value) && r.value>=EPS && !seen.has(angleKey(r.points)),'E-FORMAT',{slot:'siblingDistances'});
+    clean.distances=Array.from(distances).map(r=>{
+      assert(Array.isArray(r?.points) && r.points.length===2 && Array.from(r.points).every(id=>Number.isSafeInteger(id) && parents.has(id)) &&
+        r.points[0]!==r.points[1] &&
+        finite(r.value) && r.value>=EPS && !seen.has(angleKey(r.points)),'E-FORMAT',{slot:'distances'});
       seen.add(angleKey(r.points));return {points:pairIds(...r.points),value:r.value};
     }).sort((a,b)=>orderPairs({lines:a.points},{lines:b.points}));
-    if(!clean.siblingDistances.length) delete clean.siblingDistances;
+    if(!clean.distances.length) delete clean.distances;
   }
   if(doc.equalAngles!==undefined) {
     assert(Array.isArray(doc.equalAngles),'E-FORMAT',{slot:'equalAngles'});
@@ -941,7 +1018,7 @@ const qNeg = a => [-a[0],a[1]];
 const qSquare = value => {const q=rational(value);return qMul(q,q);};
 const qDiv = (a,b) => {assert(b[0]!==0n,'E-INTERNAL',{reason:'zero-algebraic-pivot'});return rational(a[0]*b[1],a[1]*b[0]);};
 const qText = a => a[1]===1n ? String(a[0]) : `${a[0]}/${a[1]}`;
-function affineNormalForm(equations) {
+function affineReduce(equations) {
   const rows=equations.map(({terms,value})=>{
     const row=new Map();
     for(const [key,v] of terms) row.set(key,qAdd(row.get(key)??rational(0),rational(v)));
@@ -960,6 +1037,25 @@ function affineNormalForm(equations) {
     }
     rank++;
   }
+  return {rows,columns,rank};
+}
+// Incremental coefficient-row independence. Reuse the rational affine basis;
+// do not emit an implied angular row as a new user constraint or overdefinition.
+function extendAffineBasis(basis, key) {
+  const row=new Map([[key,rational(1)]]);
+  const pivot=r=>[...r.keys()].filter(k=>r.get(k)[0]).sort()[0];
+  for(const base of basis) {
+    const p=pivot(base), value=row.get(p);if(!value?.[0]) continue;
+    const factor=qDiv(value,base.get(p));
+    for(const [k,v] of base) row.set(k,qAdd(row.get(k)??rational(0),qNeg(qMul(factor,v))));
+  }
+  const p=pivot(row);if(!p) return false;
+  for(const [k,v] of row) if(!v[0]) row.delete(k);
+  const at=basis.findIndex(r=>pivot(r)>p);basis.splice(at<0?basis.length:at,0,row);
+  return true;
+}
+function affineNormalForm(equations) {
+  const {rows,columns,rank}=affineReduce(equations);
   const inconsistent=rows.slice(rank).some(row=>row.get('')[0]!==0n);
   return {arithmetic:'rational-finite-coefficients',scope:'affine-row-space-only',rank,inconsistent,
     columns,rows:inconsistent?[{terms:[],value:'1'}]:rows.slice(0,rank).map(row=>({
@@ -980,7 +1076,7 @@ function constraintNormalForm(doc, cache) {
   const add=(terms,value=0)=>equations.push({terms,value});
   for(const n of bones) if(n.r.kind==='dim') add([[g(n.id,n.id),1]],qSquare(n.r.value));
   for(const ids of doc.equalLengths??[]) for(const id of ids.slice(1)) add([[g(ids[0],ids[0]),1],[g(id,id),-1]]);
-  for(const {points:[a,b],value} of doc.siblingDistances??[]) add([[g(a,a),1],[g(b,b),1],[g(a,b),-2]],qSquare(value));
+  for(const {points,value} of doc.distances??[]) add(distanceGram(pathBetween(id=>nodes.get(id),points)),qSquare(value));
   for(const row of directionEquations(doc)) {
     const [a,b]=row.lines, value=cosine(row.angle), p=product(row.lines);
     if(value===0) add([[g(a,b),1]]);
@@ -989,6 +1085,8 @@ function constraintNormalForm(doc, cache) {
     else residuals.push({kind:'angle-product',lines:row.lines,value:row.angle,
       expression:'G[a,b]=sqrt(G[a,a]*G[b,b])*cos(angle); G[0,0]=1'});
   }
+  const floating=new Set(cache.compiled.freeAngles.flatMap(g=>g.terms.map(t=>angleKey(t.lines))));
+  equations.push(...parallelGramRows(cache.compiled.rows.filter(r=>!r.provisional && !floating.has(angleKey(r.lines))),fixed,doc.nodes.map(n=>n.id)));
   for(const group of doc.equalAngles??[]) {
     const first=group.terms[0], p=product(first.lines);
     if(group.zero) for(const t of group.terms) add([[g(...t.lines),1]]);
@@ -1018,7 +1116,7 @@ function constraintNormalForm(doc, cache) {
 // No shape candidates, convergence, or current-pose differential rank is used.
 function squaredLengthSpace(doc, lengths, prefer) {
   const square=value=>{const x=value*value;assert(finite(x),'E-RANGE',{reason:'squared-length-arithmetic-range',value});return x;};
-  const bones=doc.nodes.filter(n=>n.id), classes=new Map(), owner=new Map(), angles=new Map();
+  const nodes=new Map(doc.nodes.map(n=>[n.id,n])), bones=doc.nodes.filter(n=>n.id), classes=new Map(), owner=new Map(), angles=new Map();
   for(const n of bones) {
     const id=lengths.get(n.id)?.group?.[0]??n.id;
     owner.set(n.id,id); if(!classes.has(id)) classes.set(id,[]); classes.get(id).push(n);
@@ -1034,7 +1132,8 @@ function squaredLengthSpace(doc, lengths, prefer) {
     const fixed=members.find(n=>n.r.kind==='dim');
     if(fixed) pins.set(id,[square(fixed.r.value)]);
   }
-  for(const row of doc.siblingDistances??[]) {
+  for(const row of doc.distances??[]) {
+    if(!row.points.every(id=>id && nodes.get(id).parent===nodes.get(row.points[0]).parent)) continue;
     const key=angleKey(row.points), angle=angles.get(key); if(angle===undefined) continue;
     const [a,b]=row.points.map(id=>owner.get(id)), value=square(row.value);
     if(a!==b && angle!==PI/2) continue;
@@ -1049,6 +1148,11 @@ function squaredLengthSpace(doc, lengths, prefer) {
     } else {
       const edge={a,b,value}; graph.get(a).push(edge); graph.get(b).push(edge);
     }
+  }
+  for(const row of doc.distances??[]) {
+    const path=pathBetween(id=>nodes.get(id),row.points);if(path.length!==1) continue;
+    const id=owner.get(path[0].id);if(!pins.has(id)) pins.set(id,[]);pins.get(id).push(square(row.value));
+    covered.add(angleKey(row.points));
   }
   const visited=new Set(), blocks=[], redundant=[]; let dof=0;
   const driver=owner.get(prefer?.drive);
@@ -1179,7 +1283,7 @@ function analyzePlacement(doc, cache) {
     return analysis;
   }
   const length=lengthDefinition(doc,cache), issues=[], poses=new Map([[0,{fixed:true,frame:true}]]);
-  const coupled=!!(doc.pairs?.length || doc.equalAngles?.length || doc.siblingDistances?.length);
+  const coupled=!!(doc.pairs?.length || doc.equalAngles?.length || doc.distances?.length);
   const nonpolar=doc.nodes.every(n=>!n.id || n.a.kind==='free' || !pole(n.a.value));
   const chart=!coupled && nonpolar;
   const angularDof=chart?doc.nodes.filter(n=>n.id).reduce((sum,n)=>sum+Number(n.a.kind==='free')+Number(n.b.kind==='free'),0):null;
@@ -1277,7 +1381,7 @@ function directionFibres(program, cache) {
 // one shared clock gauge. Deeper phases are intrinsic. A fixed first-child
 // meridian removes that clock gauge, NOT an additional internal shape freedom.
 function frameTreeFibres(doc, cache) {
-  if(doc.pairs?.length || doc.siblingDistances?.length || doc.equalAngles?.length) return null;
+  if(doc.pairs?.length || doc.distances?.length || doc.equalAngles?.length) return null;
   const bones=doc.nodes.filter(n=>n.id), roots=bones.filter(n=>!n.parent);
   if(roots.length!==1 || bones.some(n=>n.parent && sine(n.a.value)<=ANGLE)) return null;
   const root=roots[0], first=bones.filter(n=>n.parent===root.id);
@@ -1402,7 +1506,10 @@ function describeConflict(doc, error) {
   if (node) { related.add(node.id); for (const rel of node.angles ?? []) related.add(rel.base); }
   for (const id of source.related ?? []) related.add(id);
   for (const row of doc.pairs ?? []) if (row.lines.some(id=>related.has(id))) row.lines.forEach(id=>related.add(id));
-  for(const r of doc.siblingDistances??[]) if(r.points.some(id=>related.has(id))) r.points.forEach(id=>related.add(id));
+  for(const r of doc.distances??[]) {
+    const ids=[...r.points,...pathBetween(id=>nodes.get(id),r.points).map(t=>t.id)];
+    if(ids.some(id=>related.has(id))) ids.forEach(id=>related.add(id));
+  }
   for(const g of doc.equalAngles??[]) if(g.terms.some(t=>t.lines.some(id=>related.has(id))))
     g.terms.forEach(t=>t.lines.forEach(id=>related.add(id)));
   const groups=(doc.equalLengths ?? []).filter(g=>g.some(id=>related.has(id)));
@@ -1419,8 +1526,8 @@ function describeConflict(doc, error) {
   for (const {lines:[a,b],angle} of doc.pairs ?? []) if (related.has(a) && related.has(b))
     constraints.push({kind:nodes.get(a).parent===nodes.get(b).parent?'sibling':'space',ref:ref(a),base:ref(b),value:angle});
   for (const g of groups) constraints.push({kind:"equalLength",refs:g.map(ref)});
-  for(const r of doc.siblingDistances??[]) if(r.points.some(id=>related.has(id)))
-    constraints.push({kind:'siblingDistance',refs:r.points.map(ref),value:r.value});
+  for(const r of doc.distances??[]) if(r.points.some(id=>related.has(id)))
+    constraints.push({kind:r.points.every(id=>id && nodes.get(id).parent===nodes.get(r.points[0]).parent)?'siblingDistance':'endpointDistance',refs:r.points.map(ref),value:r.value});
   for(const g of doc.equalAngles??[]) if(g.terms.some(t=>t.lines.some(id=>related.has(id))))
     constraints.push({kind:'equalAngle',terms:g.terms.map(t=>({refs:t.lines.map(ref),sign:t.sign})),...(g.zero?{zero:true}:{})});
   return { ...source, ...(node ? { ref: ref(node.id) } : {}), ...(source.cycle ? { cycle: source.cycle.map(ref) } : {}), constraints };
@@ -1429,16 +1536,26 @@ function describeConflict(doc, error) {
 // An edge is a difference of two tree paths, not a new pose variable.
 // Remove the common prefix by climbing to the lowest common ancestor. The
 // resulting signed sum is valid for every geometry, including singular poses.
-function bonePath(cache, ids) {
-  let [a,b]=ids.map(id=>cache.get(id));
+function pathBetween(node, [a,b]) {
+  const ancestors=new Set();
+  for(let id=a;id!==null;id=node(id).parent) ancestors.add(id);
   const terms=[];
-  while(a.n.id!==b.n.id) {
-    const left=a.ref.path.length>=b.ref.path.length, e=left?a:b;
-    terms.push({id:e.n.id,sign:left?-1:1});
-    if(left) a=cache.get(e.n.parent); else b=cache.get(e.n.parent);
-  }
+  while(!ancestors.has(b)) {terms.push({id:b,sign:1});b=node(b).parent;}
+  while(a!==b) {terms.push({id:a,sign:-1});a=node(a).parent;}
   return terms.sort((a,b)=>a.id-b.id);
 }
+const gramKey=(a,b)=>`g:${Math.min(a,b)}:${Math.max(a,b)}`;
+// Collinear unit directions imply proportional WHOLE Gram columns, not just
+// one dot value. These linear consequences are necessary at exact poles.
+function parallelGramRows(rows, radius, ids) {
+  return rows.filter(r=>pole(r.angle)).flatMap(({lines:[a,b],angle})=>{
+    const x=radius(a),y=radius(b);if(x===null || y===null) return [];
+    return ids.map(k=>({terms:[[gramKey(a,k),rational(y)],
+      [gramKey(b,k),qMul(rational(x),rational(angle===0?-1:1))]],value:0}));
+  });
+}
+const distanceGram=terms=>terms.flatMap((a,i)=>terms.slice(i).map(b=>
+  [gramKey(a.id,b.id),(a.id===b.id?1:2)*a.sign*b.sign]));
 
 function createWorkbench(initial) {
   let model = initial ? structuredClone(initial.model) : empty(), cache = evaluate(model);
@@ -1679,22 +1796,30 @@ function createWorkbench(initial) {
     setPairs(draft,[...(draft.pairs ?? []).filter(r=>r.lines[0]!==lines[0] || r.lines[1]!==lines[1]),{lines,angle:v}]);
     return {prefer:{first:a.n.id,lines},data:{kind}};
   }
-  command('dim.setSibDist', ['a:PointRef', 'b:PointRef', 'value:Length'], 'DistanceResult', (draft,aRef,bRef,value)=>{
+  const setDistance=(draft,aRef,bRef,value)=>{
     const [a,b]=[aRef,bRef].map(get);
-    assert(a!==b && a.n.id && b.n.id && a.n.parent===b.n.parent,'E-PRECOND',{need:'same-mother-points'});
+    assert(a!==b,'E-PRECOND',{need:'distinct-points'});
     assert(finite(value) && value>=EPS,'E-RANGE',{slot:'distance'});
     const points=pairIds(a.n.id,b.n.id), key=angleKey(points);
-    draft.siblingDistances=[...(draft.siblingDistances??[]).filter(r=>angleKey(r.points)!==key),{points,value}]
+    draft.distances=[...(draft.distances??[]).filter(r=>angleKey(r.points)!==key),{points,value}]
       .sort((a,b)=>orderPairs({lines:a.points},{lines:b.points}));
     return {prefer:{first:a.n.id,lines:points},data:{points:points.map(id=>cache.get(id).ref),value}};
-  });
-  command('dim.removeSibDist', ['a:PointRef', 'b:PointRef'], 'null', (draft,aRef,bRef)=>{
+  };
+  const removeDistance=(draft,aRef,bRef)=>{
     const ids=[aRef,bRef].map(r=>get(r).n.id), key=angleKey(ids);
-    assert(draft.siblingDistances?.some(r=>angleKey(r.points)===key),'E-PRECOND',{need:'sibling-distance'});
-    draft.siblingDistances=draft.siblingDistances.filter(r=>angleKey(r.points)!==key);
-    if(!draft.siblingDistances.length) delete draft.siblingDistances;
+    assert(draft.distances?.some(r=>angleKey(r.points)===key),'E-PRECOND',{need:'endpoint-distance'});
+    draft.distances=draft.distances.filter(r=>angleKey(r.points)!==key);
+    if(!draft.distances.length) delete draft.distances;
     return {};
+  };
+  command('dim.setDistance', ['a:PointRef', 'b:PointRef', 'value:Length'], 'DistanceResult',setDistance);
+  command('dim.removeDistance', ['a:PointRef', 'b:PointRef'], 'null',removeDistance);
+  command('dim.setSibDist', ['a:PointRef', 'b:PointRef', 'value:Length'], 'DistanceResult',(draft,a,b,value)=>{
+    const [u,v]=[a,b].map(get);
+    assert(u!==v && u.n.id && v.n.id && u.n.parent===v.n.parent,'E-PRECOND',{need:'same-mother-points'});
+    return setDistance(draft,a,b,value);
   });
+  command('dim.removeSibDist', ['a:PointRef', 'b:PointRef'], 'null',removeDistance);
   const angleTerm=(first,second)=>{
     const pair=anglePair(first,second);
     assert(pair.kind!=='zero','E-UNSUPPORTED',{reason:'meridian-angle-equality-domain'});
@@ -1756,9 +1881,9 @@ function createWorkbench(initial) {
     setPairs(draft,(draft.pairs ?? []).filter(r=>!r.lines.some(id=>deleted.has(id))));
     setGroups(draft,(draft.equalLengths ?? []).map(g=>g.filter(id=>!deleted.has(id))));
     setAngleGroups(draft,(draft.equalAngles??[]).map(g=>({...g,terms:g.terms.filter(t=>!t.lines.some(id=>deleted.has(id)))})));
-    if(draft.siblingDistances) {
-      draft.siblingDistances=draft.siblingDistances.filter(r=>!r.points.some(id=>deleted.has(id)));
-      if(!draft.siblingDistances.length) delete draft.siblingDistances;
+    if(draft.distances) {
+      draft.distances=draft.distances.filter(r=>!r.points.some(id=>deleted.has(id)));
+      if(!draft.distances.length) delete draft.distances;
     }
     if (draft.muscles) {
       draft.muscles=draft.muscles.filter(edge=>edge.every(id=>!deleted.has(id)));
@@ -1855,7 +1980,7 @@ function createWorkbench(initial) {
       return { entry, position: solved.get(entry.n.id).p, solved };
     }
     const drive=selectionRoots(entries)[0].n.id, prefer={drive};
-    const relational=!!(model.pairs?.length || model.siblingDistances?.length || model.equalAngles?.length);
+    const relational=!!(model.pairs?.length || model.distances?.length || model.equalAngles?.length);
     const poses=relational?evaluate(model,null,null,prefer):cache;
     const { entry, d, rAt, parent } = moveTarget(entries, to, poses), start = entry.localFrame[2];
     const positionOf = v => {
@@ -1937,7 +2062,7 @@ function createWorkbench(initial) {
   command('file.open', ['document:Document|string'], 'null', (_, input) => ({ document: validateDocument(input), reset: true }));
   command('file.new', [], 'null', () => ({ document: empty(), reset: true }));
   bind('file.save', 'query', [], 'string', () => serialize(Object.fromEntries(
-    ['format','nextId','nodes','seedFrame','pairs','equalLengths','siblingDistances','equalAngles','muscles']
+    ['format','nextId','nodes','seedFrame','pairs','equalLengths','distances','equalAngles','muscles']
       .filter(key=>model[key]!==undefined).map(key=>[key,model[key]])),null,2));
   // The embedding is a numerical carrier, NOT the user's line-defined world frame.
   // Do not feed this derived chart back into its own evaluation or reinterpret saved zero angles.
@@ -2105,7 +2230,7 @@ function createWorkbench(initial) {
       next = change.document ?? draft;
       if (!change.reset && !change.solved && serialize(next)===serialize(model)) return {change,next:model,changed:false,solved:cache};
       let solved = change.solved ?? evaluate(next, change.reset ? null : {cache}, null, change.prefer);
-      const relational=!!(next.pairs?.length || next.siblingDistances?.length || next.equalAngles?.length) && !change.reset;
+      const relational=!!(next.pairs?.length || next.distances?.length || next.equalAngles?.length) && !change.reset;
       // Persist the WHOLE witness before a seed-only reevaluation. Otherwise a
       // non-first radial driver can be silently undone by the old first seed.
       for (const e of solved.values()) if(e.n.id) {
@@ -2132,7 +2257,7 @@ function createWorkbench(initial) {
     assert(Array.isArray(refs) && refs.length===2,'E-PRECOND',{need:'line'});
     const [a,b]=refs.map(get), bone=b.n.parent===a.n.id || a.n.parent===b.n.id;
     if (!bone) muscle(refs);
-    const terms=bonePath(cache,[a.n.id,b.n.id]);
+    const terms=pathBetween(id=>cache.get(id).n,[a.n.id,b.n.id]);
     return {kind:bone?'bone':'muscle',points:refs,vector:sub(b.p,a.p),length:norm(sub(b.p,a.p)),
       drivingConstraints:bone,expression:{operation:'sum-signed-bone-vectors',
         terms:terms.map(({id,sign})=>({line:segRef(cache.get(id)),sign}))}};
@@ -2140,7 +2265,7 @@ function createWorkbench(initial) {
   bind('model.graph','query', [], 'Graph', ()=>{
     const links=model.nodes.filter(n=>n.id).map(n=>({kind:'bone',ids:[n.parent,n.id]}));
     const cycles=(model.muscles??[]).map(ids=>{
-      const terms=bonePath(cache,ids).map(({id,sign})=>({line:segRef(cache.get(id)),sign}));
+      const terms=pathBetween(id=>cache.get(id).n,ids).map(({id,sign})=>({line:segRef(cache.get(id)),sign}));
       links.push({kind:'muscle',ids});
       return {points:ids.map(id=>cache.get(id).ref),vector:{operation:'sum-signed-bone-vectors',terms}};
     });
@@ -2320,9 +2445,9 @@ function createWorkbench(initial) {
     // Project the SAME compiled equations; no separate AI constraint compiler.
     const projectEquation=value=>Array.isArray(value) ? value.map(projectEquation) :
       value && typeof value==='object' ? Object.fromEntries(Object.entries(value).map(([key,v])=>
-        [key,key==='line'?line(v):key==='lines'?v.map(line):key==='parent'?cache.get(v).ref:projectEquation(v)])) : value;
+        [key,key==='line'?line(v):key==='lines'?v.map(line):key==='points'?v.map(id=>cache.get(id).ref):key==='parent'?cache.get(v).ref:projectEquation(v)])) : value;
     const idsOf=value=>Array.isArray(value) ? value.flatMap(idsOf) : value && typeof value==='object' ?
-      Object.entries(value).flatMap(([key,v])=>key==='line'?[v]:key==='lines'?v:idsOf(v)) : [];
+      Object.entries(value).flatMap(([key,v])=>key==='line'?[v]:key==='lines'||key==='points'?v:idsOf(v)) : [];
     const constraints=cache.compiled.equations.filter(row=>!chosen || idsOf(row).some(id=>selected.has(id)));
     const muscles=(model.muscles??[]).filter(ids=>!chosen || ids.some(id=>selected.has(id)));
     for(const id of [...constraints.flatMap(idsOf),...muscles.flat()]) included.add(id);
@@ -2444,7 +2569,7 @@ function createWorkbench(initial) {
           PositiveNumber:'finite number > 0',Label:'non-empty sibling-unique string, trimmed; cannot rename origin',
           SettingsPatch:'{keys?:partial snapshot.settings.keys,hit?:partial snapshot.settings.hit}',
           Coordinates:'{positionSpace:embedding,root:{status,frame,zeroLine?,source?}}; derived root chart, not a replacement solver root',
-          Frame:'[Position,Position,Position]; column vectors',Document:'Poge3D.skeleton/4 JSON document from file.save',
+          Frame:'[Position,Position,Position]; column vectors',Document:'Poge3D.skeleton/5 JSON document from file.save; /1 through /4 accepted on import',
           DimensionResult:'{ref:BoneRef,slot:Slot}',AngleResult:'{kind:string}',RemovedAngleResult:'{lines:AngleRef[]}',
           MuscleResult:'{points:PointRef[]}',DistanceResult:'{points:PointRef[],value:Length}',
           AngleEqualityResult:'{terms:[{lines:BoneRef[],sign:1|-1}]}; signed cosine equality',
@@ -2508,13 +2633,14 @@ function createWorkbench(initial) {
       freedom: e.n.id ? { direction: e.localDof ?? e.dof, length: !e.fixedR } : null, fixed: poses.get(e.n.id).fixed || result.mobility==='full', worldFixed:poses.get(e.n.id).fixed, frameFixed:poses.get(e.n.id).frame,
       marker: display.rightAngle && rightAngle(e.n) ? marker(e) : null }));
     const muscles=(model.muscles??[]).map(ids=>({refs:ids.map(id=>cache.get(id).ref),length:norm(sub(cache.get(ids[0]).p,cache.get(ids[1]).p))}));
-    const siblingDistances=(model.siblingDistances??[]).map(r=>({points:r.points.map(id=>cache.get(id).ref),value:r.value,
-      remove:{action:'dim.removeSibDist',args:r.points.map(id=>cache.get(id).ref)}}));
+    const distances=(model.distances??[]).map(r=>({points:r.points.map(id=>cache.get(id).ref),value:r.value,
+      path:pathBetween(id=>cache.get(id).n,r.points).map(({id,sign})=>({line:segRef(cache.get(id)),sign})),
+      remove:{action:'dim.removeDistance',args:r.points.map(id=>cache.get(id).ref)}}));
     const angleEqualities=(model.equalAngles??[]).map(g=>({terms:g.terms.map(t=>{
       const lines=t.lines.map(id=>segRef(cache.get(id)));
       return {lines,sign:t.sign,remove:{action:'rel.detachAngle',args:lines}};
     }),...(g.zero?{zero:true}:{})}));
-    return structuredClone({ points, relations, muscles, siblingDistances, angleEqualities, coordinates:coordinates(), definition:result, baseLength: cache.get(1)?.n.r.kind === 'dim' ? cache.get(1).n.r.value : null,
+    return structuredClone({ points, relations, muscles, distances, angleEqualities, coordinates:coordinates(), definition:result, baseLength: cache.get(1)?.n.r.kind === 'dim' ? cache.get(1).n.r.value : null,
       view: { ...view, target: cache.get(view.target)?.ref ?? null }, display, selection, selectionScope, tool, settings,
       history: { undo: undo.length, redo: redo.length }, viewport });
   }

@@ -52,8 +52,8 @@ test('[重构/距离生命周期] 距离是持续方程；编辑、撤销、预�
   f.ok('history.undo');near(pairCosine(f,a,b),0);
   f.ok('history.redo');near(pairCosine(f,a,b),27/48);
   const saved=f.ok('file.save');f.ok('file.open',saved);assert.equal(f.ok('file.save'),saved);
-  const remove=f.api.snapshot().siblingDistances[0].remove;f.ok(remove.action,...remove.args);
-  assert.equal(f.api.snapshot().siblingDistances.length,0);
+  const remove=f.api.snapshot().distances[0].remove;f.ok(remove.action,...remove.args);
+  assert.equal(f.api.snapshot().distances.length,0);
   f.ok('dim.setLength',a,7);near(pairCosine(f,a,b),27/48,'removed distance must not keep driving');
 });
 test('[重构/距离冲突] 不可能三角形和已有角矛盾均完整回滚且列出关系式',()=>{
@@ -66,7 +66,7 @@ test('[重构/距离冲突] 不可能三角形和已有角矛盾均完整回滚�
 });
 test('[重构/距离删点] 删除分支不得留下悬空距离方程',()=>{
   const f=fixture(),[a,b]=star(f,[[3,0,0],[0,4,0]]);f.ok('dim.setSibDist',a[1],b[1],5);
-  f.ok('edit.delete',{t:'point',ref:a[1]});assert.equal(f.api.snapshot().siblingDistances.length,0);
+  f.ok('edit.delete',{t:'point',ref:a[1]});assert.equal(f.api.snapshot().distances.length,0);
   f.ok('history.undo');expectDefinition(f,{dof:0});
 });
 test('[重构/等角自由度] 未定值等角只消除一个相对参数；加值、去值、脱离再逐一变化',()=>{
@@ -106,8 +106,8 @@ test('[重构/等角冲突] 不相等的已定两角不得被等角命令偷偷�
 test('[重构/新关系格式] 错误距离、悬空等角、非法符号不得进入内核',()=>{
   const f=fixture();star(f,positions.slice(0,4));const doc=JSON.parse(f.ok('file.save'));
   for(const patch of [
-    {siblingDistances:[{points:[1,99],value:3}]},
-    {siblingDistances:[{points:[1,2],value:-1}]},
+    {distances:[{points:[1,99],value:3}]},
+    {distances:[{points:[1,2],value:-1}]},
     {equalAngles:[{terms:[{lines:[1,2],sign:0},{lines:[3,4],sign:1}]}]},
     {equalAngles:[{terms:[{lines:[1,99],sign:1}]}]},
   ]) f.reject('E-FORMAT','file.open',{...doc,...patch});

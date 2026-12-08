@@ -68,7 +68,7 @@ check(Math.abs(Math.hypot(...pa.map((v,i)=>v-pb[i]))-5)<1e-8,'editing a length s
 await run('view.fit');await run('select.set',{t:'segment',ref:[O,a]});await tick();
 const before=await run('file.save');await page.mouse.click(...at(await middle(O,a)),{button:'right'});
 await page.locator('#editValue').fill('20');await page.locator('#editor button[type=submit]').click();await tick();
-check((await page.locator('#editMessage').innerText()).includes('兄弟距离'),'UI explains a distance-equation conflict without throwing');
+check((await page.locator('#editMessage').innerText()).includes('距离'),'UI explains a distance-equation conflict without throwing');
 check((await run('file.save'))===before,'rejected UI edit preserves the model');
 await page.locator('#cancel').click();
 const diagnostics=await run('model.diagnostics');
