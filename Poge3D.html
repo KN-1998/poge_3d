@@ -793,15 +793,25 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
 // Parallel edges are signed equalities; a simplicial vertex sees a fully known
 // neighbour shape. Its unit sphere meets affine dot-product planes. No search
 // over poses, mirror-sign combinations, or trial solve orders occurs here.
+// A single first-child meridian fixes the assembly's clock, not its shape.
+// With free root directions and a fixed nonpolar fold, every dot-product
+// realization has exactly one roll about that root arm satisfying the meridian.
+// All other moving-frame meridians retain their original unsupported boundary.
+function clockGauge(doc) {
+  const bones=doc.nodes.filter(n=>n.id), meridians=bones.filter(n=>n.b.kind==='dim');
+  if(meridians.length!==1 || bones.some(n=>!n.parent && n.a.kind!=='free')) return null;
+  const n=meridians[0], parent=bones.find(p=>p.id===n.parent);
+  return parent && !parent.parent && n.a.kind==='dim' && sine(n.a.value)>ANGLE ? n : null;
+}
 // Meridian dimensions in moving frames require a different algebraic domain;
 // an uneliminated graph is explicitly not a certificate of conflict or rigidity.
 function sphereProgram(doc, prefer) {
   if (doc.format!==FORMAT || !doc.nodes.length) return null;
-  const equations=directionEquations(doc), nodes=new Map(doc.nodes.map(n=>[n.id,n]));
+  const equations=directionEquations(doc), nodes=new Map(doc.nodes.map(n=>[n.id,n])), gauge=clockGauge(doc);
   const frames=new Map([[0,doc.seedFrame ?? I]]), pins=new Map([[0,(doc.seedFrame ?? I)[2]]]), pinnedFrames=new Set([0]), meridians=[];
   for (const n of doc.nodes) if (n.id) {
     frames.set(n.id,relative(frames.get(n.parent),n.a.value,n.b.value));
-    if (n.b.kind==='dim') {
+    if (n.b.kind==='dim' && n.id!==gauge?.id) {
       if (!pinnedFrames.has(n.parent)) return null;
       if (n.a.kind==='dim') { pins.set(n.id,frames.get(n.id)[2]); pinnedFrames.add(n.id); }
       else meridians.push({id:n.id,normal:frames.get(n.id)[1],forward:phaseDirection(frames.get(n.parent),n.b.value)});
@@ -871,7 +881,7 @@ function sphereProgram(doc, prefer) {
       if (remaining.delete(peer)) block.push(peer);
     blocks.push(block.sort((a,b)=>a-b));
   }
-  return {equations,frames,signed,groups,anchors,pins,graph,plan:plan.reverse(),unresolved,blocks,redundant,hemispheres};
+  return {equations,frames,signed,groups,anchors,pins,graph,plan:plan.reverse(),unresolved,blocks,redundant,hemispheres,gauge};
 }
 
 // Direction reconstruction precedes parent-frame/endpoint reconstruction.
@@ -908,6 +918,25 @@ function solveSpheres(program, doc, continuity, prefer) {
   }
   const directions=new Map([...anchors].filter(([id])=>id<0));
   for (const [id,{axis,sign}] of signed) directions.set(id,mul(axes.get(axis),sign));
+  if(program.gauge) {
+    // Lift the same spherical realization back to its oriented parent chart.
+    // One common block rotation preserves EVERY structural dot, including remote
+    // parallel quotients; it is not a search over poses or another solver.
+    const n=program.gauge, parent=nodes.get(n.parent), axis=directions.get(parent.id);
+    const [a,b]=anglesOf(local(doc.seedFrame ?? I,axis),parent.b.value);
+    const frame=relative(doc.seedFrame ?? I,a,b), wanted=world(frame,direction(n.a.value,n.b.value));
+    const current=directions.get(n.id);
+    if(norm(sub(current,wanted))>EPS) {
+      const from=sub(current,mul(axis,dot(axis,current))), to=sub(wanted,mul(axis,dot(axis,wanted)));
+      assert(norm(from)>EPS && norm(to)>EPS,'E-SOLVE',{reason:'clock-gauge-resolution',related:[parent.id,n.id]});
+      const roll=Math.atan2(dot(axis,cross(from,to)),dot(from,to));
+      const block=new Set([signed.get(parent.id).axis]);
+      for(const id of block) for(const peer of program.graph.get(id).keys()) block.add(peer);
+      for(const [id,v] of directions) if(id>0 && id!==parent.id && block.has(signed.get(id).axis))
+        directions.set(id,rotate(v,axis,roll));
+    }
+    assert(norm(sub(directions.get(n.id),wanted))<=TOL,'E-SOLVE',{reason:'clock-gauge-resolution',related:[parent.id,n.id]});
+  }
   for (const {lines,angle} of equations)
     assert(Math.abs(siblingAngle(...lines.map(id=>directions.get(id)))-angle)<=TOL,'E-SOLVE',{reason:'direction-check-failed',related:lines});
   return {directions,spaces,fixed};
@@ -1680,6 +1709,8 @@ function analyzeSpheres(doc, cache) {
     poses.set(e.n.id,{fixed:parent.fixed && axisFixed && e.fixedR,
       frame:parent.frame && axisFixed && (sine(e.values[1])>ANGLE || e.n.b.kind==='dim')});
   }
+  // The omitted clock row cuts one common rotation, never an internal DOF.
+  if(program.gauge && !issues.length) angular--;
   const exact=!issues.length, dof=exact?lengthDof+angular:null, mobility=lengthDof+angular?'under':exact?'full':'undetermined';
   return {result:{state:redundant.length?'over':issues.length?'undetermined':mobility,mobility,dof,lengthDof,angularDof:exact?angular:null,redundant,issues},poses};
 }
@@ -1814,6 +1845,7 @@ function frameTreeFibres(doc, cache) {
 // subgroup; a nonconstant sinusoid either cuts it to finitely many rotations or
 // leaves it intact. No Jacobian at the current pose is used.
 function commonRigidFreedom(program, cache) {
+  if(program.gauge) return 2; // SO(3) / one nonpolar clock condition
   const bones=[...program.groups.keys()].filter(id=>program.groups.get(id).some(k=>k>0));
   if(!bones.length) return 0;
   const boneAxis=id=>{
@@ -1873,6 +1905,20 @@ function relativeDefinition(doc, cache, placement) {
       }
     } else if(angularDof===null && !program && (certificate=frameTreeFibres(doc,cache))) {
       angularDof=certificate.dimension;proof='intrinsic-frame-tree';
+    }
+    if(angularDof===null && !compiled.freeAngles.length && !compiled.rows.some(r=>r.provisional)) {
+      // Dropping oriented/world rows enlarges the solution set. If its intrinsic
+      // direction graph is already rigid, every satisfying original shape is
+      // rigid too. A positive dimension here is ONLY an upper bound: extra
+      // meridians may remove it, so it must never be reported as an exact DOF.
+      const intrinsic={...compiled.document,nodes:compiled.document.nodes.map(n=>!n.id?n:
+        {...n,a:n.parent?n.a:param(n.a.value),b:param(n.b.value)}),
+        pairs:compiled.document.pairs?.filter(r=>!r.lines.includes(0))};
+      const projected=sphereProgram(intrinsic);
+      const finite=projected && (directionFibres(projected,cache) ?? directionClosure(projected));
+      if(finite && (finite.dimension===0 || finite.kind==='finite-fibre-direction-closure')) {
+        angularDof=0;proof='intrinsic-gram-rigidity';certificate={...finite,domain:'intrinsic-superset-rigidity'};
+      }
     }
     if(angularDof===null) issues=[{reason:proof,refs:bones.map(n=>cache.get(n.id).ref)}];
   }
@@ -3125,6 +3171,7 @@ const conflictReasons = {
   'coupled-length-angle-block':'自由长度与角度的耦合尚未覆盖',
   'shared-angle-placement-domain':'共享自由角的世界姿态维数尚未证明',
   'moving-frame-coupled-block':'移动坐标架的耦合块尚未覆盖',
+  'clock-gauge-resolution':'整体时钟相位暂不能在当前精度下可靠还原，未判为几何无解',
   'polar-frame-domain':'极点处的坐标架自由度尚未证明',
   'uncertified-reference-shape':'参考方向间的形状尚未获得独立性证明',
   'distance-equation-residual':'重建坐标未满足原始距离方程',

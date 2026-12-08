@@ -1,0 +1,115 @@
+{
+  "format": "Poge3D.skeleton/5",
+  "nextId": 5,
+  "nodes": [
+    {
+      "id": 0,
+      "parent": null,
+      "name": "O",
+      "label": "O",
+      "issued": 2
+    },
+    {
+      "id": 1,
+      "parent": 0,
+      "name": "A1",
+      "label": "A1",
+      "issued": 1,
+      "r": {
+        "kind": "free",
+        "value": 100
+      },
+      "a": {
+        "kind": "free",
+        "value": 1.5427923595708404
+      },
+      "b": {
+        "kind": "free",
+        "value": 0
+      }
+    },
+    {
+      "id": 2,
+      "parent": 1,
+      "name": "B1",
+      "label": "B1",
+      "issued": 0,
+      "r": {
+        "kind": "free",
+        "value": 100
+      },
+      "a": {
+        "kind": "dim",
+        "value": 1.5707963267948966
+      },
+      "b": {
+        "kind": "dim",
+        "value": 1.5707963267948966
+      }
+    },
+    {
+      "id": 3,
+      "parent": 0,
+      "name": "A2",
+      "label": "A2",
+      "issued": 1,
+      "r": {
+        "kind": "dim",
+        "value": 100
+      },
+      "a": {
+        "kind": "free",
+        "value": 0.02800396722405693
+      },
+      "b": {
+        "kind": "free",
+        "value": 3.141592653589793
+      }
+    },
+    {
+      "id": 4,
+      "parent": 3,
+      "name": "B1",
+      "label": "B1",
+      "issued": 0,
+      "r": {
+        "kind": "dim",
+        "value": 100
+      },
+      "a": {
+        "kind": "free",
+        "value": 1.5707963267948966
+      },
+      "b": {
+        "kind": "free",
+        "value": 1.5707963267948966
+      }
+    }
+  ],
+  "pairs": [
+    {
+      "lines": [
+        1,
+        3
+      ],
+      "angle": 1.5707963267948966
+    },
+    {
+      "lines": [
+        2,
+        4
+      ],
+      "angle": 3.141592653589793
+    }
+  ],
+  "equalLengths": [
+    [
+      1,
+      3
+    ],
+    [
+      2,
+      4
+    ]
+  ]
+}

@@ -52,6 +52,7 @@ const conflictReasons = {
   'coupled-length-angle-block':'自由长度与角度的耦合尚未覆盖',
   'shared-angle-placement-domain':'共享自由角的世界姿态维数尚未证明',
   'moving-frame-coupled-block':'移动坐标架的耦合块尚未覆盖',
+  'clock-gauge-resolution':'整体时钟相位暂不能在当前精度下可靠还原，未判为几何无解',
   'polar-frame-domain':'极点处的坐标架自由度尚未证明',
   'uncertified-reference-shape':'参考方向间的形状尚未获得独立性证明',
   'distance-equation-residual':'重建坐标未满足原始距离方程',
