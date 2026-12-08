@@ -29,7 +29,8 @@ The matching source revision is provided with the release tag.
   系数用有理数消元；常用精确余弦外的三角系数仍为浮点值。rank 不是结构自由度。
   residuals 保留非线性乘积及移动母架零位角；realization 的半正定、秩≤3、定向条件仍须满足。
 - definition 的 scope 为 relative-structure：mobility/dof 表示相对结构活动量；
-  placement 单独报告世界姿态。共同运动按已证明的运动纤维取商，不是统一减 3 或 6。
+  placement 单独报告世界姿态，不能反向用于结构证明；结构证书只读关系式和母链定义，
+  不读自由角当前值或 seedFrame。共同运动按已证明的运动纤维取商，不是统一减 3 或 6。
   完全约束骨线纯黑，但刚性整体仍可移动。points[].worldFixed/frameFixed 是世界事实。
 - state=over 表示已证明的冗余，mobility 可同时为 under；有解、连续自由度、冗余和
   离散唯一性分别读取，不互相替代。full 不意味着排除了镜像分支。
@@ -41,7 +42,8 @@ The matching source revision is provided with the release tag.
   E-CONFLICT 仅用于当前支持域内已证不相容；失败事务不改模型和撤销历史。
 - 长度、等长、两线角、零位角、任意端点距离、等角共用关系编译器。距离存端点关系，
   沿公共母点间骨路径展开 norm(sum(sign*boneVector))^2=d^2；公共母链抵消。
-  定长路径的 Gram 仿射块联合消元，能提取确定内积才进入既有方向求解；自由长度或未归约块不冒称全约束。
+  定长路径的 Gram 仿射块联合消元；端距精确达到路径长度上界或正下界时，取等律推出有向共线。
+  推论不是用户重复标注，仍须核验原始端距；自由长度或未归约块不冒称全约束。
   等角保留有符号余弦等式；没有定值的等角组不能当作固定角尺寸。
 - 肌线连接已有点，仅为显示/拓扑边；画肌线不加方程。muscle.add/remove、model.graph、
   line.info 可查询/操作。graph.cycles 给出树路径有符号和；cycleRank 不能判断刚性。端点距离用 dim.setDistance(u,v,d)，不要求先画肌线。

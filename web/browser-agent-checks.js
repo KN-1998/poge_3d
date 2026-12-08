@@ -129,7 +129,42 @@ const poleChecks=await rootPage.evaluate(()=>{
 check(poleChecks.position[0]===0 && poleChecks.position[1]===1e-13,'browser preserves a nonzero near-pole azimuth');
 check(poleChecks.moved.length===1 && poleChecks.side[0]<0,'browser tiny move receipts, undo/redo and zero-plane side agree');
 check(poleChecks.chordCode==='E-SOLVE','browser distinguishes unresolved chord evaluation from a proved conflict');
+const relationChecks=await rootPage.evaluate(()=>{
+  const P=Poge3D,A=P.agent,O={path:[]},assert=(v,m)=>{if(!v)throw Error(m);};
+  const run=(name,...args)=>{const r=P.run(name,...args);assert(r.ok,JSON.stringify(r));return r.data;};
+  // This page is owned by this script; the user's existing model is untouched.
+  run('file.new');const before=A.inspect(),ref=i=>({$from:i}),step=(action,...args)=>({action,args});
+  const steps=[step('draw.start',[1,0,0]),...Array.from({length:3},(_,i)=>step('draw.extend',ref(i),[i+2,0,0])),
+    ...Array.from({length:4},(_,i)=>step('dim.setLength',[i?ref(i-1):O,ref(i)],1)),
+    step('dim.setDistance',O,ref(2),3),step('dim.setDistance',ref(0),ref(3),3)];
+  const preview=A.preview(steps);assert(preview.ok,'overlapping paths preview');
+  assert(A.inspect().revision===before.revision,'preview changed live state');
+  const built=A.apply(steps,{ifRevision:before.revision});assert(built.ok,JSON.stringify(built));
+  const refs=built.data.steps.slice(0,4).map(r=>r.data),snapshot=P.snapshot();
+  assert(snapshot.definition.dof===0 && snapshot.definition.state==='full','derived edges falsely overdefined');
+  assert(snapshot.points.slice(1).every(p=>p.fixed),'boundary rigidity did not reach display flags');
+  for(let i=0;i<snapshot.points.length;i++)assert(Math.abs(snapshot.points[i].position[0]-i)<1e-10,'boundary moved a satisfied endpoint');
+  const fixedRevision=A.inspect().revision;run('dim.removeDistance',refs[0],refs[3]);
+  assert(P.snapshot().definition.dof===1 && P.snapshot().points.some(p=>p.parent && !p.fixed),'release falsely stayed full');
+  assert(A.inspect({since:fixedRevision}).mode==='delta','release missing from agent delta');
+  run('history.undo');assert(P.snapshot().definition.dof===0,'undo did not restore rigidity');
+  run('file.new');const a=run('draw.start',[1,0,0]),b=run('draw.extend',a,[1,1,0]),
+    c=run('draw.extend',O,[0,0,1]),d=run('draw.extend',c,[0,-1,1]);
+  const la=[O,a],lb=[a,b],lc=[O,c],ld=[c,d];
+  for(const line of [la,lb,lc,ld])run('dim.setLength',line,1);
+  for(const [u,v] of [[la,lb],[la,lc],[lb,lc]])run('rel.perpendicular',u,v);
+  run('rel.parallel',lb,ld,'opposite');run('dim.setDihedral',lb,Math.PI/2);
+  const positions=JSON.stringify(P.snapshot().points.map(p=>p.position)),observed=A.inspect();
+  const clock=[step('dim.setDihedral',ld,3*Math.PI/2)];assert(A.preview(clock).ok,'second clock preview rejected');
+  assert(A.apply(clock,{ifRevision:observed.revision}).ok,'second clock commit rejected');
+  assert(JSON.stringify(P.snapshot().points.map(p=>p.position))===positions,'satisfied clock moved points');
+  assert(P.snapshot().definition.dof===0,'clock lost intrinsic rigidity');
+  return {overlappingDof:snapshot.definition.dof,overlappingState:snapshot.definition.state,
+    clockDof:P.snapshot().definition.dof,unmoved:true};
+});
+check(relationChecks.overlappingState==='full','overlapping endpoint inputs do not count their shared consequences as user redundancy');
+check(relationChecks.unmoved,'already satisfied mixed-frame clock commits natively without moving endpoints');
 await rootPage.close();
 check(errors.length===0,'no page runtime exceptions');
 check(remoteRequests.length===0,'standalone model makes no HTTP runtime requests');
-return {checks,errors,remoteRequests,result,rootChecks,poleChecks};
+return {checks,errors,remoteRequests,result,rootChecks,poleChecks,relationChecks};

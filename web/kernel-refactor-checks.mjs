@@ -159,11 +159,11 @@ for(const file of ['relative-tetrahedron','rigid-direction-wheel']) test(`[实�
   const saved=f.ok('file.save');f.ok('file.open',saved);expectDefinition(f,{dof:0});
 });
 
-test('[边界/自由极角] 自由等角在当前值为零时不能把临时同轴商当成永久拓扑',()=>{
+test('[边界/自由极角] 自由等角的临时同轴不改变关系族的四个内部自由量',()=>{
   const f=fixture(),[a,b,c,d]=star(f,[[3,0,0],[6,0,0],[0,4,0],[0,2,0]]);
   f.ok('rel.equalAngle',a,b,c,d);
   const state=f.ok('model.definition');
-  assert.equal(state.dof,null,'splitting a free polar quotient needs a varying-target proof');
+  assert.equal(state.dof,4,'a symbolic equal-angle target must not be collapsed at its displayed zero value');
   assert.notEqual(state.mobility,'full');
   f.ok('dim.setAngle',a,b,Math.PI/3);expectDefinition(f,{dof:3});
 });
