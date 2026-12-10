@@ -45,7 +45,7 @@ The matching source revision is provided with the release tag.
   定长路径的 Gram 仿射块联合消元；端距精确达到路径长度上界或正下界时，取等律推出有向共线。
   推论不是用户重复标注，仍须核验原始端距；自由长度或未归约块不冒称全约束。
   等角保留有符号余弦等式；没有定值的等角组不能当作固定角尺寸。
-- 肌线连接已有点，仅为显示/拓扑边；画肌线不加方程。muscle.add/remove、model.graph、
+- 肌线为单向构造：muscle.link 连接骨点或开放直肌线中点 {mid:端点对或曲线ID}；muscle.takeMidpoint 取中点；muscle.circle(center,normalBone,radius) 建垂直于骨线的整圆；muscle.removeCurve 删除构造及依赖。画肌线不加方程。muscle.add/remove、model.graph、
   line.info 可查询/操作。graph.cycles 给出树路径有符号和；cycleRank 不能判断刚性。端点距离用 dim.setDistance(u,v,d)，不要求先画肌线。
   tool.set 接受 bone/muscle/select（旧 draw 兼容）。肌线角度等直接 BoneRef 约束仍未支持；line.info.drivingConstraints 仅表示能否直接接受 BoneRef 驱动动作。
 - 本轮没有添加非线性迭代、位姿组合枚举或当前位形 Jacobian 数值秩。
@@ -96,7 +96,7 @@ Poge3D · AI 调用规范 / Agent API
    鼠标先明确两线夹角为参照，再明确目标两线；暂存可取消，模型变更即清除。
    母子折角自动使用补角符号；零位线等角域尚未支持，会返回 E-UNSUPPORTED。
    snapshot().distances / angleEqualities 列出原始关系和 remove.action/args。
-   距离在肌线右键、双点 Ctrl 选择右键、肌线面板编辑；路径上任一骨线面板可解除。
+   距离只在 Ctrl 选择两骨点后右键编辑；路径上任一骨线面板可解除。
    存档为 Poge3D.skeleton/5，仅有 distances 关系表；导入 /1 至 /4，迁移旧 siblingDistances，禁止双表。
 
 

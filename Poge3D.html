@@ -45,7 +45,7 @@ The matching source revision is provided with the release tag.
   定长路径的 Gram 仿射块联合消元；端距精确达到路径长度上界或正下界时，取等律推出有向共线。
   推论不是用户重复标注，仍须核验原始端距；自由长度或未归约块不冒称全约束。
   等角保留有符号余弦等式；没有定值的等角组不能当作固定角尺寸。
-- 肌线连接已有点，仅为显示/拓扑边；画肌线不加方程。muscle.add/remove、model.graph、
+- 肌线为单向构造：muscle.link 连接骨点或开放直肌线中点 {mid:端点对或曲线ID}；muscle.takeMidpoint 取中点；muscle.circle(center,normalBone,radius) 建垂直于骨线的整圆；muscle.removeCurve 删除构造及依赖。画肌线不加方程。muscle.add/remove、model.graph、
   line.info 可查询/操作。graph.cycles 给出树路径有符号和；cycleRank 不能判断刚性。端点距离用 dim.setDistance(u,v,d)，不要求先画肌线。
   tool.set 接受 bone/muscle/select（旧 draw 兼容）。肌线角度等直接 BoneRef 约束仍未支持；line.info.drivingConstraints 仅表示能否直接接受 BoneRef 驱动动作。
 - 本轮没有添加非线性迭代、位姿组合枚举或当前位形 Jacobian 数值秩。
@@ -96,7 +96,7 @@ Poge3D · AI 调用规范 / Agent API
    鼠标先明确两线夹角为参照，再明确目标两线；暂存可取消，模型变更即清除。
    母子折角自动使用补角符号；零位线等角域尚未支持，会返回 E-UNSUPPORTED。
    snapshot().distances / angleEqualities 列出原始关系和 remove.action/args。
-   距离在肌线右键、双点 Ctrl 选择右键、肌线面板编辑；路径上任一骨线面板可解除。
+   距离只在 Ctrl 选择两骨点后右键编辑；路径上任一骨线面板可解除。
    存档为 Poge3D.skeleton/5，仅有 distances 关系表；导入 /1 至 /4，迁移旧 siblingDistances，禁止双表。
 
 
@@ -1499,6 +1499,19 @@ function validateDocument(input) {
     }).sort((a,b)=>a[0]-b[0] || a[1]-b[1]);
     if (!clean.muscles.length) delete clean.muscles;
   }
+  if(doc.curves!==undefined || doc.nextCurve!==undefined) {
+    assert(Array.isArray(doc.curves) && Number.isSafeInteger(doc.nextCurve) && doc.nextCurve>0,'E-FORMAT',{slot:'curves'});
+    let lastCurve=0; const prior=new Map(),hasEdge=ids=>clean.muscles?.some(e=>e[0]===ids[0] && e[1]===ids[1]);
+    const anchor=a=>Number.isSafeInteger(a) ? parents.has(a) : Array.isArray(a?.mid) ? a.mid.length===2 && hasEdge(a.mid) : prior.get(a?.mid)?.kind==='line';
+    clean.curves=doc.curves.map(c=>{
+      assert(Number.isSafeInteger(c?.id) && c.id>(lastCurve) && c.id<doc.nextCurve,'E-FORMAT',{slot:'curve-id'});
+      const circle=c.kind==='circle';
+      assert(circle ? anchor(c.center) && c.axis>0 && parents.has(c.axis) && finite(c.radius) && c.radius>=EPS :
+        c.kind==='line' && Array.isArray(c.ends) && c.ends.length===2 && c.ends.every(anchor) && serialize(c.ends[0])!==serialize(c.ends[1]),'E-FORMAT',{slot:'curve-definition'});
+      const row=circle?{id:c.id,kind:c.kind,center:c.center,axis:c.axis,radius:c.radius}:{id:c.id,kind:c.kind,ends:c.ends};lastCurve=c.id;prior.set(c.id,row);return row;
+    });clean.nextCurve=doc.nextCurve;
+  }
+  if(doc.midpoints!==undefined){assert(Array.isArray(doc.midpoints),'E-FORMAT',{slot:'midpoints'});const seen=new Set();clean.midpoints=doc.midpoints.map(edge=>{const k=serialize(edge);assert((Array.isArray(edge)?clean.muscles?.some(e=>serialize(e)===k):clean.curves?.some(c=>c.kind==='line' && c.id===edge)) && !seen.has(k),'E-FORMAT',{slot:'midpoints'});seen.add(k);return edge;});}
   return clean;
 }
 
@@ -2474,6 +2487,12 @@ function createWorkbench(initial) {
   const rightAngle = n => n.a?.kind === 'dim' && Math.abs(n.a.value - PI / 2) < ANGLE;
   const refValue = object => {
     if (object?.t === 'point') return point(get(object.ref).ref);
+    if (object?.t === 'curve') {assert(model.curves?.some(c=>c.id===object.id),'E-NOTFOUND');return {t:'curve',id:object.id};}
+    if (object?.t === 'support') {
+      const edge=readAnchor({mid:object.mid}).mid, parent=get(object.parent).n.id;
+      assert(Array.isArray(edge) && model.midpoints?.some(e=>serialize(e)===serialize(edge)) && edge.some(id=>cache.get(id).n.parent===parent),'E-NOTFOUND');
+      return {t:'support',mid:publicAnchor({mid:edge}).mid,parent:cache.get(parent).ref};
+    }
     if (object?.t === 'muscle') return {t:'muscle',ref:muscle(object.ref)};
     if (object?.t === 'segment') return { t: 'segment', ref: segRef(segment(object.ref)) };
     if (object?.t === 'guide') {
@@ -2551,6 +2570,44 @@ function createWorkbench(initial) {
     if (inBase) draft.nodes.at(-1).a = param(PI/2, 'dim');
     return { data };
   });
+  // Construction anchors are read downstream of the bone solver. No sampled position is persisted.
+  const midpoint=(a,b)=>add(mul(a,.5),mul(b,.5));
+  const anchorIds=a=>typeof a==='number'?[a]:Array.isArray(a.mid)?a.mid:[];
+  const anchorsOf=c=>c.kind==='circle'?[c.center,c.axis]:c.ends;
+  const publicAnchor=a=>typeof a==='number'?cache.get(a).ref:{mid:Array.isArray(a.mid)?a.mid.map(id=>cache.get(id).ref):a.mid};
+  const readAnchor=a=>{
+    if(Array.isArray(a?.path))return get(a).n.id;
+    if(Array.isArray(a?.mid))return {mid:muscle(a.mid).map(r=>get(r).n.id)};
+    assert(model.curves?.some(c=>c.id===a?.mid && c.kind==='line'),'E-NOTFOUND',{need:'open-muscle-midpoint'});return {mid:a.mid};
+  };
+  function curveGeometry(){
+    const geometry=new Map(),at=a=>typeof a==='number'?cache.get(a).p:Array.isArray(a.mid)?midpoint(...a.mid.map(id=>cache.get(id).p)):geometry.get(a.mid).middle;
+    for(const c of model.curves??[]) {
+      if(c.kind==='circle')geometry.set(c.id,{id:c.id,kind:c.kind,center:at(c.center),axes:cache.get(c.axis).f.slice(0,2),radius:c.radius});
+      else {const ends=c.ends.map(at);geometry.set(c.id,{id:c.id,kind:c.kind,ends,middle:midpoint(...ends)});}
+    }
+    return geometry;
+  }
+  function materializeAnchor(draft,a){if(a?.mid!==undefined && !(draft.midpoints??=[]).some(e=>serialize(e)===serialize(a.mid)))draft.midpoints.push(a.mid);}
+  function appendCurve(draft,shape){for(const a of anchorsOf(shape))materializeAnchor(draft,a);const id=draft.nextCurve??1;assert(Number.isSafeInteger(id+1),'E-RANGE');draft.nextCurve=id+1;(draft.curves??=[]).push({id,...shape});return {data:id,overlay:true};}
+  function pruneCurves(draft,drop){const gone=new Set();if(draft.curves)draft.curves=draft.curves.filter(c=>{
+    if(!drop(c) && !anchorsOf(c).some(a=>gone.has(a?.mid)))return true;gone.add(c.id);return false;
+  });if(draft.midpoints)draft.midpoints=draft.midpoints.filter(m=>!gone.has(m));}
+  // An incidence belongs to the downstream construction, not to the source skeleton's single-parent tree.
+  const midpointFeature=(edge,geometry)=>{if(!Array.isArray(edge))return {mid:edge,parents:[],position:geometry.get(edge).middle};const parents=[...new Set(edge.map(id=>cache.get(id).n.parent).filter(id=>id!==null))];
+    return {mid:edge.map(id=>cache.get(id).ref),parents:parents.map(id=>cache.get(id).ref),position:midpoint(...edge.map(id=>cache.get(id).p))};};
+  command('muscle.takeMidpoint',['line:LineRef|CurveId'],'MuscleAnchor',(draft,line)=>{
+    const a=readAnchor({mid:line});materializeAnchor(draft,a);
+    return {data:publicAnchor(a),overlay:true};
+  });
+  command('muscle.circle',['center:MuscleAnchor','normal:BoneRef','radius:Length'],'CurveId',(draft,center,normal,radius)=>{
+    assert(finite(radius) && radius>=EPS,'E-RANGE',{slot:'radius'});return appendCurve(draft,{kind:'circle',center:readAnchor(center),axis:segment(normal).n.id,radius});
+  });
+  command('muscle.link',['first:MuscleAnchor','second:MuscleAnchor'],'MuscleLinkResult',(draft,first,second)=>{
+    const ends=[first,second].map(readAnchor);if(ends.every(Number.isInteger))return actions.get('muscle.add').run(draft,first,second);
+    assert(serialize(ends[0])!==serialize(ends[1]),'E-PRECOND',{need:'distinct-anchors'});return appendCurve(draft,{kind:'line',ends});
+  });
+  command('muscle.removeCurve',['id:CurveId'],'null',(draft,id)=>{assert(draft.curves?.some(c=>c.id===id),'E-NOTFOUND');pruneCurves(draft,c=>c.id===id);return {overlay:true};});
   command('muscle.add', ['a:PointRef', 'b:PointRef'], 'MuscleResult', (draft, aRef, bRef) => {
     const a=get(aRef), b=get(bRef);
     assert(a.n.id!==b.n.id, 'E-PRECOND', {need:'two-existing-points'});
@@ -2558,7 +2615,7 @@ function createWorkbench(initial) {
     const edge=[a.n.id,b.n.id].sort((x,y)=>x-y);
     assert(!(draft.muscles??[]).some(row=>row[0]===edge[0] && row[1]===edge[1]), 'E-PRECOND', {need:'unique-muscle'});
     draft.muscles=[...(draft.muscles??[]),edge].sort((x,y)=>x[0]-y[0] || x[1]-y[1]);
-    return {data:{points:[a.ref,b.ref]}};
+    return {data:{points:[a.ref,b.ref]},overlay:true};
   });
   command('muscle.remove', ['a:PointRef', 'b:PointRef'], 'MuscleResult', (draft, aRef, bRef) => {
     const a=get(aRef), b=get(bRef), edge=[a.n.id,b.n.id].sort((x,y)=>x-y);
@@ -2566,7 +2623,9 @@ function createWorkbench(initial) {
     draft.muscles=before.filter(row=>row[0]!==edge[0] || row[1]!==edge[1]);
     assert(draft.muscles.length<before.length, 'E-NOTFOUND', {need:'muscle-edge'});
     if (!draft.muscles.length) delete draft.muscles;
-    return {data:{points:[a.ref,b.ref]}};
+    if(draft.midpoints)draft.midpoints=draft.midpoints.filter(e=>serialize(e)!==serialize(edge));
+    pruneCurves(draft,c=>anchorsOf(c).some(a=>serialize(a?.mid)===serialize(edge)));
+    return {data:{points:[a.ref,b.ref]},overlay:true};
   });
   function dimension(draft, entry, slot, value) {
     assert(finite(value) && (slot === 'r' ? value >= EPS : slot === 'a' ? value >= 0 && value <= PI : true), 'E-RANGE', { slot, got: value });
@@ -2707,6 +2766,8 @@ function createWorkbench(initial) {
   });
   command('edit.delete', ['object:Selectable'], 'PointRef', (draft, object) => {
     const ref = refValue(object);
+    if (ref.t==='curve') return actions.get('muscle.removeCurve').run(draft,ref.id);
+    assert(ref.t!=='support','E-LOCKED',{reason:'derived-from-midpoint'});
     if (ref.t==='muscle') return actions.get('muscle.remove').run(draft,...ref.ref);
     assert(ref.t === 'point' || ref.t === 'segment', 'E-PRECOND', { need: 'point-or-segment' });
     const target = ref.t === 'point' ? get(ref.ref) : segment(ref.ref);
@@ -2724,6 +2785,8 @@ function createWorkbench(initial) {
       draft.muscles=draft.muscles.filter(edge=>edge.every(id=>!deleted.has(id)));
       if (!draft.muscles.length) delete draft.muscles;
     }
+    if(draft.midpoints)draft.midpoints=draft.midpoints.filter(e=>!Array.isArray(e) || e.every(id=>!deleted.has(id)));
+    pruneCurves(draft,c=>anchorsOf(c).some(a=>anchorIds(a).some(id=>deleted.has(id))));
     return { data: target.ref };
   });
   function moveTarget(entries, to, poses=cache) {
@@ -2897,7 +2960,7 @@ function createWorkbench(initial) {
   command('file.open', ['document:Document|string'], 'null', (_, input) => ({ document: validateDocument(input), reset: true }));
   command('file.new', [], 'null', () => ({ document: empty(), reset: true }));
   bind('file.save', 'query', [], 'string', () => serialize(Object.fromEntries(
-    ['format','nextId','nodes','seedFrame','pairs','equalLengths','distances','equalAngles','muscles']
+    ['format','nextId','nodes','seedFrame','pairs','equalLengths','distances','equalAngles','muscles','nextCurve','curves','midpoints']
       .filter(key=>model[key]!==undefined).map(key=>[key,model[key]])),null,2));
   // The embedding is a numerical carrier, NOT the user's line-defined world frame.
   // Do not feed this derived chart back into its own evaluation or reinterpret saved zero angles.
@@ -3064,6 +3127,7 @@ function createWorkbench(initial) {
       const change = action.run(draft, ...args);
       next = change.document ?? draft;
       if (!change.reset && !change.solved && serialize(next)===serialize(model)) return {change,next:model,changed:false,solved:cache};
+      if(change.overlay)return {change,next,changed:true,solved:cache};
       let solved = change.solved ?? evaluate(next, change.reset ? null : {cache}, null, change.prefer);
       const relational=!!(next.pairs?.length || next.distances?.length || next.equalAngles?.length) && !change.reset;
       // Persist the WHOLE witness before a seed-only reevaluation. Otherwise a
@@ -3285,13 +3349,18 @@ function createWorkbench(initial) {
       Object.entries(value).flatMap(([key,v])=>key==='line'?[v]:key==='lines'||key==='points'?v:idsOf(v)) : [];
     const constraints=cache.compiled.equations.filter(row=>!chosen || idsOf(row).some(id=>selected.has(id)));
     const muscles=(model.muscles??[]).filter(ids=>!chosen || ids.some(id=>selected.has(id)));
+    const affected=new Set(), curves=(model.curves??[]).filter(c=>{
+      const keep=!chosen || anchorsOf(c).some(a=>anchorIds(a).some(id=>selected.has(id)) || affected.has(a?.mid));if(keep)affected.add(c.id);return keep;
+    }).map(c=>c.kind==='circle'?{id:c.id,kind:c.kind,center:publicAnchor(c.center),normal:segRef(cache.get(c.axis)),radius:c.radius}:{id:c.id,kind:c.kind,ends:c.ends.map(publicAnchor)});
     for(const id of [...constraints.flatMap(idsOf),...muscles.flat()]) included.add(id);
     for(const id of [...included]) if(id) included.add(cache.get(id).n.parent);
     const {result,poses}=definition();
-    return {points:[...cache.values()].filter(e=>included.has(e.n.id)).map(e=>({ref:e.ref,label:e.n.label,
+    const geometry=curveGeometry();
+    const midpoints=(model.midpoints??[]).filter(e=>!chosen || (Array.isArray(e)?e.some(id=>selected.has(id) || selected.has(cache.get(id).n.parent)):affected.has(e))).map(e=>midpointFeature(e,geometry));
+    return {...(midpoints.length?{midpoints}:{}),points:[...cache.values()].filter(e=>included.has(e.n.id)).map(e=>({ref:e.ref,label:e.n.label,
         parent:e.n.parent===null?null:cache.get(e.n.parent).ref,position:e.p,
         fixed:poses.get(e.n.id).fixed || result.mobility==='full',worldFixed:poses.get(e.n.id).fixed})),
-      constraints:constraints.map(projectEquation),muscles:muscles.map(ids=>({refs:ids.map(id=>cache.get(id).ref)})),
+      ...(curves.length?{curves}:{}),constraints:constraints.map(projectEquation),muscles:muscles.map(ids=>({refs:ids.map(id=>cache.get(id).ref)})),
       definition:definitionSummary(result),coordinates:coordinates(),solver:{complete:false},
       missing:refs?.filter(ref=>!index.has(serialize(ref.path))) ?? [],
       context:{view:{...view,target:cache.get(view.target)?.ref ?? null},viewport,selection,tool}};
@@ -3305,6 +3374,8 @@ function createWorkbench(initial) {
     const points=diff(before.points,after.points,p=>serialize(p.ref.path));
     points.remove=points.remove.map(p=>p.ref);
     return {points,constraints:diff(before.constraints,after.constraints,serialize),
+      ...(before.midpoints || after.midpoints?{midpoints:diff(before.midpoints??[],after.midpoints??[],v=>serialize(v.mid))}:{}),
+      ...(before.curves || after.curves?{curves:diff(before.curves??[],after.curves??[],c=>c.id)}:{}),
       muscles:diff(before.muscles,after.muscles,serialize),
       ...Object.fromEntries(['definition','coordinates','solver','missing','context']
         .filter(key=>serialize(before[key])!==serialize(after[key])).map(key=>[key,after[key]]))};
@@ -3388,11 +3459,12 @@ function createWorkbench(initial) {
         types: {
           PointRef:'{path: string[]}; origin: {path:[]}; use returned paths, not display labels or IDs',
           BoneRef:'[parent PointRef, child PointRef]; existing directed bone only',
+          CurveId:'positive integer identifier of a construction curve',MuscleAnchor:'PointRef | {mid:LineRef | CurveId}; midpoint only on open straight muscles',MuscleLinkResult:'MuscleResult | CurveId',
           LineRef:'[PointRef, PointRef]; existing bone or muscle (query only for muscles)',
           AngleRef:'BoneRef | {t:"guide",ref:PointRef}; guide must be visible in current base view',
           Position:'[finite x, finite y, finite z] in the same embedding as points.position; not root-chart coordinates',Pixel:'[finite x, finite y]',
           ScreenPoint:'{at:Pixel}; plane through parent, parallel to screen',ScreenStroke:'{from:Pixel,at:Pixel}; first bone on empty model',
-          PointRefs:'PointRef[]; non-empty',Selectable:'{t:"point"|"guide",ref:PointRef} | {t:"segment",ref:BoneRef} | {t:"muscle",ref:LineRef} | {t:"marker",id:string}',
+          PointRefs:'PointRef[]; non-empty',Selectable:'{t:"point"|"guide",ref:PointRef} | {t:"segment",ref:BoneRef} | {t:"muscle",ref:LineRef} | {t:"curve",id:CurveId} | {t:"support",mid:LineRef,parent:PointRef} | {t:"marker",id:string}',
           Length:'finite number >= 1e-12',Radians:'finite radians; two-line included angle 0..PI; zero/dihedral wraps modulo 2PI',
           DrawPlane:'"screen" (default) | "base" | "zero"; explicit base/zero require endpoint on that plane',
           ParallelSide:'"same" | "opposite"; explicit choice required',Slot:'"r" (length) | "a" (parent direction) | "b" (zero angle)',
@@ -3475,7 +3547,8 @@ function createWorkbench(initial) {
       const lines=t.lines.map(id=>segRef(cache.get(id)));
       return {lines,sign:t.sign,remove:{action:'rel.detachAngle',args:lines}};
     }),...(g.zero?{zero:true}:{})}));
-    return structuredClone({ points, relations, muscles, distances, angleEqualities, coordinates:coordinates(), definition:result, baseLength: cache.get(1)?.n.r.kind === 'dim' ? cache.get(1).n.r.value : null,
+    const geometry=curveGeometry();
+    return structuredClone({ points, relations, muscles, curves:[...geometry.values()],midpoints:(model.midpoints??[]).map(e=>midpointFeature(e,geometry)), distances, angleEqualities, coordinates:coordinates(), definition:result, baseLength: cache.get(1)?.n.r.kind === 'dim' ? cache.get(1).n.r.value : null,
       view: { ...view, target: cache.get(view.target)?.ref ?? null }, display, selection, selectionScope, tool, settings,
       history: { undo: undo.length, redo: redo.length }, viewport });
   }
@@ -3749,13 +3822,17 @@ function drawScene() {
       picks.guide = { ref, line };
     }
   }
+  const drawingMuscle=state.tool==='muscle', foreground='#527b8a', background='#a9cbd2';
+  const ink=(primary,active,over)=>primary?(active?'#07677d':over?'#20889a':foreground):(active?'#71a9b5':over?'#88b7c2':background);
   const ordered = [...state.points].sort((a, b) => project(a.position)[2] - project(b.position)[2]);
+  const midpointPicks=[];
+  const addMid=(anchor,pos)=>midpointPicks.push({ref:{t:'mid',ref:anchor},at:project(pos),position:pos});
   for (const edge of state.muscles ?? []) {
     const [a,b] = edge.refs.map(getPoint);
     const ref={t:'muscle',ref:edge.refs}, line=[project(a.position),project(b.position)];
     const active=selected(ref), over=serialize(hover?.ref)===serialize(ref);
-    stroke(line,active?'#71a9b5':over?'#88b7c2':'#a9cbd2',active||over?3:1.7);
-    picks.segments.push({ref,line});
+    stroke(line,ink(drawingMuscle,active,over),active||over?3:1.7);
+    picks.segments.push({ref,line});addMid({mid:edge.refs},add(mul(a.position,.5),mul(b.position,.5)));
   }
   for (const p of ordered) {
     if (!p.parent) continue;
@@ -3763,7 +3840,7 @@ function drawScene() {
     const line = [project(parent.position), project(p.position)];
     const active = selected(ref) || (selected({ t: 'point', ref: p.ref }) && selected({ t: 'point', ref: p.parent }));
     const over = serialize(hover?.ref) === serialize(ref);
-    stroke(line, p.fixed ? '#000' : active ? '#07677d' : over ? '#20889a' : '#527b8a', active || over ? 3 : 1.7);
+    stroke(line, !drawingMuscle && p.fixed ? '#000' : ink(!drawingMuscle,active,over), active || over ? 3 : 1.7);
     picks.segments.push({ ref, line, point: p });
     if (p.marker && parent.params) {
       const line = markerShape(parent, p);
@@ -3773,6 +3850,14 @@ function drawScene() {
       }
     }
   }
+  for(const c of state.curves){
+    const ref={t:'curve',id:c.id},line=c.kind==='line'?c.ends.map(project):Array.from({length:73},(_,i)=>{
+      const angle=i*TAU/72;return project(add(c.center,mul(add(mul(c.axes[0],Math.cos(angle)),mul(c.axes[1],Math.sin(angle))),c.radius)));});
+    stroke(line,ink(drawingMuscle,selected(ref),hover?.ref?.t==='curve' && hover.ref.id===c.id),1.7);picks.segments.push({ref,line});if(c.middle)addMid({mid:c.id},c.middle);
+  }
+  for(const f of state.midpoints){const at=project(f.position);for(const parent of f.parents){const ref={t:'support',mid:f.mid,parent},line=[project(getPoint(parent).position),at];stroke(line,ink(!drawingMuscle,selected(ref),serialize(hover?.ref)===serialize(ref)),1.7);picks.segments.unshift({ref,line});}dotAt(at,3.8,'#fff','#335b68');}
+  picks.midpoints=midpointPicks;
+  const midHit=(gesture?.snap??hover);if(drawingMuscle && midHit?.ref?.t==='mid')dotAt(midHit.at,7,'#cce7ec','#07677d');
   drawDimensions(ordered);
   for (const p of ordered) {
     const at = project(p.position), ref = { t: 'point', ref: p.ref };
@@ -3827,6 +3912,7 @@ function hit(at, tolerance, forContext) {
     if (distance <= best) { best = distance; found = p; }
   }
   if (found) return found;
+  if(state.tool==='muscle' && !forContext){for(const m of picks.midpoints){const d=norm(sub(at,m.at));if(d<=best){best=d;found=m;}}if(found)return found;}
   best = Infinity;
   const find = (items, limit) => {
     for (const p of items) for (let i = 1; i < p.line.length; i++) {
@@ -3913,11 +3999,12 @@ function renderPanels() {
     return;
   }
   const muscle=state.selection.length===1 && state.selection[0].t==='muscle' && state.muscles.find(e=>serialize(e.refs)===serialize(state.selection[0].ref));
+  const one=state.selection.length===1 && state.selection[0];
+  if(one?.t==='support'){dims.textContent='派生骨线：'+refPath(one.parent)+' → 肌线中点。随上游更新，不驱动原骨架。';return;}
+  if(one?.t==='curve'){const c=state.curves.find(c=>c.id===one.id);dims.textContent=c.kind==='circle'?'圆肌线 · 半径 '+format(c.radius):'直肌线 · 长度 '+format(norm(sub(...c.ends)));dims.append(button('删除肌线及依赖构造',()=>remove(one)));return;}
   if (muscle) {
     const rel=distanceFor(muscle.refs);
     dims.textContent=`肌线 ${muscle.refs.map(refPath).join(' - ')}\n测量长度 ${format(muscle.length)}\n${rel?'端点距离驱动 '+format(rel.value):'仅测量；尚无端点距离驱动'}`;
-    dims.append(button('标注端点距离',()=>editForm('端点距离',rel?.value??muscle.length,true,[12,12],v=>act('dim.setDistance',...muscle.refs,v))));
-    if(rel) dims.append(button('解除端点距离',()=>act(rel.remove.action,...rel.remove.args)));
     dims.append(button('删除肌线',()=>act('muscle.remove',...muscle.refs)));
     return;
   }
@@ -3954,14 +4041,16 @@ function renderPanels() {
   if (p.equalLengths.length) row(`与 ${p.equalLengths.map(line=>refPath(line[1])).join('、')} 等长 · 退出等长组`,'rel.detachLength',[seg.ref]);
 }
 function update(panels = true) {
+  const previousTool=state?.tool;
   state = app.api.snapshot();
+  if(previousTool!==state.tool){hover=null;muscleAnchor=null;}
   byPath = new Map(state.points.map(p => [key(p.ref), p]));
   byLine=new Map();
   for (const rel of state.relations) for (const [,ref] of rel.lines) {
     const k=key(ref); if (!byLine.has(k)) byLine.set(k,[]); byLine.get(k).push(rel);
   }
   selectionKeys = new Set(state.selection.map(serialize));
-  if (state.tool!=='muscle' || muscleAnchor && !getPoint(muscleAnchor)) muscleAnchor=null;
+  if (state.tool!=='muscle') muscleAnchor=null;
   if (panels) renderPanels();
   else {
     $('viewName').textContent = ({ '3d': '三维视图', base: '基面视图', zero: '零位面视图' })[state.view.mode];
@@ -3970,7 +4059,7 @@ function update(panels = true) {
   scheduleDraw();
 }
 app.subscribe(effects => {
-  if (effects.includes('model')) { lastClick = null; muscleAnchor = null; angleReference = null; closePopups(); }
+  if (effects.includes('model')) { hover=null; lastClick = null; muscleAnchor = null; angleReference = null; closePopups(); }
   update(!gesture && effects.some(effect => effect === 'model' || effect === 'session'));
 });
 new ResizeObserver(() => {
@@ -4011,8 +4100,11 @@ function context(hit, at) {
     item('标注端点距离',()=>editForm('端点距离',value,true,at,v=>act('dim.setDistance',...refs,v)));
     if(rel) item('解除端点距离',()=>act(rel.remove.action,...rel.remove.args));
   };
+  if(ref?.t==='support'){act('select.set',ref);return;}
+  if(ref?.t==='curve'){act('select.set',ref);item('删除肌线及依赖构造',()=>act('muscle.removeCurve',ref.id));show(menu,at);return;}
+  if(state.tool==='muscle' && ref?.t==='segment'){item('以子端为圆心、垂直此骨线画圆',()=>editForm('圆肌线半径',getPoint(ref.ref[1]).params.r.value,true,at,v=>act('muscle.circle',ref.ref[1],ref.ref,v)));show(menu,at);return;}
   if (ref?.t==='muscle') {
-    act('select.set',ref);distanceItems(ref.ref);
+    act('select.set',ref);
     item('删除肌线',()=>act('muscle.remove',...ref.ref));
     show(menu,at); return;
   }
@@ -4034,7 +4126,7 @@ function context(hit, at) {
   const points=state.selection.filter(r=>r.t==='point');
   if(onSelection && points.length===2 && state.selection.length===2) {
     distanceItems(points.map(r=>r.ref));
-  } else if (onSelection && segments.length >= 2 && segments.length===state.selection.length) {
+  } else if (onSelection && segments.length >= 2 && segments.length+points.length===state.selection.length) {
     const [a,b]=segments.map(s=>s.ref);
     relationControls(item,segments);
     if (segments.length===2) {
@@ -4077,7 +4169,7 @@ function remove(ref) {
   if (ref && ref.t !== 'guide') act(ref.t === 'marker' ? 'rel.remove' : 'edit.delete', ref);
 }
 function selectHit(ref, toggle) {
-  if (['label', 'passive-label'].includes(ref?.t)) return;
+  if (['mid','label', 'passive-label'].includes(ref?.t)) return;
   multi = toggle || false;
   if (toggle && ref) act('select.toggle', ref);
   else if (ref?.t === 'point') act('select.subtree', ref.ref);
@@ -4092,7 +4184,7 @@ const pointerHit = (e, at) => hit(at, state.settings.hit[e.pointerType === 'touc
 // One hit policy drives preview, highlight and commit; never snap to the start.
 const muscleTarget=(e,at,start)=>{
   const hit=pointerHit(e,at);
-  return hit?.ref.t==='point' && !same(hit.ref.ref,start) ? hit : null;
+  return ['point','mid'].includes(hit?.ref.t) && serialize(hit.ref.ref)!==serialize(start) ? hit : null;
 };
 canvas.onpointerdown = e => {
   const previous = lastClick;
@@ -4126,9 +4218,9 @@ canvas.onpointermove = e => {
       if (!state.points.length) g.preview = [g.at, at];
       else if (p) g.preview = [project(p.position), at];
     } else if (state.tool === 'muscle') {
-      if (p) {
-        g.snap=muscleTarget(e,at,p.ref); hover=null;
-        g.preview=[project(p.position),g.snap ? project(g.snap.point.position) : at];
+      if (p || g.target?.ref.t==='mid') {
+        g.snap=muscleTarget(e,at,g.target.ref.ref); hover=null;
+        g.preview=[g.target.at,g.snap ? g.snap.at : at];
       }
     } else if (!g.target) g.box = [g.at, at];
     else if (p) {
@@ -4159,17 +4251,18 @@ canvas.onpointerup = e => {
     if (!g.moved) {
       const ref = g.target?.ref;
       if (ref && !g.ctrl && !e.ctrlKey) lastClick = { ref, repeated: serialize(ref) === serialize(g.previous?.ref) };
-      if (state.tool === 'muscle' && !g.ctrl && ref?.t === 'point') {
-        if (!muscleAnchor) { muscleAnchor=ref.ref; selectHit(ref, false); report('已选起点；再点一个已有点完成肌线。'); }
+      if (state.tool === 'muscle' && !g.ctrl && ['point','mid'].includes(ref?.t)) {
+        if (!muscleAnchor && ref.t==='mid' && !act('muscle.takeMidpoint',ref.ref.mid).ok)return;
+        if (!muscleAnchor) { muscleAnchor=ref.ref; if(ref.t==='mid')act('select.clear');else selectHit(ref, false); report('已选起点；再点一个骨点或肌线中点完成肌线。'); }
         else if (serialize(muscleAnchor)!==serialize(ref.ref)) {
-          const result=act('muscle.add', muscleAnchor, ref.ref);
+          const result=act('muscle.link', muscleAnchor, ref.ref);
           if (result.ok) { muscleAnchor=null; act('select.clear'); }
         }
       } else selectHit(ref, g.ctrl);
     } else if (!g.ctrl && state.tool === 'muscle') {
       const start=g.target?.ref, end=muscleTarget(e,at,start?.ref)?.ref;
-      if (start?.t==='point' && end?.t==='point') {
-        if (act('muscle.add',start.ref,end.ref).ok) muscleAnchor=null;
+      if (['point','mid'].includes(start?.t) && ['point','mid'].includes(end?.t)) {
+        if (act('muscle.link',start.ref,end.ref).ok) muscleAnchor=null;
       } else report('肌线必须连接两个已有点。',true);
     } else if (!g.ctrl && state.tool === 'draw') {
       if (!state.points.length) act('draw.start', { from: g.at, at });

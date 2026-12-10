@@ -429,7 +429,7 @@ test('[agent/discovery-types] narrow signatures include transitive input and res
   assert.deepEqual(names(A.describe({actions:['edit.move']})),
     ['MoveOptions','MoveScope','Pixel','PointRef','PointRefs','Position','ScreenPoint'].sort());
   assert.deepEqual(names(A.describe({actions:['line.info']})),['BoneRef','LineInfo','LineRef','PointRef','Position'].sort());
-  assert.deepEqual(names(A.describe({actions:['edit.delete']})),['BoneRef','LineRef','PointRef','Selectable'].sort());
+  assert.deepEqual(names(A.describe({actions:['edit.delete']})),['BoneRef','CurveId','LineRef','PointRef','Selectable'].sort());
   assert.deepEqual(A.describe({actions:[]}).types,{});
   assert.deepEqual(A.describe({actions:['draw.arc']}).types,{});
   const d=A.describe();

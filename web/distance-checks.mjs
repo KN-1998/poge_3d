@@ -161,3 +161,21 @@ test('[distance/round2-muscle-lifecycle] deleting a muscle removes only the refe
   f.ok('muscle.remove',a,b);assert.equal(f.api.snapshot().muscles.length,0);assert.equal(f.api.snapshot().distances.length,1);
   f.ok('dim.setDistance',b,a,Math.sqrt(20));near(distance(f,a,b),Math.sqrt(20));expectDefinition(f,{dof:0});
 });
+
+test('[muscle/construction] midpoint supports follow both mothers; derived links and circles never solve the skeleton',()=>{
+  const f=fixture(),t=f.ok('draw.start',[0,0,2]),a=f.ok('draw.extend',t,[4,0,2]),b=f.ok('draw.extend',O,[0,6,0]);
+  const baseline=f.api.snapshot(),equations=f.ok('model.constraints');f.ok('muscle.add',a,b);
+  const m=f.ok('muscle.takeMidpoint',[b,a]);const feature=f.api.snapshot().midpoints[0];
+  assert.deepEqual(feature.parents,[t,O]);for(const parent of feature.parents)f.ok('select.set',{t:'support',mid:m.mid,parent});
+  const line=f.ok('muscle.link',m,O),circle=f.ok('muscle.circle',{mid:line},[O,t],2);
+  const state=f.api.snapshot();assert.deepEqual(state.points,baseline.points);assert.deepEqual(f.ok('model.constraints'),equations);
+  assert.deepEqual(state.midpoints[1].position,state.curves[1].center);for(const axis of state.curves[1].axes)near(axis[2],0);
+  f.reject('E-NOTFOUND','muscle.link',{mid:circle},a);const saved=f.ok('file.save');f.ok('file.open',saved);
+  f.ok('muscle.remove',a,b);assert.equal(f.api.snapshot().curves.length,0);assert.equal(f.api.snapshot().midpoints.length,0);
+  f.ok('history.undo');assert.equal(f.ok('file.save'),saved);f.ok('dim.setLength',[t,a],8);assert.notDeepEqual(f.api.snapshot().curves[1].center,state.curves[1].center);
+});
+test('[muscle/construction] common mother is not duplicated; circle center need not be on its circumference',()=>{
+  const f=fixture(),a=f.ok('draw.start',[3,0,0]),b=f.ok('draw.extend',O,[0,4,0]);f.ok('muscle.add',a,b);
+  f.ok('muscle.takeMidpoint',[a,b]);f.ok('muscle.takeMidpoint',[b,a]);assert.deepEqual(f.api.snapshot().midpoints.map(m=>m.parents),[[O]]);
+  f.ok('muscle.circle',a,[O,a],2);const c=f.api.snapshot().curves[0];assert.deepEqual(c.center,f.api.snapshot().points[1].position);for(const v of c.axes)near(v[0],0);assert.equal(c.radius,2);
+});

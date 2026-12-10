@@ -255,7 +255,7 @@ try {
   assert.ok(await page.getByRole('button', {name:'标注折角', exact:true}).isHidden());
   assert.ok(await page.locator('#editor').isHidden());
   for (const [label,field,expected] of [['垂直','pairs',Math.PI/2],['平行（反向）','pairs',Math.PI],['等长','equalLengths',null]]) {
-    await page.getByRole('button',{name:label,exact:true}).click();
+    await page.locator('#menu').getByRole('button',{name:label,exact:true}).click();
     const doc=await page.evaluate(()=>JSON.parse(Poge3D.run('file.save').data));
     assert.deepEqual(doc[field], expected===null ? [[1,2]] : [{lines:[1,2],angle:expected}]);
     await page.keyboard.press('Control+z');
@@ -486,7 +486,7 @@ try {
     try{drawScene();}finally{ctx.stroke=original;}
     return colors;
   });
-  assert.ok(muscleInk.includes('#a9cbd2'),'unselected muscle is light cyan');
+  assert.ok(muscleInk.includes('#527b8a') && muscleInk.includes('#a9cbd2'),'active muscle and background skeleton use contrasting ink');
   await mouse.click(...at(await muscleMid('A1','A2')),{button:'right'});
   assert.equal((await snapshot()).selection[0].t,'muscle');
   assert.ok((await page.locator('#dimensions').innerText()).includes('\u6d4b\u91cf\u957f\u5ea6'));
@@ -520,9 +520,14 @@ try {
   assert.deepEqual((await snapshot()).points,boneState.points,'muscle drag never drags the skeleton');
   assert.deepEqual((await snapshot()).view,boneState.view);
   await mouse.click(...at(await muscleMid('A2','A3')));
+  assert.equal((await snapshot()).midpoints.length,1);
+  await page.keyboard.press('Escape');
+  await page.locator('#select').click();
+  await mouse.click(...at(await muscleMid('A2','A3')));
   await page.keyboard.press('Delete');
   assert.equal((await snapshot()).muscles.length,1);
   assert.deepEqual((await snapshot()).points,boneState.points);
+  await page.locator('#muscle').click();
   await mouse.move(...at(await pointScreen('A2'))); await mouse.down();
   await mouse.move(...at(await pointScreen('A3')),{steps:5});
   assert.ok(await page.evaluate(()=>!!gesture?.snap));

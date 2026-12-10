@@ -258,13 +258,17 @@ function drawScene() {
       picks.guide = { ref, line };
     }
   }
+  const drawingMuscle=state.tool==='muscle', foreground='#527b8a', background='#a9cbd2';
+  const ink=(primary,active,over)=>primary?(active?'#07677d':over?'#20889a':foreground):(active?'#71a9b5':over?'#88b7c2':background);
   const ordered = [...state.points].sort((a, b) => project(a.position)[2] - project(b.position)[2]);
+  const midpointPicks=[];
+  const addMid=(anchor,pos)=>midpointPicks.push({ref:{t:'mid',ref:anchor},at:project(pos),position:pos});
   for (const edge of state.muscles ?? []) {
     const [a,b] = edge.refs.map(getPoint);
     const ref={t:'muscle',ref:edge.refs}, line=[project(a.position),project(b.position)];
     const active=selected(ref), over=serialize(hover?.ref)===serialize(ref);
-    stroke(line,active?'#71a9b5':over?'#88b7c2':'#a9cbd2',active||over?3:1.7);
-    picks.segments.push({ref,line});
+    stroke(line,ink(drawingMuscle,active,over),active||over?3:1.7);
+    picks.segments.push({ref,line});addMid({mid:edge.refs},add(mul(a.position,.5),mul(b.position,.5)));
   }
   for (const p of ordered) {
     if (!p.parent) continue;
@@ -272,7 +276,7 @@ function drawScene() {
     const line = [project(parent.position), project(p.position)];
     const active = selected(ref) || (selected({ t: 'point', ref: p.ref }) && selected({ t: 'point', ref: p.parent }));
     const over = serialize(hover?.ref) === serialize(ref);
-    stroke(line, p.fixed ? '#000' : active ? '#07677d' : over ? '#20889a' : '#527b8a', active || over ? 3 : 1.7);
+    stroke(line, !drawingMuscle && p.fixed ? '#000' : ink(!drawingMuscle,active,over), active || over ? 3 : 1.7);
     picks.segments.push({ ref, line, point: p });
     if (p.marker && parent.params) {
       const line = markerShape(parent, p);
@@ -282,6 +286,14 @@ function drawScene() {
       }
     }
   }
+  for(const c of state.curves){
+    const ref={t:'curve',id:c.id},line=c.kind==='line'?c.ends.map(project):Array.from({length:73},(_,i)=>{
+      const angle=i*TAU/72;return project(add(c.center,mul(add(mul(c.axes[0],Math.cos(angle)),mul(c.axes[1],Math.sin(angle))),c.radius)));});
+    stroke(line,ink(drawingMuscle,selected(ref),hover?.ref?.t==='curve' && hover.ref.id===c.id),1.7);picks.segments.push({ref,line});if(c.middle)addMid({mid:c.id},c.middle);
+  }
+  for(const f of state.midpoints){const at=project(f.position);for(const parent of f.parents){const ref={t:'support',mid:f.mid,parent},line=[project(getPoint(parent).position),at];stroke(line,ink(!drawingMuscle,selected(ref),serialize(hover?.ref)===serialize(ref)),1.7);picks.segments.unshift({ref,line});}dotAt(at,3.8,'#fff','#335b68');}
+  picks.midpoints=midpointPicks;
+  const midHit=(gesture?.snap??hover);if(drawingMuscle && midHit?.ref?.t==='mid')dotAt(midHit.at,7,'#cce7ec','#07677d');
   drawDimensions(ordered);
   for (const p of ordered) {
     const at = project(p.position), ref = { t: 'point', ref: p.ref };
@@ -336,6 +348,7 @@ function hit(at, tolerance, forContext) {
     if (distance <= best) { best = distance; found = p; }
   }
   if (found) return found;
+  if(state.tool==='muscle' && !forContext){for(const m of picks.midpoints){const d=norm(sub(at,m.at));if(d<=best){best=d;found=m;}}if(found)return found;}
   best = Infinity;
   const find = (items, limit) => {
     for (const p of items) for (let i = 1; i < p.line.length; i++) {
@@ -422,11 +435,12 @@ function renderPanels() {
     return;
   }
   const muscle=state.selection.length===1 && state.selection[0].t==='muscle' && state.muscles.find(e=>serialize(e.refs)===serialize(state.selection[0].ref));
+  const one=state.selection.length===1 && state.selection[0];
+  if(one?.t==='support'){dims.textContent='派生骨线：'+refPath(one.parent)+' → 肌线中点。随上游更新，不驱动原骨架。';return;}
+  if(one?.t==='curve'){const c=state.curves.find(c=>c.id===one.id);dims.textContent=c.kind==='circle'?'圆肌线 · 半径 '+format(c.radius):'直肌线 · 长度 '+format(norm(sub(...c.ends)));dims.append(button('删除肌线及依赖构造',()=>remove(one)));return;}
   if (muscle) {
     const rel=distanceFor(muscle.refs);
     dims.textContent=`肌线 ${muscle.refs.map(refPath).join(' - ')}\n测量长度 ${format(muscle.length)}\n${rel?'端点距离驱动 '+format(rel.value):'仅测量；尚无端点距离驱动'}`;
-    dims.append(button('标注端点距离',()=>editForm('端点距离',rel?.value??muscle.length,true,[12,12],v=>act('dim.setDistance',...muscle.refs,v))));
-    if(rel) dims.append(button('解除端点距离',()=>act(rel.remove.action,...rel.remove.args)));
     dims.append(button('删除肌线',()=>act('muscle.remove',...muscle.refs)));
     return;
   }
@@ -463,14 +477,16 @@ function renderPanels() {
   if (p.equalLengths.length) row(`与 ${p.equalLengths.map(line=>refPath(line[1])).join('、')} 等长 · 退出等长组`,'rel.detachLength',[seg.ref]);
 }
 function update(panels = true) {
+  const previousTool=state?.tool;
   state = app.api.snapshot();
+  if(previousTool!==state.tool){hover=null;muscleAnchor=null;}
   byPath = new Map(state.points.map(p => [key(p.ref), p]));
   byLine=new Map();
   for (const rel of state.relations) for (const [,ref] of rel.lines) {
     const k=key(ref); if (!byLine.has(k)) byLine.set(k,[]); byLine.get(k).push(rel);
   }
   selectionKeys = new Set(state.selection.map(serialize));
-  if (state.tool!=='muscle' || muscleAnchor && !getPoint(muscleAnchor)) muscleAnchor=null;
+  if (state.tool!=='muscle') muscleAnchor=null;
   if (panels) renderPanels();
   else {
     $('viewName').textContent = ({ '3d': '三维视图', base: '基面视图', zero: '零位面视图' })[state.view.mode];
@@ -479,7 +495,7 @@ function update(panels = true) {
   scheduleDraw();
 }
 app.subscribe(effects => {
-  if (effects.includes('model')) { lastClick = null; muscleAnchor = null; angleReference = null; closePopups(); }
+  if (effects.includes('model')) { hover=null; lastClick = null; muscleAnchor = null; angleReference = null; closePopups(); }
   update(!gesture && effects.some(effect => effect === 'model' || effect === 'session'));
 });
 new ResizeObserver(() => {
@@ -520,8 +536,11 @@ function context(hit, at) {
     item('标注端点距离',()=>editForm('端点距离',value,true,at,v=>act('dim.setDistance',...refs,v)));
     if(rel) item('解除端点距离',()=>act(rel.remove.action,...rel.remove.args));
   };
+  if(ref?.t==='support'){act('select.set',ref);return;}
+  if(ref?.t==='curve'){act('select.set',ref);item('删除肌线及依赖构造',()=>act('muscle.removeCurve',ref.id));show(menu,at);return;}
+  if(state.tool==='muscle' && ref?.t==='segment'){item('以子端为圆心、垂直此骨线画圆',()=>editForm('圆肌线半径',getPoint(ref.ref[1]).params.r.value,true,at,v=>act('muscle.circle',ref.ref[1],ref.ref,v)));show(menu,at);return;}
   if (ref?.t==='muscle') {
-    act('select.set',ref);distanceItems(ref.ref);
+    act('select.set',ref);
     item('删除肌线',()=>act('muscle.remove',...ref.ref));
     show(menu,at); return;
   }
@@ -543,7 +562,7 @@ function context(hit, at) {
   const points=state.selection.filter(r=>r.t==='point');
   if(onSelection && points.length===2 && state.selection.length===2) {
     distanceItems(points.map(r=>r.ref));
-  } else if (onSelection && segments.length >= 2 && segments.length===state.selection.length) {
+  } else if (onSelection && segments.length >= 2 && segments.length+points.length===state.selection.length) {
     const [a,b]=segments.map(s=>s.ref);
     relationControls(item,segments);
     if (segments.length===2) {
@@ -586,7 +605,7 @@ function remove(ref) {
   if (ref && ref.t !== 'guide') act(ref.t === 'marker' ? 'rel.remove' : 'edit.delete', ref);
 }
 function selectHit(ref, toggle) {
-  if (['label', 'passive-label'].includes(ref?.t)) return;
+  if (['mid','label', 'passive-label'].includes(ref?.t)) return;
   multi = toggle || false;
   if (toggle && ref) act('select.toggle', ref);
   else if (ref?.t === 'point') act('select.subtree', ref.ref);
@@ -601,7 +620,7 @@ const pointerHit = (e, at) => hit(at, state.settings.hit[e.pointerType === 'touc
 // One hit policy drives preview, highlight and commit; never snap to the start.
 const muscleTarget=(e,at,start)=>{
   const hit=pointerHit(e,at);
-  return hit?.ref.t==='point' && !same(hit.ref.ref,start) ? hit : null;
+  return ['point','mid'].includes(hit?.ref.t) && serialize(hit.ref.ref)!==serialize(start) ? hit : null;
 };
 canvas.onpointerdown = e => {
   const previous = lastClick;
@@ -635,9 +654,9 @@ canvas.onpointermove = e => {
       if (!state.points.length) g.preview = [g.at, at];
       else if (p) g.preview = [project(p.position), at];
     } else if (state.tool === 'muscle') {
-      if (p) {
-        g.snap=muscleTarget(e,at,p.ref); hover=null;
-        g.preview=[project(p.position),g.snap ? project(g.snap.point.position) : at];
+      if (p || g.target?.ref.t==='mid') {
+        g.snap=muscleTarget(e,at,g.target.ref.ref); hover=null;
+        g.preview=[g.target.at,g.snap ? g.snap.at : at];
       }
     } else if (!g.target) g.box = [g.at, at];
     else if (p) {
@@ -668,17 +687,18 @@ canvas.onpointerup = e => {
     if (!g.moved) {
       const ref = g.target?.ref;
       if (ref && !g.ctrl && !e.ctrlKey) lastClick = { ref, repeated: serialize(ref) === serialize(g.previous?.ref) };
-      if (state.tool === 'muscle' && !g.ctrl && ref?.t === 'point') {
-        if (!muscleAnchor) { muscleAnchor=ref.ref; selectHit(ref, false); report('已选起点；再点一个已有点完成肌线。'); }
+      if (state.tool === 'muscle' && !g.ctrl && ['point','mid'].includes(ref?.t)) {
+        if (!muscleAnchor && ref.t==='mid' && !act('muscle.takeMidpoint',ref.ref.mid).ok)return;
+        if (!muscleAnchor) { muscleAnchor=ref.ref; if(ref.t==='mid')act('select.clear');else selectHit(ref, false); report('已选起点；再点一个骨点或肌线中点完成肌线。'); }
         else if (serialize(muscleAnchor)!==serialize(ref.ref)) {
-          const result=act('muscle.add', muscleAnchor, ref.ref);
+          const result=act('muscle.link', muscleAnchor, ref.ref);
           if (result.ok) { muscleAnchor=null; act('select.clear'); }
         }
       } else selectHit(ref, g.ctrl);
     } else if (!g.ctrl && state.tool === 'muscle') {
       const start=g.target?.ref, end=muscleTarget(e,at,start?.ref)?.ref;
-      if (start?.t==='point' && end?.t==='point') {
-        if (act('muscle.add',start.ref,end.ref).ok) muscleAnchor=null;
+      if (['point','mid'].includes(start?.t) && ['point','mid'].includes(end?.t)) {
+        if (act('muscle.link',start.ref,end.ref).ok) muscleAnchor=null;
       } else report('肌线必须连接两个已有点。',true);
     } else if (!g.ctrl && state.tool === 'draw') {
       if (!state.points.length) act('draw.start', { from: g.at, at });
