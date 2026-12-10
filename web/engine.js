@@ -364,6 +364,20 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
     if(dependent>excess) redundant.push({reason:'dependent-endpoint-distance',
       lines:[...boundaries.keys()].flatMap(r=>r.points),excess:dependent-excess});
   }
+  // Direction identities do not require fixed radii. Use unit-vector Gram
+  // coordinates here; raw bone-vector normal forms use the SAME gramReduce.
+  const floating=new Set(freeAngles.flatMap(g=>g.terms.map(t=>angleKey(t.lines))));
+  const fixedRows=[...rows.values()].filter(r=>!r.provisional && !floating.has(angleKey(r.lines)));
+  if(fixedRows.length) {
+    const ids=doc.nodes.map(n=>n.id),equations=ids.map(id=>({terms:[[gramKey(id,id),1]],value:1}));
+    for(const row of fixedRows)equations.push({terms:[[gramKey(...row.lines),1]],value:row.value??cosine(row.angle)});
+    for(const [key,q] of fixedGramEntries(gramReduce(equations,ids))) {
+      const [,a,b]=key.split(':').map(Number);if(a===b || rows.has(angleKey([a,b])))continue;
+      const value=Number(q[0])/Number(q[1]);if(!finite(value) || value< -1 || value>1)continue;
+      const angle=Math.acos(value);if(pole(angle) && q[0]!==q[1] && q[0]!==-q[1])continue;
+      rows.set(angleKey([a,b]),{lines:pairIds(a,b),angle,value,source:'gram-span',derived:true,provisional:false});
+    }
+  }
   const compiledNodes=doc.nodes.map(n=>{
     const row=n.id && rows.get(angleKey([n.parent,n.id]));
     return row?{...n,a:param(row.angle,'dim')}:n;
@@ -490,17 +504,33 @@ function sphereProgram(doc, prefer, equations=directionEquations(doc)) {
 
 // Direction reconstruction precedes parent-frame/endpoint reconstruction.
 function solveSpheres(program, doc, continuity, prefer) {
-  const {plan,anchors,signed,groups,frames,equations,unresolved}=program;
+  const {plan,anchors,signed,groups,frames,equations}=program;
   const axes=new Map(anchors), spaces=new Map(), fixed=new Map([...anchors.keys()].map(id=>[id,true]));
   const nodes=new Map(doc.nodes.map(n=>[n.id,n]));
   const raw=id=>frames.get(id)[2];
-  if (unresolved.length) {
-    // Keeping a satisfying stored witness is not solving a new closure.
-    const valid=equations.every(r=>Math.abs(siblingAngle(raw(r.lines[0]),raw(r.lines[1]))-r.angle)<=TOL);
-    assert(valid,'E-SOLVE',{reason:'uneliminated-direction-block',related:unresolved.flatMap(id=>groups.get(id))});
-    // Reuse the verified witness instead of re-routing a closure through the
-    // old directed dependency solver. It proves existence, NOT rigidity.
-    for (const id of unresolved) { axes.set(id,raw(id)); fixed.set(id,false); }
+  for(const block of program.blocks) {
+    const members=new Set(block),edges=block.flatMap(id=>[...program.graph.get(id)].filter(([peer])=>members.has(peer) || anchors.has(peer)).map(([peer,row])=>({id,peer,row})));
+    const valid=witness=>edges.every(({id,peer,row})=>witness.has(id) && witness.has(peer) &&
+      Math.abs(siblingAngle(witness.get(id),witness.get(peer))-row.angle)<=TOL);
+    let witness=new Map([...anchors,...block.map(id=>[id,raw(id)])]);
+    if(!valid(witness)) {
+      // A relation-certified rigid component may be lifted by ONE common
+      // rotation. Previous coordinates supply placement, never the proof.
+      // Revalidate its old witness against CURRENT targets before transport:
+      // a changed angle must not be hidden by replaying the previous shape.
+      const drive=signed.get(prefer?.drive)?.axis;
+      const floating=!program.gauge && edges.every(e=>!anchors.has(e.peer)) && block.every(id=>!program.hemispheres.has(id));
+      const local={groups:new Map(block.map(id=>[id,groups.get(id)])),
+        graph:new Map(block.map(id=>[id,new Map([...program.graph.get(id)].filter(([peer])=>members.has(peer)))]))};
+      const previous=new Map(block.flatMap(id=>{const e=continuity?.cache.get(id);return e?[[id,e.f[2]]]:[];}));
+      if(floating && members.has(drive) && valid(previous) && directionClosure(local)) {
+        const from=previous.get(drive),to=mul(raw(prefer.drive),signed.get(prefer.drive).sign),v=cross(from,to),s=norm(v),c=dot(from,to);
+        const axis=s>EPS?mul(v,1/s):continuity.cache.get(prefer.drive).f[0],angle=s>EPS?Math.atan2(s,c):c<0?PI:0;
+        witness=new Map([...previous].map(([id,d])=>[id,rotate(d,axis,angle)]));
+      }
+    }
+    assert(valid(witness),'E-SOLVE',{reason:'uneliminated-direction-block',related:block.flatMap(id=>groups.get(id))});
+    for(const id of block){axes.set(id,witness.get(id));fixed.set(id,false);}
   }
   for (const [id,links] of program.graph) if (anchors.has(id)) for (const [base,row] of links) if (anchors.has(base))
     assert(Math.abs(siblingAngle(anchors.get(id),anchors.get(base))-row.angle)<=TOL,'E-CONFLICT',{reason:'invariant-angle',related:row.source});
@@ -1138,7 +1168,7 @@ function affineDetermines(reduced,{terms,value}) {
   return [...row].every(([k,q])=>!k || !q[0]);
 }
 // PSD null energy q'Gq=0 implies Gq=0, hence WHOLE-column equations.
-// Scan fixed edges, then complete bags by simplicial graph elimination; never fill an
+// Scan fixed edges and simplicial bags, then bounded reference frontiers; never fill an
 // unknown dot from the current witness. Each saturation pass increases the
 // exact vector-kernel dimension (at most ids.length), not a convergence loop.
 function gramReduce(equations,ids) {
@@ -1149,6 +1179,7 @@ function gramReduce(equations,ids) {
     const candidates=[],record=bag=>{
       const block=gramBlock(bag.map(a=>bag.map(b=>entries.get(gramKey(a,b)))));
       if(block)for(const q of block.kernel)candidates.push({terms:bag.map((id,i)=>[String(id),q[i]]),value:0});
+      return block;
     };
     // A fixed principal edge is valid in ANY graph. Non-simplicial neighbours
     // cannot hide its zero-energy identity; this is not pose/clique enumeration.
@@ -1158,9 +1189,22 @@ function gramReduce(equations,ids) {
       const id=queue[k],peers=graph.get(id);if(!peers)continue;
       const bag=[...peers,id];
       if([...peers].some(a=>[...peers].some(b=>a!==b && !graph.get(a).has(b))))continue;
-      record(bag);
+      if(!record(bag))continue;
       graph.delete(id);for(const a of peers){graph.get(a).delete(id);queue.push(a);}
     }
+    // Extra cycle edges cannot invalidate a fixed reference subspace. Traverse
+    // residual triangle incidences and their common-neighbour frontier. In R3
+    // a minimal vector dependency has support <=4; larger pose sets are never
+    // constructed. Dense/simplicial components above need no frontier scan.
+    const supports=new Set();
+    for(const [a,peers] of graph)for(const b of peers)if(a<b)for(const c of peers)
+      if(b<c && graph.get(b).has(c)) {
+        record([a,b,c]);
+        for(const d of peers)if(d!==b && d!==c && graph.get(b).has(d) && graph.get(c).has(d)) {
+          const bag=[a,b,c,d].sort((x,y)=>x-y),key=bag.join(':');
+          if(!supports.has(key)){supports.add(key);record(bag);}
+        }
+      }
     const basis=affineReduce([...kernels,...candidates]);
     if(basis.rank===kernelRank)return {...reduced,consequences,kernels};
     kernelRank=basis.rank;
@@ -1591,13 +1635,24 @@ function directionFibres(program, variableTargets=false) {
     dimensions+=fibre;graph.delete(id);
     for(const peer of peers)graph.get(peer).delete(id);
   }
-  const residual=graph.size && !variableTargets?cycleFibres(graph):null;
-  if(graph.size && !residual || variableTargets && !parameterRegular)return null;
-  dimensions+=residual?.dimension??0;
+  if(variableTargets && (!parameterRegular || graph.size))return null;
+  const unseen=new Set(graph.keys()),cycles=[],closures=[];
+  while(unseen.size) {
+    const component=[unseen.values().next().value];unseen.delete(component[0]);
+    for(let i=0;i<component.length;i++)for(const peer of graph.get(component[i]).keys())
+      if(unseen.delete(peer))component.push(peer);
+    const local=new Map(component.map(id=>[id,graph.get(id)])),cycle=cycleFibres(local);
+    if(cycle){dimensions+=cycle.dimension;cycles.push(...cycle.cycles);continue;}
+    const closure=directionClosure({graph:local,groups:new Map(component.map(id=>[id,program.groups.get(id)]))});
+    if(!closure)return null;
+    // Independent rigid direction components each retain a 3D SO(3) orbit.
+    // Subtract only ONE common rotation below, not one per component.
+    dimensions+=3;closures.push(closure);
+  }
   const orbit=ids.length>1?3:ids.length?2:0;
   return {kind:'spherical-fibre-certificate',dimension:Math.max(0,dimensions-orbit),
-    rotationOrbit:orbit,parameterRegular,steps,redundant,...(residual?{cycles:residual.cycles}:{}),vertices:ids,
-    domain:'relation-labelled-spherical-fibres'};
+    rotationOrbit:orbit,parameterRegular,steps,redundant,...(cycles.length?{cycles}:{}),
+    ...(closures.length?{closures}:{}),vertices:ids,domain:'relation-labelled-spherical-fibres'};
 }
 
 // An open bone tree is a product of polar/meridian charts. With a single root

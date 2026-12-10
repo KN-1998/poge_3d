@@ -157,3 +157,116 @@ test('[Gram kernel/round3-row-space] invertible row combinations and ordering pr
   assert.deepEqual(closed([...mixed].reverse(),[...ids].reverse()),closed(base,ids));
   assert.deepEqual(closed([...base,...base],ids),closed(base,ids));
 });
+
+// A fixed reference span must survive extra nonchordal links around it.
+function spanWheel({scale=1,rotate=p=>p,chain=false,f=fixture()}={}) {
+  const vectors=[[1,0,0],[0,1,0],[0,0,1],[.6,.8,0],[.48,-.36,.8],[-.6,-.8,0],[.48,-.36,-.8]];
+  let parent=O,p=[0,0,0]; const l=[];
+  vectors.forEach((v,i)=>{p=chain?p.map((x,k)=>x+v[k]*scale):v.map(x=>x*scale);const end=f.api.snapshot().points.length>1?f.ok('draw.extend',parent,rotate(p)):f.ok('draw.start',rotate(p));l.push([parent,end]);f.ok('dim.setLength',l[i],scale);if(chain)parent=end;});
+  for(const [a,b] of [[0,1],[0,2],[1,2]])f.ok('rel.perpendicular',l[a],l[b]);
+  for(let a=3;a<7;a++)for(let b=0;b<3;b++)f.ok('dim.setAngle',l[a],l[b],Math.acos(vectors[a][b]));
+  for(const [a,b] of [[3,4],[4,5],[5,6],[6,3]])f.ok('rel.perpendicular',l[a],l[b]);
+  return {f,l};
+}
+test('[Gram span/blocked-reference] a spatial reference fixes missing dots despite a nonchordal surrounding cycle',()=>{
+  const vectors=[[1,0,0],[0,1,0],[0,0,1],[.6,.8,0],[.48,-.36,.8],[-.6,-.8,0],[.48,-.36,-.8]],g=(a,b)=>'g:'+Math.min(a,b)+':'+Math.max(a,b);
+  const equations=vectors.map((_,i)=>({terms:[[g(i,i),1]],value:1}));
+  for(let i=0;i<7;i++)for(let j=0;j<i;j++)if(i<3 || j<3 || [[3,4],[4,5],[5,6],[3,6]].some(p=>p[0]===j&&p[1]===i))equations.push({terms:[[g(i,j),1]],value:vectors[i].reduce((s,x,k)=>s+x*vectors[j][k],0)});
+  // Explicit exact zero rows, not the floating arithmetic used by the witness above.
+  for(const e of equations)if(Math.abs(e.value)<1e-14)e.value=0;
+  const r=gramReduce(equations,vectors.map((_,i)=>i));assert.ok(affineDetermines(r,{terms:[[g(3,5),1]],value:-1}),'missing opposite dot must be determined');
+});
+for(const options of [{},{scale:100,rotate:([x,y,z])=>[z,-x,y],chain:true}])test('[Gram span/native-drive-'+(options.chain?'cross-parent':'star')+'] reference-complete cyclic structure remains drivable',()=>{
+  const {f,l}=spanWheel(options);assert.equal(f.ok('model.definition').dof,0);
+  const before=f.api.snapshot().points.map(p=>p.position),p=before[1],target=[-p[1],p[0],p[2]];
+  f.ok('edit.move',[l[0][1]],target);assert.equal(f.ok('model.definition').dof,0);
+  f.api.snapshot().points[1].position.forEach((x,k)=>near(x,target[k],'actual driven point'));
+  assert.ok(f.api.snapshot().points.some((p,i)=>p.position.some((x,k)=>Math.abs(x-before[i][k])>1e-6)),'movement must not be silently ignored');
+});
+
+// Second round uses a different cyclic shape, exact input coefficients, lifecycle,
+// an open component, antipodal driving and save/reopen. Never freeze the witness.
+function exactSpanWheel({lengths=true}={}) {
+  const f=fixture(),v=[[1,0,0],[0,1,0],[0,0,1],[.6,.8,0],[.8,.6,0],[.6,.8,0],[.8,.6,0]],l=star(f,v,{lengths});
+  for(const [a,b] of [[0,1],[0,2],[1,2]])f.ok('rel.perpendicular',l[a],l[b]);
+  for(let a=3;a<7;a++)for(let b=0;b<3;b++)f.ok('dim.setAngle',l[a],l[b],Math.acos(v[a][b]));
+  for(const [a,b] of [[3,4],[4,5],[5,6],[6,3]])f.ok('dim.setAngle',l[a],l[b],Math.acos(.96));
+  return {f,l};
+}
+test('[Gram span/round2-plan] exact reference propagation actually eliminates a formerly blocked production solve graph',()=>{
+  const {f}=exactSpanWheel(),doc=JSON.parse(f.ok('file.save'));
+  const {compileConstraints,sphereProgram}=new Function(readFileSync(new URL('./engine.js',import.meta.url),'utf8')+';return {compileConstraints,sphereProgram};')();
+  const compiled=compileConstraints(doc);assert.ok(compiled.rows.some(r=>r.source==='gram-span'),'no span consequences');
+  assert.deepEqual(sphereProgram(compiled.document,null,compiled.rows).unresolved,[],'not merely a rigidity label');
+  assert.ok(!f.ok('file.save').includes('gram-span'),'derived equations must not become saved constraints');
+});
+test('[Gram span/round2-free-radii] direction propagation does not silently pin free lengths',()=>{
+  const {f,l}=exactSpanWheel({lengths:false});assert.equal(f.ok('model.definition').lengthDof,7);
+  const p=f.api.snapshot().points[1].position;f.ok('edit.move',[l[0][1]],[0,1,0]);
+  assert.equal(f.ok('model.definition').lengthDof,7);assert.ok(f.api.snapshot().points.slice(1).some(p=>!p.fixed));
+});
+test('[Gram span/round2-release] removing all equations of one arm restores its two directional freedoms',()=>{
+  const {f,l}=exactSpanWheel();for(let b=0;b<3;b++)f.ok('dim.removeAngle',l[3],l[b]);
+  f.ok('dim.removeAngle',l[3],l[4]);f.ok('dim.removeAngle',l[3],l[6]);
+  assert.equal(f.ok('model.definition').dof,2);assert.equal(f.api.snapshot().points[4].fixed,false);
+  f.ok('history.undo');assert.equal(f.ok('model.definition').dof,1);f.ok('history.redo');assert.equal(f.ok('model.definition').dof,2);
+});
+test('[Gram span/round2-isolation] rotating a rigid residual block leaves an unrelated open arm unchanged',()=>{
+  const {f,l}=spanWheel(),end=f.ok('draw.extend',O,[3,4,5]),before=f.api.snapshot().points.find(p=>JSON.stringify(p.ref)===JSON.stringify(end)).position;
+  f.ok('edit.move',[l[0][1]],[0,1,0]);
+  assert.deepEqual(f.api.snapshot().points.find(p=>JSON.stringify(p.ref)===JSON.stringify(end)).position,before);
+});
+test('[Gram span/round2-antipode-history] antipodal transport and undo/redo preserve every equation and reach the driver',()=>{
+  const {f,l}=spanWheel(),before=f.ok('file.save');f.ok('edit.move',[l[0][1]],[-1,0,0]);
+  f.api.snapshot().points[1].position.forEach((x,k)=>near(x,[-1,0,0][k],'antipodal target'));
+  const moved=f.ok('file.save');f.ok('history.undo');assert.equal(f.ok('file.save'),before);f.ok('history.redo');assert.equal(f.ok('file.save'),moved);
+  f.ok('file.open',JSON.parse(moved));assert.equal(f.ok('model.definition').dof,0);
+  f.ok('edit.move',[l[0][1]],[0,-1,0]);f.api.snapshot().points[1].position.forEach((x,k)=>near(x,[0,-1,0][k],'reopened target'));
+});
+test('[Gram span/round2-new-target] cached rigid placement cannot hide a changed constraint target',()=>{
+  const {f,l}=spanWheel();const saved=f.ok('file.save'),before=f.api.snapshot();
+  const r=f.api.run('dim.setAngle',l[3],l[0],Math.PI/3);assert.equal(r.ok,false,'an incompatible target was replayed as the old shape');
+  assert.ok(['E-CONFLICT','E-SOLVE'].includes(r.code));assert.equal(f.ok('file.save'),saved);assert.deepEqual(f.api.snapshot(),before);
+});
+
+// Third round: arbitrary (nonorthogonal) rational reference frames, relabelling,
+// and a genuinely inconsistent complete bag containing a valid smaller kernel.
+for(const order of [[0,1,2,3,4,5,6],[6,4,1,3,0,5,2],[2,0,5,1,6,3,4]])test('[Gram span/round3-general-frame-'+order.join('')+'] nonorthogonal reference closure recovers every missing cross dot',()=>{
+  const vectors=[[2,1,0],[0,3,1],[1,0,4],[1,2,3],[-2,1,2],[3,4,1],[1,-2,5]],g=(a,b)=>'g:'+Math.min(a,b)+':'+Math.max(a,b),label=new Map(order.map((x,i)=>[x,i]));
+  const value=(a,b)=>vectors[a].reduce((s,x,k)=>s+x*vectors[b][k],0),eq=[];
+  for(let a=0;a<7;a++)for(let b=0;b<=a;b++)if(a===b || a<3 || b<3 || [[3,4],[4,5],[5,6],[3,6]].some(p=>p[0]===b&&p[1]===a))eq.push({terms:[[g(label.get(a),label.get(b)),1]],value:value(a,b)});
+  const r=gramReduce(eq,[...label.values()]);
+  for(let a=0;a<7;a++)for(let b=0;b<a;b++)assert.ok(affineDetermines(r,{terms:[[g(label.get(a),label.get(b)),1]],value:value(a,b)}),'missing cross dot '+a+':'+b);
+});
+test('[Gram span/round3-inconsistent-bag] an inconsistent larger bag cannot erase a valid smaller PSD identity',()=>{
+  const g=(a,b)=>'g:'+a+':'+b,m=[[1,0,.6,0],[0,1,.8,0],[.6,.8,1,.1],[0,0,.1,1]],eq=[];
+  for(let i=0;i<4;i++)for(let j=i;j<4;j++)eq.push({terms:[[g(i,j),1]],value:m[i][j]});
+  const reduced=gramReduce(eq,[0,1,2,3]);
+  assert.ok(reduced.rows.slice(reduced.rank).some(r=>r.get('')[0]!==0n),'PSD-implied 0=.1 contradiction was lost');
+});
+test('[Gram span/round3-equivalence] redundant cycle input and its removal preserve the exact canonical affine formula',()=>{
+  const {f,l}=exactSpanWheel(),normal=f.ok('model.normalForm').affine;
+  for(const [a,b] of [[3,4],[4,5],[5,6],[6,3]])f.ok('dim.removeAngle',l[a],l[b]);
+  assert.deepEqual(f.ok('model.normalForm').affine,normal);assert.equal(f.ok('model.definition').dof,0);
+});
+
+// Fourth round: drive another axis and isolate a second independently rigid block.
+test('[Gram span/round4-nonreference-drive] an outer ray can drive the same certified block',()=>{
+  const {f,l}=spanWheel(),target=[0,0,1];f.ok('edit.move',[l[4][1]],target);
+  f.api.snapshot().points[5].position.forEach((x,k)=>near(x,target[k],'outer ray target'));assert.equal(f.ok('model.definition').dof,0);
+});
+test('[Gram span/round4-rigid-isolation] driving one residual block preserves every point of a second rigid block',()=>{
+  const {f,l}=spanWheel(),other=spanWheel({f,scale:2,rotate:([x,y,z])=>[z,x,y]}).l;
+  const points=()=>f.api.snapshot().points.filter(p=>other.some(line=>JSON.stringify(line[1])===JSON.stringify(p.ref))).map(p=>p.position),before=points();
+  f.ok('edit.move',[l[0][1]],[0,1,0]);assert.deepEqual(points(),before,'unrelated rigid block moved');
+  assert.equal(f.ok('model.definition').dof,3,'the relative rotation between the two blocks must remain free');
+});
+
+test('[Gram span/round5-mixed-residuals] rigid, flexible-cycle and open components retain their independent freedoms',()=>{
+  const {f}=spanWheel(),v=[[1,0,0],[0,1,0],[-1,0,0],[0,-1,0]],lines=v.map(p=>[O,f.ok('draw.extend',O,p)]);
+  for(const line of lines)f.ok('dim.setLength',line,1);
+  for(let i=0;i<4;i++)f.ok('rel.perpendicular',lines[i],lines[(i+1)%4]);
+  assert.equal(f.ok('model.definition').dof,4,'one cycle hinge plus three relative rotations');
+  const end=f.ok('draw.extend',O,[2,3,4]);f.ok('dim.setLength',[O,end],Math.hypot(2,3,4));
+  assert.equal(f.ok('model.definition').dof,6,'an independent fixed-length ray adds two freedoms');
+});
