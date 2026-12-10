@@ -157,8 +157,13 @@ function angularSpace(n, rows, frames, uncertain, hemisphere = null, metric = nu
       conflict(!forward || dot(center, forward) >= -TOL, 'opposite-zero-ray');
       return unit(center);
     }
-    let tangent = flatten(hint);
-    if (norm(tangent) < EPS) tangent = flatten(fallback);
+    // Two planes leave a one-dimensional nullspace. Use its cross product
+    // directly: normalizing a nearly-zero projected hint amplifies cancellation.
+    let tangent = normals.length===2 ? cross(...normals) : flatten(hint);
+    if(normals.length===2) {
+      const side=dot(tangent,hint),preferred=Math.abs(side)>=EPS?side:dot(tangent,fallback);
+      if(preferred<0)tangent=mul(tangent,-1);
+    } else if (norm(tangent) < EPS) tangent = flatten(fallback);
     // AUDIT-B1: degenerate tangent: compare three axes; below, test the mirror root. No refinement.
     if (norm(tangent) < EPS) tangent = I.map(flatten).sort((a, b) => norm(b) - norm(a))[0];
     const choice = add(center, mul(unit(tangent), radius));
@@ -527,6 +532,13 @@ function solveSpheres(program, doc, continuity, prefer) {
         const from=previous.get(drive),to=mul(raw(prefer.drive),signed.get(prefer.drive).sign),v=cross(from,to),s=norm(v),c=dot(from,to);
         const axis=s>EPS?mul(v,1/s):continuity.cache.get(prefer.drive).f[0],angle=s>EPS?Math.atan2(s,c):c<0?PI:0;
         witness=new Map([...previous].map(([id,d])=>[id,rotate(d,axis,angle)]));
+      }
+      else if(floating) {
+        const plan=sphereNetwork(local.graph,members.has(drive)?drive:block[0]);
+        if(plan) {
+          const hint=id=>id===drive?mul(raw(prefer.drive),signed.get(prefer.drive).sign):previous.get(id)??raw(id);
+          witness=realizeSphereNetwork(plan,hint,id=>(continuity?.cache.get(id)?.f??frames.get(id))[0]);
+        }
       }
     }
     assert(valid(witness),'E-SOLVE',{reason:'uneliminated-direction-block',related:block.flatMap(id=>groups.get(id))});
@@ -943,7 +955,9 @@ function evaluate(model, continuity, targets, prefer) {
     for (const e of solved.values()) if (e.n.id) {
       const incident=program.equations.filter(r=>r.lines.includes(e.n.id)).map(r=>({base:r.lines.find(id=>id!==e.n.id),angle:r.angle}));
       const refs=incident.map(r=>[X,Y,local(solved.get(e.n.parent).f,spheres.directions.get(r.base))]);
-      e.localDof=angularSpace({...e.n,a:param(0)},incident,refs,false).dof;
+      // A signed parallel row already fixes this conditional direction. Do not
+      // re-intersect its singleton against rounded render axes.
+      e.localDof=incident.some(r=>r.angle===0 || r.angle===PI)?0:angularSpace({...e.n,a:param(0)},incident,refs,true).dof;
       e.related=incident.length>0;
     }
   }
@@ -1563,26 +1577,86 @@ function frameRelations(doc) {
   return rows;
 }
 
-// A degree-two residual component is a spherical polygon. Successive triangle
-// ranges project its chain analytically: [l,h] + a ->
-// [max(0,l-a,a-h), min(pi,h+a,2*pi-l-a)]. Only STRICT interior is a dimension
-// certificate here; rounded/boundary angle equalities remain unproved.
+// A sphere triangle with sides x,a,y exists iff
+// |x-a| <= y <= min(x+a,2*pi-x-a). Project x in [l,h] exactly:
+// y in [max(0,l-a,a-h), min(pi,h+a,2*pi-l-a)]. One forward
+// pass and one inverse pass solve a whole cycle, not a pose/sign search.
+function sphereSpan([l,h],[a,b]) {
+  return [Math.max(0,l-b,a-h),Math.min(PI,h+b,TAU-l-a)];
+}
+function sphericalCycle(graph,start=graph.keys().next().value) {
+  const vertices=[],angles=[],seen=new Set(),ranges=[[0,0]];
+  let id=start,previous=null;
+  do {
+    const links=graph.get(id);if(links?.size!==2 || seen.has(id))return null;
+    seen.add(id);vertices.push(id);
+    const next=[...links.keys()].find(k=>k!==previous),row=links.get(next);
+    if(!row || !finite(row.angle) || row.parameter!==undefined)return null;
+    angles.push(row.angle);previous=id;id=next;
+  } while(id!==start);
+  for(const a of angles.slice(0,-1)) {
+    ranges.push(sphereSpan(ranges.at(-1),[a,a]));
+  }
+  return {vertices,angles,ranges,closing:angles.at(-1)};
+}
+// Eliminate a vertex with at most two boundary directions. Its entire
+// feasible boundary relation is ONE angular interval, so series projection
+// and parallel intersection lose no information. This is complete for free
+// direction graphs of treewidth <=2; higher-width cores return null.
+function sphereNetwork(graph,root) {
+  const live=new Map(),steps=[],related=[...graph.keys()];
+  for(const [id,links] of graph) {
+    if([...links.values()].some(row=>!finite(row.angle) || row.parameter!==undefined))return null;
+    live.set(id,new Map([...links].map(([peer,row])=>[peer,[row.angle,row.angle]])));
+  }
+  const queue=related.filter(id=>id!==root && live.get(id).size<=2);
+  if(live.size===1)queue.push(root);
+  for(let k=0;k<queue.length;k++) {
+    const id=queue[k],links=live.get(id);if(!links || links.size>2)continue;
+    const peers=[...links.keys()],spans=[...links.values()];
+    steps.push({id,peers,spans});
+    if(peers.length===2) {
+      const [a,b]=peers,projected=sphereSpan(...spans),old=live.get(a).get(b)??[0,PI];
+      const l=Math.max(old[0],projected[0]),h=Math.min(old[1],projected[1]);
+      assert(l<=h+TOL,'E-CONFLICT',{reason:'spherical-network-closure',related,available:old,required:projected});
+      const span=l>h?[(l+h)/2,(l+h)/2]:[l,h];
+      live.get(a).set(b,span);live.get(b).set(a,span);
+    }
+    live.delete(id);
+    for(const peer of peers) {live.get(peer).delete(id);if(peer!==root && live.get(peer).size<=2)queue.push(peer);}
+    if(live.size===1 && live.has(root))queue.push(root);
+  }
+  return live.size?null:steps.reverse();
+}
+function realizeSphereNetwork(plan,hint,fallback) {
+  const directions=new Map();
+  for(const {id,peers,spans} of plan) {
+    if(!peers.length){directions.set(id,hint(id));continue;}
+    const old=hint(id),angles=[],choose=(span,range,peer)=>{
+      const l=Math.max(span[0],range[0]),h=Math.min(span[1],range[1]);
+      assert(l<=h+TOL,'E-SOLVE',{reason:'spherical-network-roundoff',related:[id,...peers]});
+      return l>h?(l+h)/2:clamp(siblingAngle(old,directions.get(peer)),l,h);
+    };
+    if(peers.length===2) {
+      const c=siblingAngle(...peers.map(peer=>directions.get(peer)));
+      angles.push(choose(spans[0],sphereSpan(spans[1],[c,c]),peers[0]));
+      angles.push(choose(spans[1],sphereSpan([angles[0],angles[0]],[c,c]),peers[1]));
+    } else angles.push(choose(spans[0],[0,PI],peers[0]));
+    const rows=peers.map((base,i)=>({base,angle:angles[i]})),frames=peers.map(peer=>[X,Y,directions.get(peer)]);
+    const space=angularSpace({id,a:param(0),b:param(0)},rows,frames,true);
+    directions.set(id,space.pick(old,fallback(id)));
+  }
+  return directions;
+}
+// Strict interior certifies the regular cycle dimension. Boundary rigidity is
+// NOT inferred from rounded equality or from the reconstructed coordinates.
 function cycleFibres(graph) {
   const unseen=new Set(graph.keys()),cycles=[];let dimension=0;
   while(unseen.size) {
-    const start=unseen.values().next().value, vertices=[],angles=[];
-    let id=start,previous=null;
-    do {
-      const links=graph.get(id);if(links.size!==2)return null;
-      vertices.push(id);unseen.delete(id);
-      const next=[...links.keys()].find(k=>k!==previous);
-      if(next===undefined || next!==start && !unseen.has(next))return null;
-      angles.push(links.get(next).angle);previous=id;id=next;
-    } while(id!==start);
-    let low=angles[0],high=low;
-    for(const a of angles.slice(1,-1)) [low,high]=[Math.max(0,low-a,a-high),Math.min(PI,high+a,2*PI-low-a)];
-    const closing=angles.at(-1),margin=64*Number.EPSILON*PI*angles.length;
+    const cycle=sphericalCycle(graph,unseen.values().next().value);if(!cycle)return null;
+    const {vertices,ranges,closing}=cycle,[low,high]=ranges.at(-1),margin=64*Number.EPSILON*PI*vertices.length;
     if(!(closing>low+margin && closing<high-margin))return null;
+    for(const id of vertices)unseen.delete(id);
     dimension+=vertices.length;
     cycles.push({vertices,range:[low,high],closing,dimension:vertices.length-3});
   }
