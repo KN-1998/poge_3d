@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Research proof checks only. NOT a second production solver or capability table.
+// Premises and proofs: Poge3D_数学内核_普适问题提炼_2026-12-10.md §§12–14.
+// No current model coordinates, iterative fitting, or pose-branch enumeration.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const {rational:q,qAdd:add,qMul:mul,qNeg:neg,qDiv:div,qText:text,affineReduce,affineNormalForm}=new Function(
+  readFileSync(new URL('./engine.js',import.meta.url),'utf8')+
+  '\nreturn {rational,qAdd,qMul,qNeg,qDiv,qText,affineReduce,affineNormalForm};')();
+const sum=xs=>xs.reduce(add,q(0));
+const equal=(a,b)=>text(a)===text(b);
+const inner=(a,b)=>sum(a.map((v,i)=>mul(v,b[i])));
+const asQ=x=>{
+  if(Array.isArray(x)) {
+    assert.equal(x.length,2,'rational pair');
+    assert.equal(typeof x[0],'bigint');assert.equal(typeof x[1],'bigint');
+    assert.ok(x[1]>0n,'positive denominator');return q(x[0],x[1]);
+  }
+  assert.equal(typeof x,'number','every Gram entry must be explicitly fixed');
+  assert.ok(Number.isFinite(x),'finite constant');return q(x);
+};
+// Exact LDL/Schur verification of a supplied constant matrix, not reconstruction.
+function psdRank(matrix) {
+  assert.ok(matrix.every(row=>Array.isArray(row)&&row.length===matrix.length),'square matrix');
+  const a=matrix.map(row=>row.map(asQ));
+  for(let i=0;i<a.length;i++)for(let j=0;j<i;j++)assert.ok(equal(a[i][j],a[j][i]),'symmetric matrix');
+  let rank=0;
+  for(let k=0;k<a.length;k++) {
+    const pivot=a[k][k];assert.ok(pivot[0]>=0n,'PSD: negative Schur pivot');
+    if(!pivot[0]) {assert.ok(a[k].slice(k).every(v=>!v[0]),'PSD: zero pivot has nonzero row');continue;}
+    rank++;
+    for(let i=k+1;i<a.length;i++)for(let j=i;j<a.length;j++) {
+      a[i][j]=add(a[i][j],neg(div(mul(a[i][k],a[k][j]),pivot)));a[j][i]=a[i][j];
+    }
+  }
+  return rank;
+}
+const f=s=>[0,2,3,3][s];
+const block=(labels,matrix)=>({labels:[...labels],matrix});
+function verifyTree(blocks,edges) {
+  assert.ok(blocks.length,'nonempty block family');
+  assert.equal(edges.length,blocks.length-1,'tree edge count');
+  const adjacency=blocks.map(()=>[]);
+  for(const [i,j] of edges) {
+    assert.ok(Number.isInteger(i)&&Number.isInteger(j)&&i>=0&&j>=0&&i<blocks.length&&j<blocks.length&&i!==j,'tree endpoints');
+    adjacency[i].push(j);adjacency[j].push(i);
+  }
+  const connected=(start,allowed)=>{
+    const seen=new Set([start]),todo=[start];
+    for(const i of todo)for(const j of adjacency[i])if(allowed.has(j)&&!seen.has(j)){seen.add(j);todo.push(j);}
+    return seen.size;
+  };
+  assert.equal(connected(0,new Set(blocks.map((_,i)=>i))),blocks.length,'connected tree');
+  const rank=blocks.map(({labels,matrix})=>{
+    assert.equal(labels.length,new Set(labels).size,'distinct block labels');assert.equal(matrix.length,labels.length,'label count');
+    const r=psdRank(matrix);assert.ok(r<=3,'three-dimensional block');return r;
+  });
+  const labels=new Set(blocks.flatMap(c=>c.labels));
+  for(const label of labels) {
+    const containing=new Set(blocks.flatMap((c,i)=>c.labels.includes(label)?[i]:[]));
+    assert.equal(connected([...containing][0],containing),containing.size,'running-intersection');
+  }
+  const separators=edges.map(([i,j])=>{
+    const a=blocks[i],b=blocks[j],shared=a.labels.filter(label=>b.labels.includes(label));
+    const restrict=c=>shared.map(u=>shared.map(v=>c.matrix[c.labels.indexOf(u)][c.labels.indexOf(v)]));
+    const left=restrict(a),right=restrict(b);
+    for(let u=0;u<shared.length;u++)for(let v=0;v<shared.length;v++)
+      assert.ok(equal(asQ(left[u][v]),asQ(right[u][v])),'separator compatibility');
+    return psdRank(left);
+  });
+  const total=xs=>xs.reduce((a,b)=>a+b,0),D=total(rank.map(f))-total(separators.map(f));
+  const smax=Math.min(3,total(rank)-total(separators)),d=D-f(smax);
+  assert.ok(d>=0,'nonnegative shape dimension');return {D,smax,d};
+}
+const I=n=>Array.from({length:n},(_,i)=>Array.from({length:n},(_,j)=>Number(i===j)));
+const triangle=[[1,-.5,-.5],[-.5,1,-.5],[-.5,-.5,1]];
+const cases=[
+  ['zero block',[block('z',[[0]])],[],{D:0,smax:0,d:0}],
+  ['one fixed rod',[block('u',[[4]])],[],{D:2,smax:1,d:0}],
+  ['one fixed rank-two block',[block('uv',I(2))],[],{D:3,smax:2,d:0}],
+  ['one fixed rank-three block',[block('uvw',I(3))],[],{D:3,smax:3,d:0}],
+  ['two independent rods',[block('u',[[1]]),block('v',[[1]])],[[0,1]],{D:4,smax:2,d:1}],
+  ['three independent rods',[block('u',[[1]]),block('v',[[1]]),block('w',[[1]])],[[0,1],[0,2]],{D:6,smax:3,d:3}],
+  ['two blocks share an axis',[block('uv',I(2)),block('uw',I(2))],[[0,1]],{D:4,smax:3,d:1}],
+  ['three blocks share an axis',[block('uv',I(2)),block('uw',I(2)),block('ux',I(2))],[[0,1],[0,2]],{D:5,smax:3,d:2}],
+  ['two blocks share a plane',[block('uvx',I(3)),block('uvy',I(3))],[[0,1]],{D:3,smax:3,d:0}],
+  ['dependent child adds no freedom',[block('uw',I(2)),block('uv',[[1,2],[2,4]])],[[0,1]],{D:3,smax:2,d:0}],
+  ['two shared labels are only one axis',[
+    block('uvw',[[1,2,0],[2,4,0],[0,0,1]]),block('uvx',[[1,2,0],[2,4,0],[0,0,1]])],[[0,1]],{D:4,smax:3,d:1}],
+  ['a shared zero vector is not an axis',[block('zu',[[0,0],[0,1]]),block('zv',[[0,0],[0,1]])],[[0,1]],{D:4,smax:2,d:1}],
+  ['120-degree fixed block',[block('uvw',triangle)],[],{D:3,smax:2,d:0}],
+  ['120-degree block with a hinged arm',[block('uvw',triangle),block('ux',I(2))],[[0,1]],{D:4,smax:3,d:1}],
+  ['longer block chain',[block('uv',I(2)),block('vw',I(2)),block('wx',I(2))],[[0,1],[1,2]],{D:5,smax:3,d:2}],
+  ['four-vector rank-three fixed block',[block('uvwx',[[1,0,0,1],[0,1,0,1],[0,0,1,1],[1,1,1,3]])],[],{D:3,smax:3,d:0}]
+];
+for(const [name,blocks,edges,expected] of cases)test('[Gram proof/tree] '+name,()=>assert.deepEqual(verifyTree(blocks,edges),expected));
+
+test('[Gram proof/semantic exchange] exact-level constraint closure is not a matroid',()=>{
+  const witness=I(3),x=witness[0][1],y=witness[0][2],z=witness[1][2];
+  assert.equal(psdRank(witness),3);assert.equal(y,z);assert.notEqual(x,1);
+  const notUniversal=[[1,0,1],[0,1,0],[1,0,1]];
+  assert.equal(psdRank(notUniversal),2);assert.notEqual(notUniversal[0][2],notUniversal[1][2]);
+  // x=1 alone has no affine consequence y=z; PSD supplies that implication.
+  const e={terms:[['x',1]],value:1},ef={terms:[['y',1],['z',-1]],value:0};
+  assert.notDeepEqual(affineNormalForm([e]),affineNormalForm([e,ef]));
+});
+const action=(g,qv)=>g.map(row=>inner(row.map(asQ),qv.map(asQ)));
+test('[Gram proof/kernel] the 120-degree relation propagates to every external column',()=>{
+  assert.equal(psdRank(triangle),2);assert.ok(action(triangle,[1,1,1]).every(v=>!v[0]));
+  const extended=triangle.map(row=>[...row,0]);extended.push([0,0,0,1]);
+  assert.equal(psdRank(extended),3);assert.ok(action(extended,[1,1,1,0]).every(v=>!v[0]));
+  const invalid=triangle.map(row=>[...row,.25]);invalid.push([.25,.25,.25,1]);
+  assert.throws(()=>psdRank(invalid),/PSD/);
+});
+test('[Gram proof/kernel] weighted closure uses the same rule, not a parallel special case',()=>{
+  const g=[[1,0,1,3],[0,1,2,4],[1,2,5,11],[3,4,11,25]];
+  assert.equal(psdRank(g),2);assert.ok(action(g,[1,2,-1,0]).every(v=>!v[0]));
+});
+test('[Gram proof/kernel] zero quadratic form without PSD does not imply zero vector',()=>{
+  const g=[[1,0],[0,-1]],gq=action(g,[1,1]);
+  assert.equal(text(inner([q(1),q(1)],gq)),'0');assert.ok(gq.some(v=>v[0]));
+  assert.throws(()=>psdRank(g),/PSD/);
+});
+test('[Gram proof/singular witness] current coincident directions cannot replace maximum attainable rank',()=>{
+  assert.equal(psdRank([[1,1],[1,1]]),1);
+  const c=verifyTree([block('u',[[1]]),block('v',[[1]])],[[0,1]]);
+  assert.equal(c.d,1);assert.notEqual(c.D-f(1),c.d);
+  for(const t of [.1,.01,.001]) {
+    const a=q(t),a2=mul(a,a),den=add(q(1),a2),x=div(add(q(1),neg(a2)),den),y=div(mul(q(2),a),den);
+    assert.equal(text(add(mul(x,x),mul(y,y))),'1');assert.notEqual(text(x),'1');
+  }
+});
+test('[Gram proof/premises] missing fill, incompatible overlap and wrong dimension must be rejected',()=>{
+  assert.throws(()=>verifyTree([block('uv',[[1,null],[null,1]])],[]),/explicitly fixed/);
+  assert.throws(()=>verifyTree([block('u',[[1]]),block('u',[[2]])],[[0,1]]),/compatibility/);
+  assert.throws(()=>verifyTree([block('uvwx',I(4))],[]),/three-dimensional/);
+  assert.throws(()=>psdRank([[1,2],[2,1]]),/PSD/);
+  assert.throws(()=>psdRank([[0,1],[1,0]]),/PSD/);
+});
+test('[Gram proof/premises] a block-tree shape alone does not imply running-intersection',()=>{
+  assert.throws(()=>verifyTree([block('uv',I(2)),block('vw',I(2)),block('uw',I(2))],[[0,1],[1,2]]),/running-intersection/);
+  assert.throws(()=>verifyTree([block('u',[[1]]),block('v',[[1]]),block('w',[[1]])],[[0,1],[1,2],[2,0]]),/tree edge count/);
+});
+// Second round: transformations and an independent rank oracle on fixed constants.
+test('[Gram proof/recheck] rerooting, relabelling, positive scaling and duplicate blocks preserve conclusions',()=>{
+  for(const [,blocks,edges,expected] of cases) {
+    const n=blocks.length,scaled=blocks.map(c=>({labels:c.labels.map(x=>'renamed:'+x),matrix:c.matrix.map(row=>row.map(v=>mul(asQ(v),q(9))))}));
+    const reordered=scaled.toReversed(),links=edges.map(([i,j])=>[n-1-j,n-1-i]).toReversed();
+    assert.deepEqual(verifyTree(reordered,links),expected);
+    assert.deepEqual(verifyTree([...blocks,blocks[0]],[...edges,[0,n]]),expected);
+    for(const c of blocks) {
+      const columns=c.labels.map((_,i)=>String(i)),rows=c.matrix.map(row=>({terms:row.map((v,i)=>[columns[i],asQ(v)]),value:0}));
+      assert.equal(psdRank(c.matrix),affineReduce(rows).rank,'independent rational row-rank check');
+    }
+  }
+});
+test('[Gram proof/recheck] two discrete mirrors are not a hinge, a shared axis is',()=>{
+  // Fix u=e1, v=e2, x=e3. Both y=e3 and y=-e3 meet the two plane-sharing blocks.
+  // Their cross entry Gxy is +1 or -1, but cannot vary continuously with fixed blocks.
+  const plus=[[1,0,0,0],[0,1,0,0],[0,0,1,1],[0,0,1,1]],minus=plus.map(row=>[...row]);
+  minus[2][3]=minus[3][2]=-1;assert.equal(psdRank(plus),3);assert.equal(psdRank(minus),3);
+  assert.equal(verifyTree([block('uvx',I(3)),block('uvy',I(3))],[[0,1]]).d,0);
+  assert.equal(verifyTree([block('uv',I(2)),block('uw',I(2))],[[0,1]]).d,1);
+});
+test('[Gram proof/recheck] exact degenerate and arbitrarily close fixed blocks are both rigid, with different ranks',()=>{
+  for(const x of [1,1-1e-12]) {
+    const g=[[1,x],[x,1]],r=psdRank(g);assert.equal(r,x===1?1:2);
+    assert.equal(verifyTree([block('uv',g)],[]).d,0);
+  }
+});
+// Independent explicit flexes and rank obstruction, not merely formula outputs.
+test('[Gram proof/recheck] a hinge flex exists even at a coplanar extremum with zero first derivative',()=>{
+  const start=[[1,0,0],[0,1,1],[0,1,1]];assert.equal(psdRank(start),2);
+  for(const t of [.1,.01]) {
+    const a=q(t),a2=mul(a,a),c=div(add(q(1),neg(a2)),add(q(1),a2));
+    const moved=[[1,0,0],[0,1,c],[0,c,1]];assert.equal(psdRank(moved),3);
+    assert.equal(moved[0][1],start[0][1]);assert.equal(moved[0][2],start[0][2]);
+    assert.notEqual(text(c),'1','unconstrained cross-block inner product changes');
+  }
+});
+test('[Gram proof/recheck] PSD without the ambient rank bound would create a false continuous plane hinge',()=>{
+  // Unknown x-y inner product t gives determinant 1-t² for this completion.
+  for(const t of [0,.5]) {
+    const g=[[1,0,0,0],[0,1,0,0],[0,0,1,t],[0,0,t,1]];
+    assert.equal(psdRank(g),4,'PSD interior is not a valid three-dimensional realization');
+  }
+  assert.equal(verifyTree([block('uvx',I(3)),block('uvy',I(3))],[[0,1]]).d,0);
+});
+test('[Gram proof/recheck] arbitrary within-block label order preserves all formula conclusions',()=>{
+  for(const [,blocks,edges,expected] of cases) {
+    const reordered=blocks.map(c=>({labels:c.labels.toReversed(),matrix:c.matrix.toReversed().map(row=>row.toReversed())}));
+    assert.deepEqual(verifyTree(reordered,edges),expected);
+  }
+});
