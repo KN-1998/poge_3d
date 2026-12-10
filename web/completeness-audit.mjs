@@ -58,7 +58,7 @@ for(const lengths of [[1,1,1],[1,2,3,4]]) check(`required / straight closed path
 // Its local rigidity has an elementary distance/orthogonality proof in the
 // accompanying audit document, independent of the production compiler.
 // Second round changes the spanning tree without changing geometric constraints.
-function octahedron(parentOfA,scale=1,reverse=false) {
+function octahedron(parentOfA,scale=1,reverse=false,grouped=false) {
   const f=fixture(),positions={b:[-44,117,0],c:[-44,-117,0],d:[-44,0,240],e:[-44,0,-240],a:[-88,0,0]},refs={o:O};
   for(const k of Object.keys(positions)) positions[k]=positions[k].map(x=>scale*x);
   for(const [i,k] of ['b','c','d','e'].entries()) refs[k]=f.ok(i?'draw.extend':'draw.start',...(i?[O,positions[k]]:[positions[k]]));
@@ -68,7 +68,8 @@ function octahedron(parentOfA,scale=1,reverse=false) {
     ['b','d',267],['b','e',267],['c','d',267],['c','e',267]];
   for(const [u,v,length] of reverse?edges.reverse():edges) {
     const len=scale*length;
-    if(u==='o' || u==='a' && v===parentOfA) f.ok('dim.setLength',u==='o'?[refs[u],refs[v]]:[refs[v],refs[u]],len);
+    if(grouped && u==='o' && v==='c') f.ok('rel.equalLength',[O,refs.b],[O,refs.c]);
+    else if(u==='o' || u==='a' && v===parentOfA) f.ok('dim.setLength',u==='o'?[refs[u],refs[v]]:[refs[v],refs[u]],len);
     else f.ok('dim.setDistance',refs[u],refs[v],len);
   }
   return {f,refs};
@@ -76,6 +77,14 @@ function octahedron(parentOfA,scale=1,reverse=false) {
 for(const parent of ['b','d']) check(`required / convex octahedron, A attached to ${parent}`,()=>{
   const {f}=octahedron(parent);full(f);
   assert.equal(f.ok('model.definition').solution.cardinality,'undetermined','local rigidity is not a global count');
+});
+for(const parent of ['b','d']) check('required / pinned equal lengths, A attached to '+parent,()=>{
+  const {f,refs}=octahedron(parent,2,parent==='d',true);full(f);
+  const saved=f.ok('file.save'),g=fixture();g.ok('file.open',saved);full(g);
+  for(const [action,...args] of [['rel.detachLength',[O,refs.c]],['dim.remove',[O,refs.b],'r']]) {
+    g.ok(action,...args);assert.notEqual(g.ok('model.definition').dof,0,'a released metric must not certify the shell');
+    g.ok('history.undo');full(g);
+  }
 });
 check('round two / reversed scaled shell, missing edge, undo, reopen and free appendage',()=>{
   const {f,refs}=octahedron('d',3,true);full(f);

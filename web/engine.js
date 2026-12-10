@@ -1768,10 +1768,9 @@ function frameTreeFibres(doc) {
 function convexMetricBranch(doc,compiled,solved) {
   const adj=new Map(doc.nodes.map(n=>[n.id,new Set()]));let edges=0;
   const connect=(a,b)=>{if(!adj.get(a).has(b)){adj.get(a).add(b);adj.get(b).add(a);edges++;}};
-  for(const row of compiled.equations) {
-    if(row.kind==='length')connect(row.line,solved.get(row.line).n.parent);
-    if(row.kind==='distance')connect(...row.points);
-  }
+  // Use proved radial fixity, not dimension syntax or the witness length.
+  for(const n of doc.nodes)if(n.id && solved.get(n.id).fixedR)connect(n.id,n.parent);
+  for(const row of compiled.equations)if(row.kind==='distance')connect(...row.points);
   const count=adj.size;
   if(count<4 || edges<3*count-6 || [...adj.values()].some(s=>s.size<3))return null;
   // Compare endpoints in their lowest common ancestor frame. Read only solved
