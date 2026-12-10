@@ -500,3 +500,38 @@ test('[muscle/reference-round2-path] signed branch paths cancel the common trunk
   const g=fixture(),[u,v]=star(g,[[3,0,0],[3,0,0]]);g.ok('muscle.add',u[1],v[1]);
   assert.equal(g.ok('line.info',[u[1],v[1]]).length,0);geometry(f.api);geometry(g.api);
 });
+
+test('[agent/groups] multi-length transaction rolls back a late conflict and preserves history',()=>{
+  const f=fixture(),[a,b,c,d]=star(f,[[2,0,0],[0,3,0],[0,0,4],[-5,0,0]],{lengths:false});
+  f.ok('dim.setLength',a,2);f.ok('dim.setLength',d,5);
+  const A=f.api.agent,before=state(f),steps=[b,c,d].map(line=>step('rel.equalLength',a,line));
+  for(const result of [A.preview(steps),A.apply(steps,{ifRevision:A.inspect().revision})]) {
+    assert.equal(result.ok,false);assert.equal(result.code,'E-CONFLICT');
+    assert.deepEqual(state(f),before,'no partial group, revision or history on late failure');
+  }
+  geometry(f.api);
+});
+
+test('[agent/groups] three shared-line angles stay relational through edits, detach, undo and reload',()=>{
+  const f=fixture(),[a,b,c,d]=star(f,[[4,0,0],[1,4,0],[-3,2,1],[0,-2,4]]),A=f.api.agent;
+  const steps=[step('rel.equalAngle',a,b,a,c),step('rel.equalAngle',a,c,a,d)];
+  expectOk(A.preview(steps));expectOk(A.apply(steps,{ifRevision:A.inspect().revision}));
+  assert.equal(f.api.snapshot().angleEqualities[0].terms.length,3);
+  f.ok('dim.setAngle',a,b,Math.PI/3);
+  for(const line of [b,c,d])near(f.ok('dim.angleInfo',a,line).value,Math.PI/3);
+  const saved=f.ok('file.save');f.ok('rel.detachAngle',a,c);
+  assert.equal(f.api.snapshot().angleEqualities[0].terms.length,2);
+  f.ok('history.undo');assert.equal(f.ok('file.save'),saved);
+  f.ok('file.new');f.ok('file.open',saved);geometry(f.api);
+  assert.equal(f.api.snapshot().angleEqualities[0].terms.length,3);
+});
+
+test('[agent/groups] fold-to-sibling equality preserves supplementary vector cosine',()=>{
+  const f=fixture(),[a,b]=star(f,[[4,0,0],[0,4,0]]),c=f.ok('draw.extend',a[1],[4,0,3]),child=[a[1],c];
+  f.ok('rel.equalAngle',a,child,a,b);f.ok('dim.setAngle',a,b,Math.PI/3);
+  near(f.ok('dim.angleInfo',a,child).value,Math.PI/3);
+  const {snap}=geometry(f.api),pos=ref=>snap.points.find(p=>JSON.stringify(p.ref)===JSON.stringify(ref)).position;
+  const u=pos(a[1]).map((x,i)=>x-pos(a[0])[i]),v=pos(child[1]).map((x,i)=>x-pos(child[0])[i]);
+  near(u.reduce((sum,x,i)=>sum+x*v[i],0)/Math.hypot(...u)/Math.hypot(...v),-.5);
+  assert.ok(f.api.snapshot().angleEqualities[0].terms.some(t=>t.sign===-1));
+});

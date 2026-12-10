@@ -1,0 +1,57 @@
+// Isolated page only. Tests actual UI controls against public geometry and stored relations.
+const checks=[],errors=[];
+const check=(v,label)=>{if(!v)throw Error(label);checks.push(label);};
+page.setDefaultTimeout(5000);page.on('pageerror',e=>errors.push(String(e)));
+await page.goto('file:///D:/poge3d/Poge3D.html',{waitUntil:'domcontentloaded'});
+await page.waitForFunction(()=>Poge3D.snapshot().viewport[0]>300);
+const run=async(action,...args)=>{const r=await page.evaluate(({action,args})=>Poge3D.run(action,...args),{action,args});if(!r.ok)throw Error(JSON.stringify(r));return r.data;};
+const snap=()=>page.evaluate(()=>Poge3D.snapshot());
+const O={path:[]}, lines=[];
+for(const p of [[4,0,0],[1,4,0],[-3,2,1],[0,-2,4]])lines.push([O,await run(lines.length?'draw.extend':'draw.start',...(lines.length?[O,p]:[p]))]);
+await run('tool.set','select');await run('view.fit');
+const select=async(indices)=>{await run('select.clear');for(const i of indices)await run('select.toggle',{t:'segment',ref:lines[i]});};
+const saved=()=>run('file.save');
+await select([0,1,2,3]);const before=await saved();
+await page.locator('#dimensions').getByRole('button',{name:'等长',exact:true}).click();
+let s=await snap();check(s.points.slice(1).every(p=>p.equalLengths.length===3),'four-line group');
+const lengths=s.points.slice(1).map(p=>Math.hypot(...p.position));check(lengths.every(v=>Math.abs(v-lengths[0])<1e-8),'independent length measurement');
+await run('history.undo');check(await saved()===before,'multi equal length is one undo');await run('history.redo');
+await select([0,1]);const unchanged=await saved();
+await page.getByRole('button',{name:'以此夹角作为等角参照',exact:true}).click();
+check((await snap()).selection.length===0,'staging clears selection');check(await saved()===unchanged,'staging writes no equations');
+await page.keyboard.press('Escape');check(await saved()===unchanged,'cancel writes nothing');
+check(await page.getByRole('button',{name:'取消等角参照',exact:true}).count()===0,'cancel removes staged reference');
+await select([0,1]);await page.getByRole('button',{name:'以此夹角作为等角参照',exact:true}).click();
+await select([2,3]);await page.locator('#dimensions').getByRole('button',{name:/^与参照 .* 等角$/}).click();
+s=await snap();check(s.angleEqualities.length===1 && s.angleEqualities[0].terms.length===2,'explicit angle pair group');
+const cos=(a,b)=>a.reduce((v,x,i)=>v+x*b[i],0)/Math.hypot(...a)/Math.hypot(...b);
+const pos=i=>s.points.find(p=>JSON.stringify(p.ref)===JSON.stringify(lines[i][1])).position;
+check(Math.abs(cos(pos(0),pos(1))-cos(pos(2),pos(3)))<1e-8,'independent angle measurement');
+await select([0]);check((await page.locator('#dimensions').textContent()).includes('等角关系'),'angle group is described');
+await page.locator('#dimensions').getByRole('button',{name:/退出等角组/}).click();check((await snap()).angleEqualities.length===0,'detach angle through panel');
+await run('history.undo');check((await snap()).angleEqualities.length===1,'undo detach');
+const model=await saved();await run('file.new');await run('file.open',model);check((await snap()).angleEqualities.length===1,'save reload group');
+// Pointer-based Ctrl selection and context menu, not select API.
+await run('view.orbit',{dyaw:.6,dpitch:-.4});await run('view.fit');await run('select.clear');
+await page.evaluate(()=>new Promise(r=>requestAnimationFrame(r)));
+const box=await page.locator('#canvas').boundingBox();
+const midpoint=async i=>page.evaluate(({line,box})=>{const s=Poge3D.snapshot(),ps=line.map(ref=>s.points.find(p=>JSON.stringify(p.ref)===JSON.stringify(ref)).position);const v=ps[0].map((x,j)=>(x+ps[1][j])/2-s.view.center[j]),d=a=>a.reduce((t,x,j)=>t+x*v[j],0);return [box.x+s.viewport[0]/2+d(s.view.frame[0])*s.view.scale,box.y+s.viewport[1]/2-d(s.view.frame[1])*s.view.scale];},{line:lines[i],box});
+await page.keyboard.down('Control');for(const i of [0,1,2,3])await page.mouse.click(...await midpoint(i));await page.keyboard.up('Control');
+check((await snap()).selection.length===4,'real Ctrl four-line selection');
+await page.mouse.click(...await midpoint(2),{button:'right'});
+check(await page.locator('#menu').getByRole('button',{name:'等长',exact:true}).isVisible(),'multi-line right-click equal length');
+check(await page.locator('#menu').getByRole('button',{name:'以此夹角作为等角参照',exact:true}).count()===0,'four lines never auto-pair angles');
+// Second round: reject a late group conflict, preserve staged state on rejection,
+// and invalidate it after an external model edit.
+await page.keyboard.press('Escape');await run('file.new');
+for(const p of [[2,0,0],[0,3,0],[0,0,4],[-5,1,0]])await run(p[0]===2?'draw.start':'draw.extend',...(p[0]===2?[p]:[O,p]));
+await run('dim.setLength',lines[0],2);await run('dim.setLength',lines[3],5);
+await select([0,1,2,3]);const conflictModel=await saved(),history=(await snap()).history;
+await page.locator('#dimensions').getByRole('button',{name:'等长',exact:true}).click();
+check(await saved()===conflictModel,'UI late conflict preserves all relations');
+check(JSON.stringify((await snap()).history)===JSON.stringify(history),'UI late conflict preserves undo history');
+check(await page.locator('#status').evaluate(e=>e.classList.contains('error')),'UI reports group conflict');
+await select([0,1]);await page.getByRole('button',{name:'以此夹角作为等角参照',exact:true}).click();
+await run('label.rename',lines[2][1],'Renamed');
+check(await page.getByRole('button',{name:'取消等角参照',exact:true}).count()===0,'external edit invalidates staged reference');
+check(errors.length===0,'no page errors');return {passed:checks.length,checks,errors};

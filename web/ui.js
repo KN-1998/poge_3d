@@ -25,7 +25,7 @@ const key = ref => serialize(ref?.path ?? null);
 const same = (a, b) => key(a) === key(b);
 const refPath = ref => ref.path.join('.') || 'O';
 let state, byPath, byLine, selectionKeys, picks, gesture, hover, formAction, multi = false, muscleAnchor = null, dpr = 1;
-let scheduled = false, treeKey, lastClick;
+let scheduled = false, treeKey, lastClick, angleReference = null;
 
 const errors = {
   'E-LOCKED': '目标受约束，拖动须保持现有尺寸。', 'E-ROOT': '原点不能删除。',
@@ -108,6 +108,29 @@ function act(name, ...args) {
   else if (result.effects.includes('model')) report('已更新骨架');
   else if ($('status').classList.contains('error')) report('就绪');
   return result;
+}
+// Staging stores references only; model writes use the shared native actions.
+const angleLabel = lines => lines.map(line=>refPath(line[1])).join(' ∠ ');
+function relationControls(add, segments) {
+  if (segments.length < 2) return;
+  const lines=segments.map(s=>s.ref), [a,b]=lines;
+  add('等长',()=>{
+    const revision=app.api.agent.inspect().revision;
+    const steps=lines.slice(1).map(line=>({action:'rel.equalLength',args:[a,line]}));
+    const preview=app.api.agent.preview(steps);
+    const result=preview.ok?app.api.agent.apply(steps,{ifRevision:revision}):preview;
+    report(result.ok?'已更新等长组':conflictText(result),!result.ok);
+  });
+  if (lines.length!==2) return; // Do not guess angle pairing from four selected lines.
+  add('以此夹角作为等角参照',()=>{
+    angleReference=lines;
+    act('tool.set','select'); act('select.clear');
+    report('等角参照：'+angleLabel(lines)+'；Ctrl 选另两条骨线后右键确认，Esc 取消。');
+  });
+  if (angleReference) {
+    const reference=angleReference;
+    add('与参照 '+angleLabel(reference)+' 等角',()=>act('rel.equalAngle',...reference,a,b));
+  }
 }
 const selected = ref => selectionKeys.has(serialize(ref));
 const project = p => app.project(p);
@@ -388,6 +411,16 @@ function renderPanels() {
   }
   state.points.forEach((p, i) => tree.children[i].setAttribute('aria-pressed', selected({ t: 'point', ref: p.ref })));
   dims.replaceChildren();
+  if (angleReference) {
+    dims.append(document.createTextNode('等角参照：'+angleLabel(angleReference)+'\n'));
+    dims.append(button('取消等角参照',()=>{angleReference=null; renderPanels();}));
+  }
+  const bones=state.selection.filter(r=>r.t==='segment');
+  if (bones.length>=2 && bones.length===state.selection.length) {
+    dims.append(document.createTextNode('已选 '+bones.length+' 条骨线\n'));
+    relationControls((label,fn)=>dims.append(button(label,fn)),bones);
+    return;
+  }
   const muscle=state.selection.length===1 && state.selection[0].t==='muscle' && state.muscles.find(e=>serialize(e.refs)===serialize(state.selection[0].ref));
   if (muscle) {
     const rel=distanceFor(muscle.refs);
@@ -397,11 +430,11 @@ function renderPanels() {
     dims.append(button('删除肌线',()=>act('muscle.remove',...muscle.refs)));
     return;
   }
-  if (!seg) { dims.textContent = '单击线段查看约束；在线上右键编辑长度。'; return; }
+  if (!seg) { dims.append(document.createTextNode('单击线段查看约束；在线上右键编辑长度。')); return; }
   const p = getPoint(seg.ref[1]), {r, a, b} = p.params;
   const parts = [`长度 ${format(r.value)}`];
   if (p.parent.path.length) parts.push(`折角 ${degrees(PI - a.value)}`, `零位线角 ${degrees(b.value)}`);
-  dims.textContent = `${refPath(p.ref)}：${parts.join(' · ')}`;
+  dims.append(document.createTextNode(`${refPath(p.ref)}：${parts.join(' · ')}`));
   const row=(label,action,args)=>dims.append(button(label,()=>act(action,...args)));
   if (p.parent.path.length) {
     const edit=(label,value,action,args)=>dims.append(button(`标注${label}`,()=>editForm(`${label}（度）`,value*180/PI,true,[12,12],v=>act(action,...args,v*PI/180))));
@@ -416,6 +449,17 @@ function renderPanels() {
   }
   for(const rel of state.distances.filter(r=>r.path.some(t=>same(t.line[1],p.ref))))
     row(`端点距离（${rel.points.map(refPath).join('–')}） ${format(rel.value)} · 解除`,rel.remove.action,rel.remove.args);
+  for (const group of state.angleEqualities) {
+    if (!group.terms.some(term=>term.lines.some(line=>same(line[1],p.ref)))) continue;
+    const label=group.terms.map(term=>{
+      const info=app.api.run('dim.angleInfo',...term.lines).data;
+      const name=angleLabel(term.lines);
+      return term.sign===(info?.kind==='fold'?-1:1)?name:'补角('+name+')';
+    }).join(' = ');
+    dims.append(document.createTextNode('\n等角关系：'+label+(group.zero?'（均为直角）':'')));
+    for (const term of group.terms.filter(term=>term.lines.some(line=>same(line[1],p.ref))))
+      row(angleLabel(term.lines)+' · 退出等角组',term.remove.action,term.remove.args);
+  }
   if (p.equalLengths.length) row(`与 ${p.equalLengths.map(line=>refPath(line[1])).join('、')} 等长 · 退出等长组`,'rel.detachLength',[seg.ref]);
 }
 function update(panels = true) {
@@ -435,7 +479,7 @@ function update(panels = true) {
   scheduleDraw();
 }
 app.subscribe(effects => {
-  if (effects.includes('model')) { lastClick = null; muscleAnchor = null; closePopups(); }
+  if (effects.includes('model')) { lastClick = null; muscleAnchor = null; angleReference = null; closePopups(); }
   update(!gesture && effects.some(effect => effect === 'model' || effect === 'session'));
 });
 new ResizeObserver(() => {
@@ -499,13 +543,15 @@ function context(hit, at) {
   const points=state.selection.filter(r=>r.t==='point');
   if(onSelection && points.length===2 && state.selection.length===2) {
     distanceItems(points.map(r=>r.ref));
-  } else if (onSelection && segments.length === 2 && !guides.length) {
+  } else if (onSelection && segments.length >= 2 && segments.length===state.selection.length) {
     const [a,b]=segments.map(s=>s.ref);
-    angle(a,b);
-    item('等长',()=>act('rel.equalLength',a,b));
-    item('垂直',()=>act('rel.perpendicular',a,b));
-    item('平行（同向）',()=>act('rel.parallel',a,b,'same'));
-    item('平行（反向）',()=>act('rel.parallel',a,b,'opposite'));
+    relationControls(item,segments);
+    if (segments.length===2) {
+      angle(a,b);
+      item('垂直',()=>act('rel.perpendicular',a,b));
+      item('平行（同向）',()=>act('rel.parallel',a,b,'same'));
+      item('平行（反向）',()=>act('rel.parallel',a,b,'opposite'));
+    }
   } else if (onSelection && segments.length === 1 && guides.length === 1) {
     if (!angle(segments[0].ref, guides[0])) report('请选择该线段母点的零位线。', true);
   } else if (ref?.t==='segment') {
@@ -695,6 +741,7 @@ editor.onsubmit = e => {
 window.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
     lastClick = null; muscleAnchor=null;
+    if (angleReference) { angleReference=null; closePopups(); renderPanels(); report('已取消等角参照'); return; }
     if (gesture) {
       const id = gesture.id;
       gesture = null; canvas.dataset.navigation = false;
