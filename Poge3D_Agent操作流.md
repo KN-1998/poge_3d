@@ -216,3 +216,8 @@ return {committed, after:Poge3D.agent.inspect()};
 - 肌线目前可通过端点距离标注驱动；直接参与 BoneRef 等长、等角、平行、垂直仍未实现。对称、镜像的参考对象、复制/变换与联动语义尚未确定，未擅自启用。
 
 验收补充：`web/browser-group-checks.js` 仅在独立测试页运行，检查组操作、取消、单步撤销、保存重载和真实 Ctrl 多选；`web/agent-checks.mjs` 另检验组末端冲突的原子回滚、共享线的三角项组和折角补角语义。以上不扩大一般闭合块的证明域。
+
+
+### 新增关系后的证明边界（2026-12-10）
+
+完整输入仍须先通过原式复核。已有关系图能够独立证明相对 dof=0 时，新增尚未完整归约的关系不会使这一证明失效；placement 仍可为 null。新增关系不因此自动被判冗余，更不代表任意新目标可重建。原证明若为正自由度/未知，未归约关系仍可能消除部分自由度，不能把原值当最终值；删除支撑关系后重新判定。参见 web/relation-isolation-checks.mjs 和独立页 web/browser-rigidity-checks.js。

@@ -1691,14 +1691,16 @@ function createWorkbench(initial) {
       analysis.result.equation='consistent'; // only verified accepted models reach this query
       analysis.result={...relativeDefinition(doc,solved.compiled),placement:analysis.result};
       if(solved.compiled.couplings.length) {
-        // The angular witness is valid, but a residual equation couples radial
-        // variables. Its dimension has not been certified by this compiler.
+        // Unreduced equations restrict a verified feasible set. They cannot
+        // restore mobility to a subset already certified rigid. A positive
+        // subset dimension, however, is not the restricted set's dimension.
         const issues=solved.compiled.couplings.map(({lines,reason})=>({reason,
           refs:[...new Set(lines)].map(id=>solved.get(id).ref)}));
         for(const result of [analysis.result,analysis.result.placement]) {
+          if(result.dof===0) continue;
           Object.assign(result,{dof:null,lengthDof:null,angularDof:null,mobility:'undetermined',
             state:result.redundant.length?'over':'undetermined',issues:[...result.issues,...issues]});
-          Object.assign(result.solution,{uniqueness:'undetermined',cardinality:'undetermined',proof:'coupled-length-domain-not-certified'});
+          Object.assign(result.solution,{uniqueness:'undetermined',cardinality:'undetermined',proof:'coupled-relation-domain-not-certified'});
           delete result.solution.certificate;
         }
       }

@@ -168,3 +168,99 @@ test('[relations/free-radii] definition must not read an unfixed equal-length re
   assert.deepEqual(isolated(changed),first,'free length witnesses do not change equality-class dimensions');
   f.ok('dim.setLength',lines[0],3);assert.equal(isolated(load(f)).lengthDof,1);
 });
+
+// A verified feasible subset with zero relative mobility stays rigid under
+// additional equations, even when their full Gram reduction is unsupported.
+// This is a solution-set inclusion law, not a named closed-shape rule.
+function finiteDirectionAssembly({branched=false,scale=1,signs=[1,1,1],distanceFirst=false}={}) {
+  const f=fixture(),a=f.ok('draw.start',[scale,0,0]),
+    b=f.ok('draw.extend',branched?O:a,branched?[0,scale,0]:[scale,scale,0]);
+  const lines=[[O,a],[branched?O:a,b]],refs=[a,b];
+  let parent=branched?a:b,position=branched?[scale,0,0]:[scale,scale,0];
+  for(let i=0;i<3;i++) {
+    position=[...position.slice(0,2),position[2]+signs[i]*(i+1)*scale];
+    const tip=f.ok('draw.extend',parent,position);lines.push([parent,tip]);refs.push(tip);parent=tip;
+  }
+  for(const [i,line] of lines.entries()) f.ok('dim.setLength',line,[1,1,1,2,3][i]*scale);
+  const endpoint=norm(position),distance=()=>f.ok('dim.setDistance',O,refs.at(-1),endpoint);
+  if(distanceFirst) distance();
+  f.ok('rel.perpendicular',lines[0],lines[1]);
+  for(const line of lines.slice(2)) for(const axis of lines.slice(0,2)) f.ok('rel.perpendicular',axis,line);
+  return {f,lines,refs,endpoint,distance};
+}
+
+for(const options of [{},{branched:true,scale:3},{scale:.1,signs:[1,-1,1]}]) {
+  test('[relations/feasible-narrowing] zero mobility survives a residual endpoint equation '+JSON.stringify(options),()=>{
+    const {f,distance}=finiteDirectionAssembly(options);
+    expectDefinition(f,{dof:0});const before=f.api.snapshot().points.map(p=>p.position);
+    distance();expectDefinition(f,{dof:0});
+    assert.ok(f.api.snapshot().points.filter(p=>p.parent).every(p=>p.fixed));
+    assert.deepEqual(f.api.snapshot().points.map(p=>p.position),before,'already satisfied addition must not move geometry');
+    const proof=isolated(load(f));assert.equal(proof.dof,0,'certificate must not read a display pose');
+    assert.equal(f.ok('model.definition').solution.proof,proof.solution.proof);
+    assert.equal(f.ok('model.definition').placement.dof,null,'no assertion about world-pose freedom');
+    f.ok('history.undo');expectDefinition(f,{dof:0});
+    f.ok('history.redo');expectDefinition(f,{dof:0});
+    const saved=f.ok('file.save');f.ok('file.open',saved);expectDefinition(f,{dof:0});
+  });
+}
+
+test('[relations/feasible-narrowing-order] a certificate acquired after the endpoint equation has the same effect',()=>{
+  const {f}=finiteDirectionAssembly({distanceFirst:true});expectDefinition(f,{dof:0});
+  assert.ok(f.api.snapshot().points.filter(p=>p.parent).every(p=>p.fixed));
+});
+
+test('[relations/feasible-narrowing-lifecycle] deleting support invalidates the proof; undo and reapply restore it',()=>{
+  const {f,lines,distance}=finiteDirectionAssembly();distance();expectDefinition(f,{dof:0});
+  f.ok('dim.removeAngle',lines[1],lines.at(-1));
+  assert.equal(f.ok('model.definition').dof,null,'the residual equation cannot borrow the old certificate');
+  assert.ok(f.api.snapshot().points.some(p=>p.parent && !p.fixed));
+  f.ok('history.undo');expectDefinition(f,{dof:0});
+  f.ok('history.redo');assert.equal(f.ok('model.definition').dof,null);
+  f.ok('rel.perpendicular',lines[1],lines.at(-1));expectDefinition(f,{dof:0});
+  f.ok('dim.removeDistance',O,lines.at(-1)[1]);expectDefinition(f,{dof:0});
+});
+
+test('[relations/feasible-narrowing-open] a rigid subgraph never certifies an unrelated free arm',()=>{
+  const {f,distance}=finiteDirectionAssembly();
+  const extra=f.ok('draw.extend',O,[2,3,4]);f.ok('dim.setLength',[O,extra],Math.sqrt(29));
+  expectDefinition(f,{dof:2});distance();
+  assert.equal(f.ok('model.definition').dof,null,'positive subset freedom is not an exact constrained dimension');
+  assert.notEqual(f.ok('model.definition').mobility,'full');
+  assert.ok(f.api.snapshot().points.some(p=>p.parent && !p.fixed));
+});
+
+test('[relations/feasible-narrowing-consistency] an independent rigidity certificate never bypasses equation verification',()=>{
+  const {f,refs,distance}=finiteDirectionAssembly();distance();expectDefinition(f,{dof:0});
+  // Inside the path bounds but not reproduced: E-SOLVE is not a proof of no solution.
+  f.reject('E-SOLVE','dim.setDistance',O,refs.at(-1),3);
+  f.reject('E-CONFLICT','dim.setDistance',O,refs.at(-1),20);
+  expectDefinition(f,{dof:0});
+});
+
+// Second review: redundancy, incremental Agent feedback and multi-step rollback
+// are independent of the relative-rigidity certificate.
+test('[relations/feasible-narrowing-over] redundant input is not confused with zero mobility',()=>{
+  const {f,lines,distance}=finiteDirectionAssembly();
+  f.ok('rel.equalLength',lines[0],lines[1]);expectDefinition(f,{dof:0,over:true});
+  distance();expectDefinition(f,{dof:0,over:true});
+  assert.ok(f.api.snapshot().points.filter(p=>p.parent).every(p=>p.fixed));
+});
+
+test('[relations/feasible-narrowing-agent] preview, commit and delta carry the same independent certificate',()=>{
+  const {f,refs,endpoint}=finiteDirectionAssembly(),A=f.api.agent;
+  A.describe({actions:['dim.setDistance']});const observed=A.inspect(),live=f.api.snapshot();
+  const steps=[{action:'dim.setDistance',args:[O,refs.at(-1),endpoint]}];
+  const preview=A.preview(steps);assert.equal(preview.ok,true);assert.equal(preview.data.definition.dof,0);
+  assert.deepEqual(f.api.snapshot(),live,'preview must not mutate live geometry or history');
+  const result=A.apply(steps,{ifRevision:observed.revision});assert.equal(result.ok,true);
+  assert.equal(result.data.definition.dof,0);assert.ok(!result.data.snapshot && !result.data.document);
+  const delta=A.inspect({since:observed.revision});assert.equal(delta.mode,'delta');
+  assert.equal(delta.delta.definition.dof,0);geometry(f.api);
+  const saved=f.ok('file.save'),before=f.api.snapshot();
+  const failed=A.apply([{action:'dim.removeAngle',args:[[O,refs[0]],[refs[3],refs[4]]]},
+    {action:'dim.setDistance',args:[O,refs.at(-1),20]}],{ifRevision:A.inspect().revision});
+  assert.equal(failed.ok,false);assert.equal(failed.params.failedAt,1);
+  assert.equal(f.ok('file.save'),saved);assert.deepEqual(f.api.snapshot(),before);
+  expectDefinition(f,{dof:0});geometry(f.api);
+});

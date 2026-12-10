@@ -48,5 +48,50 @@ const black=await page.locator('#canvas').evaluate((canvas,p)=>{
 check(black,'fully constrained cross-parent bone renders actual pure-black pixels');
 await run('dim.removeAngle',[O,c],[a,b]);await tick();
 check((await snap()).definition.dof===1 && (await page.locator('#definition').innerText()).startsWith('不完全约束'),'removing the relation restores underconstraint feedback');
+
+// Second scene: relation-set narrowing must preserve an independent zero-DOF
+// certificate. All editing is native Agent traffic in this owned test page.
+await run('file.new');
+const assembly=await page.evaluate(()=>{
+  const A=Poge3D.agent,step=(action,...args)=>({action,args}),O={path:[]},ref=i=>({$from:i}),
+    line=i=>[i?ref(i-1):O,ref(i)];
+  A.describe({actions:['draw.start','draw.extend','dim.setLength','rel.perpendicular','dim.setDistance','dim.removeAngle']});
+  const observed=A.inspect(),positions=[[1,0,0],[1,1,0],[1,1,1],[1,1,3],[1,1,6]],
+    steps=positions.map((p,i)=>i?step('draw.extend',ref(i-1),p):step('draw.start',p));
+  for(let i=0;i<5;i++) steps.push(step('dim.setLength',line(i),[1,1,1,2,3][i]));
+  for(const [i,j] of [[0,1],[0,2],[1,2],[0,3],[1,3],[0,4],[1,4]]) steps.push(step('rel.perpendicular',line(i),line(j)));
+  const preview=A.preview(steps);if(!preview.ok)throw Error(JSON.stringify(preview));
+  const applied=A.apply(steps,{ifRevision:observed.revision});if(!applied.ok)throw Error(JSON.stringify(applied));
+  return {refs:applied.data.steps.slice(0,5).map(r=>r.data),definition:A.inspect().state.definition};
+});
+check(assembly.definition.dof===0,'independent direction graph certifies the second scene before closure');
+const narrowed=await page.evaluate(({O,refs})=>{
+  const A=Poge3D.agent,observed=A.inspect(),before=Poge3D.snapshot(),steps=[{action:'dim.setDistance',args:[O,refs.at(-1),Math.sqrt(38)]}];
+  const preview=A.preview(steps),untouched=JSON.stringify(Poge3D.snapshot())===JSON.stringify(before);
+  const apply=preview.ok?A.apply(steps,{ifRevision:observed.revision}):null;
+  return {preview,untouched,apply,delta:A.inspect({since:observed.revision}),before:before.points.map(p=>p.position)};
+},{O,refs:assembly.refs});
+check(narrowed.preview.ok && narrowed.preview.data.definition.dof===0 && narrowed.untouched,'residual closure preview preserves rigidity without touching live state');
+check(narrowed.apply?.ok && narrowed.apply.data.definition.dof===0,'residual closure commit preserves the relation certificate');
+check(narrowed.delta.mode==='delta' && narrowed.delta.delta.definition.dof===0,'compact incremental feedback retains full relative status');
+let scene=await snap();check(scene.points.slice(1).every(p=>p.fixed),'closure does not turn fully constrained bone flags off');
+check(JSON.stringify(scene.points.map(p=>p.position))===JSON.stringify(narrowed.before),'satisfied closure does not move any endpoint');
+const end=scene.points.find(p=>JSON.stringify(p.ref)===JSON.stringify(assembly.refs.at(-1))).position;
+check(Math.abs(Math.hypot(...end)-Math.sqrt(38))<1e-8,'independent endpoint-distance measurement');
+check(scene.definition.placement.dof===null,'unknown world placement is not mistaken for relative motion');
+await run('view.orbit',{dyaw:.5,dpitch:.3});await run('view.fit');await tick();scene=await snap();
+const p=scene.points[1].position.map((v,i)=>(v+scene.points[0].position[i])/2-scene.view.center[i]),
+  project=axis=>axis.reduce((sum,v,i)=>sum+v*p[i],0),
+  probe2=[scene.viewport[0]/2+project(scene.view.frame[0])*scene.view.scale,scene.viewport[1]/2-project(scene.view.frame[1])*scene.view.scale];
+const black2=await page.locator('#canvas').evaluate((canvas,p)=>{
+  const k=canvas.width/canvas.getBoundingClientRect().width,pixels=canvas.getContext('2d').getImageData(Math.round(p[0]*k)-3,Math.round(p[1]*k)-3,7,7).data;
+  return pixels.some((v,i)=>i%4===0 && v===0 && pixels[i+1]===0 && pixels[i+2]===0 && pixels[i+3]>240);
+},probe2);
+check(black2 && (await page.locator('#definition').innerText()).startsWith('全约束'),'residual closure keeps actual black pixels and full-status UI');
+await run('dim.removeAngle',[assembly.refs[0],assembly.refs[1]],[assembly.refs[3],assembly.refs[4]]);
+check((await snap()).definition.dof===null,'removing support invalidates the certificate instead of caching black status');
+await run('history.undo');check((await snap()).definition.dof===0,'undo restores the relation proof');
+const saved2=await run('file.save');await run('file.open',saved2);
+check((await snap()).definition.dof===0,'serialized relations reconstruct the same certificate');
 check(errors.length===0,'no page runtime errors');
 return {checks,measured,errors};
