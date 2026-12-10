@@ -58,16 +58,40 @@ for(const lengths of [[1,1,1],[1,2,3,4]]) check(`required / straight closed path
 // Its local rigidity has an elementary distance/orthogonality proof in the
 // accompanying audit document, independent of the production compiler.
 // Second round changes the spanning tree without changing geometric constraints.
-for(const parentOfA of ['b','d']) check(`required / convex octahedron, A attached to ${parentOfA}`,()=>{
+function octahedron(parentOfA,scale=1,reverse=false) {
   const f=fixture(),positions={b:[-44,117,0],c:[-44,-117,0],d:[-44,0,240],e:[-44,0,-240],a:[-88,0,0]},refs={o:O};
+  for(const k of Object.keys(positions)) positions[k]=positions[k].map(x=>scale*x);
   for(const [i,k] of ['b','c','d','e'].entries()) refs[k]=f.ok(i?'draw.extend':'draw.start',...(i?[O,positions[k]]:[positions[k]]));
   refs.a=f.ok('draw.extend',refs[parentOfA],positions.a);
   const edges=[['o','b',125],['o','c',125],['o','d',244],['o','e',244],
     ['a','b',125],['a','c',125],['a','d',244],['a','e',244],
     ['b','d',267],['b','e',267],['c','d',267],['c','e',267]];
-  for(const [u,v,len] of edges) {
+  for(const [u,v,length] of reverse?edges.reverse():edges) {
+    const len=scale*length;
     if(u==='o' || u==='a' && v===parentOfA) f.ok('dim.setLength',u==='o'?[refs[u],refs[v]]:[refs[v],refs[u]],len);
     else f.ok('dim.setDistance',refs[u],refs[v],len);
+  }
+  return {f,refs};
+}
+for(const parent of ['b','d']) check(`required / convex octahedron, A attached to ${parent}`,()=>{
+  const {f}=octahedron(parent);full(f);
+  assert.equal(f.ok('model.definition').solution.cardinality,'undetermined','local rigidity is not a global count');
+});
+check('round two / reversed scaled shell, missing edge, undo, reopen and free appendage',()=>{
+  const {f,refs}=octahedron('d',3,true);full(f);
+  const before=f.ok('file.save');f.ok('dim.removeDistance',refs.c,refs.e);
+  assert.notEqual(f.ok('model.definition').mobility,'full');f.ok('history.undo');full(f);
+  const g=fixture();g.ok('file.open',before);full(g);
+  g.ok('draw.extend',refs.a,[-265,2,0]);assert.notEqual(g.ok('model.definition').mobility,'full');
+});
+
+// Different hull topology (five vertices), unequal base edges, chain-shaped tree.
+check('round two / triangular bipyramid with unequal base edges',()=>{
+  const f=fixture(),coords=[[0,0,0],[25,0,-60],[-7,24,-60],[0,0,-120],[-7,-24,-60]],refs=[O];
+  for(const [i,p] of coords.slice(1).entries())refs.push(i?f.ok('draw.extend',refs[i],p):f.ok('draw.start',p));
+  for(let i=1;i<refs.length;i++)for(let j=0;j<i;j++)if(!(i===3 && j===0)) {
+    const r=Math.hypot(...sub(coords[i],coords[j]));
+    if(i===j+1)f.ok('dim.setLength',[refs[j],refs[i]],r);else f.ok('dim.setDistance',refs[i],refs[j],r);
   }
   full(f);
 });

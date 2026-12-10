@@ -2183,6 +2183,45 @@ function frameTreeFibres(doc) {
     vertices:bones.map(n=>n.id),domain:'nonpolar-tree-charts'};
 }
 
+// Strict supporting triangles of the verified metric witness are open branch
+// predicates, NOT extra equations. A 3D hull on V points has <=2V-4 facets;
+// attaining this bound with fixed triangles proves Cauchy rigidity locally.
+function convexMetricBranch(doc,compiled,solved) {
+  const adj=new Map(doc.nodes.map(n=>[n.id,new Set()]));let edges=0;
+  const connect=(a,b)=>{if(!adj.get(a).has(b)){adj.get(a).add(b);adj.get(b).add(a);edges++;}};
+  for(const row of compiled.equations) {
+    if(row.kind==='length')connect(row.line,solved.get(row.line).n.parent);
+    if(row.kind==='distance')connect(...row.points);
+  }
+  const count=adj.size;
+  if(count<4 || edges<3*count-6 || [...adj.values()].some(s=>s.size<3))return null;
+  // Compare endpoints in their lowest common ancestor frame. Read only solved
+  // local transforms; neither world coordinates nor free input hints are used.
+  const metric=new Map(),scale=doc.nodes.reduce((s,n)=>s+(n.id?solved.get(n.id).values[0]:0),0);
+  if(!(scale>0 && finite(scale)))return null;
+  const squared=(a,b)=>{
+    if(a===b)return 0;
+    const key=angleKey([a,b]);if(metric.has(key))return metric.get(key);
+    let l=solved.get(a),r=solved.get(b),u=O,v=O;
+    const up=(e,d)=>world(e.localFrame,add(d,mul(Z,e.values[0]/scale)));
+    while(l!==r) {
+      if(l.ref.path.length>=r.ref.path.length){u=up(l,u);l=solved.get(l.n.parent);}
+      else {v=up(r,v);r=solved.get(r.n.parent);}
+    }
+    const delta=sub(u,v),value=dot(delta,delta);metric.set(key,value);return value;
+  };
+  let faces=0;
+  for(const [a,neighbors] of adj)for(const b of neighbors)if(a<b)for(const c of adj.get(b))if(b<c && neighbors.has(c)) {
+    // Mixed Gram determinant = squared face area times signed height product.
+    const g=(i,j)=>(squared(a,i)+squared(a,j)-squared(i,j))/2;
+    const bb=g(b,b),cc=g(c,c),bc=g(b,c),area=bb*cc-bc*bc;
+    const rest=[...adj.keys()].filter(i=>i!==a && i!==b && i!==c),h=rest[0],bh=g(b,h),ch=g(c,h);
+    const guard=64*Number.EPSILON*count+TOL;
+    if(area>guard && rest.every(i=>area*g(h,i)-(cc*bh-bc*ch)*g(b,i)-(bb*ch-bc*bh)*g(c,i)>guard))faces++;
+  }
+  return faces===2*count-4?{kind:'strict-convex-metric-shell',vertexCount:count,faces,domain:'current-open-branch'}:null;
+}
+
 // Structural proof is a relation-only query. Placement is attached by the
 // caller AFTER this result and cannot supply freedom, redundancy or uniqueness.
 function relativeDefinition(doc, compiled) {
@@ -2380,6 +2419,14 @@ function createWorkbench(initial) {
         // subset dimension, however, is not the restricted set's dimension.
         const issues=solved.compiled.couplings.map(({lines,reason})=>({reason,
           refs:[...new Set(lines)].map(id=>solved.get(id).ref)}));
+        const relative=analysis.result;
+        if(relative.dof!==0 && solved.compiled.couplings.some(r=>r.reason==='unreduced-endpoint-distance-block')) {
+          const certificate=convexMetricBranch(doc,solved.compiled,solved);
+          if(certificate) {
+            Object.assign(relative,{dof:0,lengthDof:0,angularDof:0,mobility:'full',state:relative.redundant.length?'over':'full',issues:[]});
+            Object.assign(relative.solution,{proof:certificate.kind,certificate,uniqueness:'undetermined',cardinality:'undetermined'});
+          }
+        }
         for(const result of [analysis.result,analysis.result.placement]) {
           if(result.dof===0) continue;
           Object.assign(result,{dof:null,lengthDof:null,angularDof:null,mobility:'undetermined',
