@@ -1640,7 +1640,25 @@ function gramReduce(equations,ids) {
           if(!supports.has(key)){supports.add(key);record(bag);}
         }
       }
-    const basis=affineReduce([...kernels,...candidates]);
+    let basis=affineReduce([...kernels,...candidates]);
+    if(basis.rank===kernelRank) {
+      // If C=R' U has rank three, R spans space and ker(C)=ker(U).
+      // Equal neighbourhoods share one cross-Gram; no candidate poses or triples.
+      const frontiers=new Set(),start=candidates.length;
+      for(const links of graph.values()) {
+        if(links.size<3)continue;
+        const refs=[...links].sort((a,b)=>a-b),key=refs.join(':');
+        if(frontiers.has(key))continue;frontiers.add(key);
+        const samples=[...graph.get(refs[0])].filter(i=>refs.every(r=>graph.get(r).has(i)));
+        if(samples.length<4)continue;
+        const cross=affineReduce(refs.map(r=>({terms:samples.map(i=>[String(i),entries.get(gramKey(r,i))]),value:0})));
+        if(cross.rank!==3)continue;
+        const pivots=cross.rows.slice(0,3).map(row=>cross.columns.find(k=>row.get(k)?.[0]));
+        for(const free of samples.map(String).filter(k=>!pivots.includes(k)))
+          candidates.push({terms:[[free,1],...pivots.map((k,i)=>[k,qNeg(cross.rows[i].get(free)??rational(0))])],value:0});
+      }
+      if(candidates.length>start)basis=affineReduce([...kernels,...candidates]);
+    }
     if(basis.rank===kernelRank)return {...reduced,consequences,kernels};
     kernelRank=basis.rank;
     kernels=basis.rows.slice(0,basis.rank).map(row=>({terms:basis.columns.filter(k=>row.get(k)?.[0]).map(k=>[k,row.get(k)]),value:0}));

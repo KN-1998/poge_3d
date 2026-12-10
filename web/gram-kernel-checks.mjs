@@ -270,3 +270,47 @@ test('[Gram span/round5-mixed-residuals] rigid, flexible-cycle and open componen
   const end=f.ok('draw.extend',O,[2,3,4]);f.ok('dim.setLength',[O,end],Math.hypot(2,3,4));
   assert.equal(f.ok('model.definition').dof,6,'an independent fixed-length ray adds two freedoms');
 });
+
+// No edge between reference rays: their three mutual angles are outputs.
+function metricStar(f,reverse=false) {
+  const axes=[[1,0,0],[0,1,0],[0,0,1]], samples=[[.6,.8,0],[.6,-.8,0],[.6,0,.8],[.6,0,-.8],[0,.6,.8],[0,.6,-.8]];
+  const l=star(f,[...axes,...samples]);
+  for(const j of (reverse?[5,4,3,2,1,0]:[0,1,2,3,4,5]))for(const i of [0,1,2])
+    f.ok('dim.setAngle',l[i],l[j+3],Math.acos(samples[j][i]));
+  return l;
+}
+test('[Gram dual/shared unknown metric] eighteen cross relations determine three unmarked angles jointly',()=>{
+  const f=fixture(),l=metricStar(f);assert.equal(f.ok('model.definition').dof,0);
+  assert.ok(f.api.snapshot().points.slice(1).every(p=>p.fixed));
+  for(const [a,b] of [[0,1],[0,2],[1,2]])near(pairCosine(f,l[a],l[b]),0);
+});
+
+test('[Gram dual/round2] label order, incompatible projections, target edit and undo',()=>{
+  const f=fixture(),l=metricStar(f,true),normal=f.ok('model.normalForm').affine;
+  const k=[O,f.ok('draw.extend',O,[0,0,2])];f.ok('dim.setLength',k,2);
+  f.ok('rel.perpendicular',l[0],k);f.ok('rel.perpendicular',l[1],k);
+  f.reject('E-CONFLICT','rel.perpendicular',l[2],k);
+  f.ok('dim.removeAngle',l[1],k);f.ok('dim.setAngle',l[0],k,Math.PI/3);
+  near(pairCosine(f,l[0],k),.5);assert.equal(f.ok('model.definition').dof,1);
+  f.ok('history.undo');near(pairCosine(f,l[0],k),0);
+  assert.deepEqual(metricNormal(),normal);
+  function metricNormal(){const g=fixture();metricStar(g);return g.ok('model.normalForm').affine;}
+});
+
+test('[Gram dual/new target] rebuild an observed column after changing its transverse sign',()=>{
+  const f=fixture(),l=metricStar(f),k=[O,f.ok('draw.extend',O,[.6,.8,0])];
+  f.ok('dim.setLength',k,1);
+  for(const [j,v] of [.6,.8,0].entries())f.ok('dim.setAngle',k,l[j],Math.acos(v));
+  f.ok('dim.setAngle',k,l[1],Math.acos(-.8));
+  near(pairCosine(f,k,l[1]),-.8);assert.equal(f.ok('model.definition').dof,0);
+  const g=fixture();g.ok('file.open',f.ok('file.save'));near(pairCosine(g,k,l[1]),-.8);
+  f.ok('history.undo');near(pairCosine(f,k,l[1]),.8);
+});
+test('[Gram dual/degenerate] rank-two observations cannot kill the unobserved normal component',()=>{
+  const ids=[1,2,3,4,5,6,7],g=(a,b)=>`g:${a}:${b}`,eq=ids.map(i=>({terms:[[g(i,i),1]],value:1}));
+  // First and third references may coincide; samples with the same two
+  // projections can sit on opposite sides of their plane.
+  const columns=[[.6,0,.6],[0,.6,0],[.6,0,.6],[0,.6,0]];
+  columns.forEach((c,j)=>c.forEach((v,i)=>eq.push({terms:[[g(i+1,j+4),1]],value:v})));
+  assert.ok(!affineDetermines(gramReduce(eq,ids),{terms:[[g(4,6),1]],value:1}));
+});
