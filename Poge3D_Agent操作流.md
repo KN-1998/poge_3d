@@ -221,3 +221,8 @@ return {committed, after:Poge3D.agent.inspect()};
 ### 新增关系后的证明边界（2026-12-10）
 
 完整输入仍须先通过原式复核。已有关系图能够独立证明相对 dof=0 时，新增尚未完整归约的关系不会使这一证明失效；placement 仍可为 null。新增关系不因此自动被判冗余，更不代表任意新目标可重建。原证明若为正自由度/未知，未归约关系仍可能消除部分自由度，不能把原值当最终值；删除支撑关系后重新判定。参见 web/relation-isolation-checks.mjs 和独立页 web/browser-rigidity-checks.js。
+
+
+### 固定关系零核传播（2026-12-10）
+
+Agent仍使用同一 describe → inspect → preview → apply → inspect 流程，无新增专用求解接口。固定关系块的零核后果已贯通端距表示、方向重建和相对完全度。state="over" 与 mobility="full" 可以同时出现；不要因存在冗余输入就认为结构还能动。删除支撑后须重新 inspect，原先冗余的端距或角度可能成为新的独立支撑。model.normalForm 的 equivalenceScope 只保证已发现PSD零核闭包后的带标签仿射行空间，不保证任意几何语义等价。已发现之外的未知项仍按既有 diagnostics 上报，不自动取当前显示坐标补齐。修复与核验记录见 Poge3D_零核传播修复_2026-12-10.md。
