@@ -1501,7 +1501,7 @@ function affineReduce(equations) {
     for(const [key,v] of terms) row.set(key,qAdd(row.get(key)??rational(0),rational(v)));
     row.set('',rational(value)); return row;
   });
-  const columns=[...new Set(equations.flatMap(r=>r.terms.map(([key])=>key)))].sort();
+  const columns=[...new Set(rows.flatMap(row=>[...row].filter(([k,q])=>k && q[0]).map(([k])=>k)))].sort();
   let rank=0;
   for(const column of columns) {
     const pivot=rows.findIndex((r,i)=>i>=rank && r.get(column)?.[0]); if(pivot<0) continue;
@@ -1559,7 +1559,7 @@ function affineDetermines(reduced,{terms,value}) {
   return [...row].every(([k,q])=>!k || !q[0]);
 }
 // PSD null energy q'Gq=0 implies Gq=0, hence WHOLE-column equations.
-// Discover fixed complete bags by simplicial graph elimination; never fill an
+// Scan fixed edges, then complete bags by simplicial graph elimination; never fill an
 // unknown dot from the current witness. Each saturation pass increases the
 // exact vector-kernel dimension (at most ids.length), not a convergence loop.
 function gramReduce(equations,ids) {
@@ -1567,13 +1567,19 @@ function gramReduce(equations,ids) {
   for(;;) {
     const entries=fixedGramEntries(reduced),vertices=ids.filter(id=>entries.has(gramKey(id,id)));
     const graph=new Map(vertices.map(a=>[a,new Set(vertices.filter(b=>a!==b && entries.has(gramKey(a,b))))]));
-    const queue=[...vertices],candidates=[];
+    const candidates=[],record=bag=>{
+      const block=gramBlock(bag.map(a=>bag.map(b=>entries.get(gramKey(a,b)))));
+      if(block)for(const q of block.kernel)candidates.push({terms:bag.map((id,i)=>[String(id),q[i]]),value:0});
+    };
+    // A fixed principal edge is valid in ANY graph. Non-simplicial neighbours
+    // cannot hide its zero-energy identity; this is not pose/clique enumeration.
+    for(const [id,peers] of graph)for(const peer of peers)if(id<peer)record([id,peer]);
+    const queue=[...vertices];
     for(let k=0;k<queue.length;k++) {
       const id=queue[k],peers=graph.get(id);if(!peers)continue;
       const bag=[...peers,id];
       if([...peers].some(a=>[...peers].some(b=>a!==b && !graph.get(a).has(b))))continue;
-      const block=gramBlock(bag.map(a=>bag.map(b=>entries.get(gramKey(a,b)))));
-      if(block)for(const q of block.kernel)candidates.push({terms:bag.map((id,i)=>[String(id),q[i]]),value:0});
+      record(bag);
       graph.delete(id);for(const a of peers){graph.get(a).delete(id);queue.push(a);}
     }
     const basis=affineReduce([...kernels,...candidates]);

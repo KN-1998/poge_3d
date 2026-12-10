@@ -226,3 +226,7 @@ return {committed, after:Poge3D.agent.inspect()};
 ### 固定关系零核传播（2026-12-10）
 
 Agent仍使用同一 describe → inspect → preview → apply → inspect 流程，无新增专用求解接口。固定关系块的零核后果已贯通端距表示、方向重建和相对完全度。state="over" 与 mobility="full" 可以同时出现；不要因存在冗余输入就认为结构还能动。删除支撑后须重新 inspect，原先冗余的端距或角度可能成为新的独立支撑。model.normalForm 的 equivalenceScope 只保证已发现PSD零核闭包后的带标签仿射行空间，不保证任意几何语义等价。已发现之外的未知项仍按既有 diagnostics 上报，不自动取当前显示坐标补齐。修复与核验记录见 Poge3D_零核传播修复_2026-12-10.md。
+
+### 2026-12-11：闭环等价式与反例边界
+
+已知固定二元Gram零核不再要求图邻域为团；增加同一关系的冗余输入不应改变闭包规范式或移动坐标。不能把“对点交叉距离相等、推算halfSquared为正”当作差向量非零或有限解的证明：实际允许有连续柔性族。此类未消化闭环仍通过既有issues返回，不新增能力表；mobility:undetermined/dof:null不是全约束，也不是已求出自由度。详见Poge3D_闭环零核与反例核查_2026-12-11.md。
