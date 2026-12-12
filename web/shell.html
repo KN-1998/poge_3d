@@ -91,7 +91,8 @@ Poge3D · AI 调用规范 / Agent API
    dim.removeAngle(s,t) 解除两线角；rel.detachLength(s) 让这一条线退出等长组。
 7. dim.setDistance(aPoint,bPoint,d) 设置任意两点间距离，dim.removeDistance(aPoint,bPoint) 解除。
    支持原点、祖孙和跨母端点；d>=1e-12，不支持零长尺寸。旧 dim.setSibDist/removeSibDist 保留兼容。
-   rel.equalAngle(s,t,u,v) 设置两对骨线等角；rel.detachAngle(s,t) 让这一角退出组。
+   rel.equalAngles([[s,t],[u,v],...]) 一次将两个或更多明确的骨线角项编入同一组；
+   rel.equalAngle(s,t,u,v) 兼容旧调用；rel.detachAngle(s,t) 让这一角退出组。
    多成员等长以代表线连接其余成员组成事务；多角项以已有角连接新角项，不生成两两组合。
    鼠标先明确两线夹角为参照，再明确目标两线；暂存可取消，模型变更即清除。
    母子折角自动使用补角符号；零位线等角域尚未支持，会返回 E-UNSUPPORTED。

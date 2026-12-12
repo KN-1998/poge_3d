@@ -90,6 +90,51 @@ test('[重构/等角规范类] 三对角的链式、星式生成及后续任一�
   };
   assert.deepEqual(run(true),run(false));
 });
+test('[多角等角/四角] 一次提交与反序、兼容链式生成的规范式一致',()=>{
+  const run=mode=>{
+    const f=fixture(), lines=star(f,[...positions,[4,5,2],[2,6,3]]);
+    const pairs=Array.from({length:4},(_,i)=>lines.slice(2*i,2*i+2));
+    const A=f.api.agent, before=A.inspect(), saved=f.ok('file.save');
+    if(mode==='chain') for(let i=1;i<pairs.length;i++) f.ok('rel.equalAngle',...pairs[i-1],...pairs[i]);
+    else {
+      const input=mode==='reverse'?[...pairs].reverse().map(pair=>[...pair].reverse()):pairs;
+      const steps=[{action:'rel.equalAngles',args:[input]}];
+      assert.equal(A.describe({actions:['rel.equalAngles']}).actions['rel.equalAngles'].inputs[0].type,'BoneAngles');
+      assert.equal(A.preview(steps).data.steps[0].data.terms.length,4);
+      assert.equal(f.ok('file.save'),saved);
+      assert.ok(A.apply(steps,{ifRevision:before.revision}).ok);
+      f.ok('history.undo');assert.equal(f.ok('file.save'),saved);
+      f.ok('history.redo');
+    }
+    const form=f.ok('model.normalForm');
+    expectDefinition(f,{dof:10});
+    f.ok('dim.setAngle',...pairs[3],Math.PI/3);
+    for(const pair of pairs) near(pairCosine(f,...pair),.5);
+    const document=f.ok('file.save');f.ok('file.open',document);
+    assert.equal(f.ok('file.save'),document);
+    f.ok('rel.detachAngle',...pairs[1]);
+    assert.equal(f.api.snapshot().angleEqualities[0].terms.length,3);
+    return form;
+  };
+  assert.deepEqual(run('group'),run('reverse'));
+  assert.deepEqual(run('group'),run('chain'));
+});
+test('[多角等角/共享骨线] 合并已有组，标定一个角并原子拒绝冲突',()=>{
+  const f=fixture(), [a,b,c,d,e]=star(f,positions.slice(0,5));
+  const pairs=[[a,b],[a,c],[a,d],[a,e]];
+  f.ok('rel.equalAngle',...pairs[0],...pairs[1]);
+  f.ok('dim.setAngle',...pairs[2],Math.PI/3);
+  f.ok('dim.setAngle',...pairs[3],Math.PI/2);
+  const rejected=f.reject('E-CONFLICT','rel.equalAngles',pairs);
+  assert.ok(rejected.params.constraints.some(c=>c.kind==='equalAngle' && c.terms.length===4));
+  f.ok('dim.removeAngle',...pairs[3]);
+  const result=f.ok('rel.equalAngles',[...pairs.slice(1),[c,a]]);
+  assert.equal(result.terms.length,3,'reversed duplicate is not an independent angle');
+  assert.equal(f.api.snapshot().angleEqualities[0].terms.length,4);
+  for(const pair of pairs) near(pairCosine(f,...pair),.5);
+  f.reject('E-PRECOND','rel.equalAngles',[[a,b],[b,a]]);
+  f.reject('E-PRECOND','rel.equalAngles',[[a,b],[a,c,d]]);
+});
 test('[重构/折角等角] 母子内角与两射线夹角用有符号余弦联动',()=>{
   const f=fixture(),[a,c,d]=star(f,positions.slice(0,3));
   const tip=f.ok('draw.extend',a[1],[4,2,3]), b=[a[1],tip];f.ok('dim.setLength',b,norm([1,2,2]));

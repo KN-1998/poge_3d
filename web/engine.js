@@ -2298,11 +2298,22 @@ function createWorkbench(initial) {
     assert(pair.kind!=='zero','E-UNSUPPORTED',{reason:'meridian-angle-equality-domain'});
     return {lines:pair.child?pairIds(pair.child.n.parent,pair.child.n.id):pair.lines,sign:pair.kind==='fold'?-1:1};
   };
-  command('rel.equalAngle', ['a:BoneRef', 'b:BoneRef', 'c:BoneRef', 'd:BoneRef'], 'AngleEqualityResult', (draft,a,b,c,d)=>{
-    const terms=[angleTerm(a,b),angleTerm(c,d)];
+  function equalAngles(draft, angles) {
+    assert(Array.isArray(angles),'E-PRECOND',{need:'bone-angle-pairs'});
+    const unique=new Map();
+    for(const [index,pair] of angles.entries()) {
+      assert(Array.isArray(pair) && pair.length===2,'E-PRECOND',{need:'bone-angle-pair',index});
+      const term=angleTerm(...pair);
+      unique.set(angleKey(term.lines),term);
+    }
+    const terms=[...unique.values()];
+    assert(terms.length>=2,'E-PRECOND',{need:'two-distinct-bone-angles',received:terms.length});
     setAngleGroups(draft,[...(draft.equalAngles??[]),{terms}]);
     return {data:{terms:terms.map(({lines,sign})=>({lines:lines.map(id=>segRef(cache.get(id))),sign}))}};
-  });
+  }
+  command('rel.equalAngles',['angles:BoneAngles'],'AngleEqualityResult',equalAngles);
+  command('rel.equalAngle',['a:BoneRef','b:BoneRef','c:BoneRef','d:BoneRef'],'AngleEqualityResult',
+    (draft,a,b,c,d)=>equalAngles(draft,[[a,b],[c,d]]));
   command('rel.detachAngle', ['a:BoneRef', 'b:BoneRef'], 'null', (draft,a,b)=>{
     const term=angleTerm(a,b), key=angleKey(term.lines);
     assert(draft.equalAngles?.some(g=>g.terms.some(t=>angleKey(t.lines)===key)),'E-PRECOND',{need:'equal-angle-group'});
@@ -3058,6 +3069,7 @@ function createWorkbench(initial) {
           Frame:'[Position,Position,Position]; column vectors',Document:'Poge3D.skeleton/5 JSON document from file.save; /1 through /4 accepted on import',
           DimensionResult:'{ref:BoneRef,slot:Slot}',AngleResult:'{kind:string}',RemovedAngleResult:'{lines:AngleRef[]}',
           MuscleResult:'{points:PointRef[]}',DistanceResult:'{points:PointRef[],value:Length}',
+          BoneAngles:'[BoneRef,BoneRef][]; at least two distinct angle pairs; a bone may appear in multiple pairs',
           AngleEqualityResult:'{terms:[{lines:BoneRef[],sign:1|-1}]}; signed cosine equality',
           AngleInfo:'{kind:string,value:Radians,constrained:boolean}',ModelPreview:'{data,changed,moved,nodeCount,definition,warning?}',
           Definition:'snapshot.definition; relative-structure separate from placement; dof:null is not zero',

@@ -85,5 +85,39 @@ const black=await page.locator('#canvas').evaluate((c,p)=>{
   return pixels.some((v,i)=>i%4===0 && v===0 && pixels[i+1]===0 && pixels[i+2]===0 && pixels[i+3]>240);
 },probe);
 check(black,'fully constrained bone renders actual pure-black pixels');
+// Multi-angle equality: exercise staging and commit through real clicks.
+await run('file.new');
+const tips=[await run('draw.start',[5,0,0])];
+for(const end of [[1,0,5],[-4,0,-1],[0,2,-5]]) tips.push(await run('draw.extend',O,end));
+await run('view.fit');await page.keyboard.press('v');await tick();
+const selectPair=async(i,j)=>{
+  await page.mouse.click(...at(await middle(O,tips[i])));
+  await page.keyboard.down('Control');
+  await page.mouse.click(...at(await middle(O,tips[j])));
+  await page.keyboard.up('Control');await tick();
+  check((await snap()).selection.filter(r=>r.t==='segment').length===2,'pointer selects explicit bone pair '+i+','+j);
+};
+const stageAngle=page.getByRole('button',{name:'将此夹角加入等角组',exact:true});
+const applyGroup=page.getByRole('button',{name:'应用等角组',exact:true});
+const baseline=await run('file.save');
+await selectPair(0,1);await stageAngle.click();
+check(await applyGroup.isDisabled(),'a single staged angle cannot be applied');
+await selectPair(1,0);
+check(await stageAngle.count()===0,'reversing a staged pair does not add another angle');
+await page.keyboard.press('Escape');
+check(await applyGroup.count()===0 && (await run('file.save'))===baseline,'Escape discards staging without a model write');
+await page.keyboard.press('Escape');
+await selectPair(0,1);
+await page.mouse.click(...at(await middle(O,tips[1])),{button:'right'});
+await page.locator('#menu').getByRole('button',{name:'将此夹角加入等角组',exact:true}).click();
+for(const j of [2,3]) {await selectPair(0,j);await stageAngle.click();}
+check((await run('file.save'))===baseline,'staging three angles is non-mutating');
+const undoCount=(await snap()).history.undo;
+await applyGroup.click();await tick();
+s=await snap();
+check(s.angleEqualities.length===1 && s.angleEqualities[0].terms.length===3 && s.history.undo===undoCount+1,'three shared-bone angles commit as one undoable group');
+await page.mouse.click(...at(await middle(O,tips[0])));
+await page.getByRole('button',{name:/退出等角组/}).first().click();await tick();
+check((await snap()).angleEqualities[0].terms.length===2,'one member can leave without breaking equality of the other two');
 check(errors.length===0,'no browser runtime exceptions');
 return {checks,errors,diagnostics:{equationScope:diagnostics.equationScope,solver:diagnostics.solver,definition:diagnostics.definition}};
