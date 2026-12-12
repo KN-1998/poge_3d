@@ -128,3 +128,105 @@ test('[Sphere network/higher-boundary] feasible triangle faces cannot falsely ac
   for(const [a,b] of [[0,1],[1,2],[0,2],[0,3],[1,3]])f.ok('rel.perpendicular',lines[a],lines[b]);
   f.reject('E-CONFLICT','rel.perpendicular',lines[2],lines[3]);geometry(f.api);
 });
+
+// Whole-block equality, separated from pose reconstruction and measured on
+// Cartesian geometry. Complete-graph rejection must preserve the document.
+const allAngles=lines=>lines.flatMap((a,i)=>lines.slice(i+1).map(b=>[a,b]));
+const rays=n=>Array.from({length:n},(_,i)=>[Math.cos(i*1.9),Math.sin(i*1.9),.4+i*.11]);
+for(const count of [4,5,6,24]) test(`[Sphere network/complete-equality-${count}] whole positive clique, not a four-direction guess`,()=>{
+  const f=fixture(), lines=star(f,rays(count),{lengths:false}), angles=allAngles(lines), A=f.api.agent;
+  const steps=[{action:'rel.equalAngles',args:[angles,angles[0]]}],rev=A.inspect().revision,before=f.ok('file.save');
+  const p=A.preview(steps); assert.equal(f.ok('file.save'),before); assert.equal(A.inspect().revision,rev);
+  const r=A.apply(steps,{ifRevision:rev}); assert.equal(r.ok,p.ok);
+  if(count===4) {
+    assert.ok(r.ok,JSON.stringify(r)); const d=expectDefinition(f,{dof:4});
+    assert.equal(d.angularDof,0); assert.equal(d.lengthDof,4);
+    for(const pair of angles) near(pairCosine(f,...pair),-1/3);
+    f.ok('history.undo'); assert.equal(f.ok('file.save'),before);
+  } else {
+    for(const x of [p,r]) {
+      assert.equal(x.code,'E-SOLVE'); assert.equal(x.params.reason,'shared-angle-collapse-required');
+      assert.deepEqual(x.params.allowed,[0]); assert.notEqual(x.params.candidateState,'infeasible');
+    }
+    assert.equal(f.ok('file.save'),before); assert.equal(A.inspect().revision,rev);
+    f.ok('dim.setAngle',...angles[0],Math.PI/2);
+    assert.equal(f.reject('E-CONFLICT','rel.equalAngles',angles,angles[0]).params.reason,'shared-angle-closure-target');
+  }
+});
+test('[Sphere network/explicit-collapse] 0 is valid when dimensioned, not chosen silently',()=>{
+  const f=fixture(), lines=star(f,rays(5)), angles=allAngles(lines);
+  f.ok('dim.setAngle',...angles[0],0);
+  f.ok('rel.equalAngles',angles,angles[0]);
+  for(const pair of angles) near(pairCosine(f,...pair),1);
+  assert.equal(f.ok('model.definition').dof,0);
+});
+for(const count of [5,6,24]) test(`[Sphere network/shared-equality-${count}] signed axis quotient and an open equality fan have different freedoms`,()=>{
+  const f=fixture(), lines=star(f,rays(count)), axis=i=>Math.floor(i/2)%3;
+  const edges=lines.flatMap((a,i)=>lines.slice(i+1).flatMap((b,k)=>axis(i)!==axis(i+k+1)?[[a,b]]:[]));
+  const fan=lines.slice(1).map(b=>[lines[0],b]);
+  f.ok('rel.equalAngles',fan,fan[0]); expectDefinition(f,{dof:count-1}); f.ok('history.undo');
+  for(let i=1;i<count;i++) if(i!==2*axis(i)) f.ok('dim.setAngle',lines[2*axis(i)],lines[i],i%2?Math.PI:0);
+  const ref=edges[0], old=pairCosine(f,...ref); assert.ok(Math.abs(old)>1e-3);
+  f.ok('rel.equalAngles',edges.toReversed(),ref);
+  for(const pair of edges) near(pairCosine(f,...pair),0);
+  assert.equal(f.ok('model.definition').dof,0);
+  assert.ok(f.api.snapshot().points.slice(1).every(p=>p.fixed));
+  const saved=f.ok('file.save'), restored=fixture(); restored.ok('file.open',saved);
+  assert.equal(restored.ok('model.definition').dof,0);
+  f.ok('history.undo'); assert.ok(f.ok('model.definition').dof>0);
+});
+
+// The icosahedron gives six lines with prescribed signs. Use antiparallel
+// companions to express those signs through ordinary public angle selection.
+function signedAxes(count, corrupt=false) {
+  const g=(1+Math.sqrt(5))/2, source=[[0,1,g],[0,-1,g],[1,g,0],[-1,g,0],[g,0,1],[g,0,-1],[1,1,1]].slice(0,count);
+  const f=fixture(), p=source.map((v,i)=>v.map((x,k)=>x+(i+1)*(k+1)*.009));
+  const lines=star(f,[...p,...p.map(v=>v.map(x=>-x))]), canonical=allAngles(lines.slice(0,count)), angles=[];
+  for(let i=0;i<count;i++) f.ok('dim.setAngle',lines[i],lines[i+count],Math.PI);
+  for(let i=0;i<count;i++)for(let j=i+1;j<count;j++) {
+    let negative=source[i].reduce((s,x,k)=>s+x*source[j][k],0)<0;
+    if(corrupt && i===0 && j===1) negative=!negative;
+    angles.push([lines[i],lines[j+(negative?count:0)]]);
+  }
+  return {f,canonical,angles};
+}
+for(const count of [5,6,7]) test(`[Sphere network/signed-equality-${count}] exact signed block spectral certificate`,()=>{
+  const {f,canonical,angles}=signedAxes(count), ref=angles[0];
+  if(count===7) {
+    assert.equal(f.reject('E-CONFLICT','rel.equalAngles',angles,ref).params.reason,'shared-angle-incompatible-closures');
+    return;
+  }
+  assert.ok(Math.abs(pairCosine(f,...ref)-1/Math.sqrt(5))>1e-3);
+  f.ok('rel.equalAngles',angles,ref);
+  for(const pair of angles) near(pairCosine(f,...pair),1/Math.sqrt(5));
+  for(const pair of canonical) near(Math.abs(pairCosine(f,...pair)),1/Math.sqrt(5));
+  assert.equal(f.ok('model.definition').dof,0);
+});
+test('[Sphere network/signed-invalid-five] line count alone does not certify sign assignments',()=>{
+  const {f,angles}=signedAxes(5,true);
+  assert.equal(f.reject('E-CONFLICT','rel.equalAngles',angles,angles[1]).params.reason,'shared-angle-incompatible-closures');
+});
+test('[Sphere network/orthogonal-normal-form] inferred zero cosine and explicit right angles compile identically',()=>{
+  const build=explicit=>{
+    const f=fixture(), lines=star(f,rays(6),{lengths:false});
+    for(let i=0;i<6;i+=2) f.ok('dim.setAngle',lines[i],lines[i+1],Math.PI);
+    const angles=allAngles(lines).filter(([a,b])=>Math.floor(lines.indexOf(a)/2)!==Math.floor(lines.indexOf(b)/2));
+    if(explicit) for(const pair of angles) f.ok('rel.perpendicular',...pair);
+    else f.ok('rel.equalAngles',angles,angles[0]);
+    return f.ok('model.normalForm');
+  };
+  assert.deepEqual(build(false),build(true));
+});
+test('[Sphere network/signed-extension] incremental 5-to-6 and single submit have the same equations',()=>{
+  const {f,angles}=signedAxes(6), {f:g,angles:other}=signedAxes(6);
+  const first=[], extension=[];
+  let k=0;
+  for(let i=0;i<6;i++)for(let j=i+1;j<6;j++) (j===5?extension:first).push(angles[k++]);
+  f.ok('rel.equalAngles',first,first[0]);
+  assert.notEqual(f.ok('model.definition').angularDof,0,'five axes do not pin the unlinked sixth');
+  for(const pair of extension.toReversed()) f.ok('rel.equalAngles',[first[0],pair],first[0]);
+  g.ok('rel.equalAngles',other,other[0]);
+  assert.deepEqual(f.ok('model.normalForm'),g.ok('model.normalForm'));
+  assert.equal(f.ok('model.definition').dof,0);
+  for(const pair of angles) near(pairCosine(f,...pair),1/Math.sqrt(5));
+});

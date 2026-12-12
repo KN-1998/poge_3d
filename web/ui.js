@@ -50,6 +50,8 @@ const conflictReasons = {
   'triangle-inequality':'距离不满足两臂长度的三角不等式',
   'coupled-length-distance-block':'自由臂长与距离的耦合尚未覆盖',
   'coupled-length-angle-block':'自由长度与角度的耦合尚未覆盖',
+  'shared-angle-incompatible-closures':'等角组的方向关系在三维中无法同时成立',
+  'shared-angle-closure-target':'固定角值不在整个等角关系块的可行域内',
   'shared-angle-placement-domain':'共享自由角的世界姿态维数尚未证明',
   'moving-frame-coupled-block':'移动坐标架的耦合块尚未覆盖',
   'clock-gauge-resolution':'整体时钟相位暂不能在当前精度下可靠还原，未判为几何无解',
@@ -76,12 +78,14 @@ const conflictReasons = {
 function conflictText(result) {
   const params = result.params ?? {};
   if (params.reason==='muscle-constraints-not-implemented') return '肌线驱动约束尚未完成，此次操作未提交。';
+  if (params.reason==='shared-angle-collapse-required') return '此组等角只能使相关方向共线；未自动改变骨架。';
   const head = errors[result.code] ?? result.code;
   const describe = p => {
     const notes = [];
     if (p.cycle?.length) notes.push([...p.cycle, p.cycle[0]].map(refPath).join(' → '));
     else if (p.ref || conflictReasons[p.reason]) notes.push([p.ref && refPath(p.ref), conflictReasons[p.reason]].filter(Boolean).join('：'));
     if (['existing-angle','invariant-angle'].includes(p.reason)) notes.push(`要求 ${degrees(p.required)}，已有 ${degrees(p.available)}`);
+    if (p.allowed?.length && p.reason==='shared-angle-closure-target') notes.push(`允许角值：${p.allowed.map(degrees).join('、')}`);
     if (p.reason === 'fixed-length') notes.push(`目标距离 ${format(p.required)}，固定长度 ${format(p.available)}`);
     const constraints = p.constraints?.filter(c => c.kind !== 'length' || ['fixed-length', 'no-local-freedom','unequal-fixed-lengths','unequal-target-lengths'].includes(p.reason));
     if (constraints?.length) notes.push('相关尺寸：' + constraints.map(c => {

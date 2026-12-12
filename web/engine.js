@@ -235,30 +235,67 @@ function setAngleGroups(doc, groups) {
   if(result.length) doc.equalAngles=result; else delete doc.equalAngles;
 }
 
-// On a fully linked set of four unit directions G=I+qS, with S the
-// signed adjacency matrix. PSD and rank <=3 put q on the spectral boundary.
-function sharedAngleDomain(group) {
+// A complete signed block has unit Gram I+qS. Switching rows and columns
+// does not change its spectrum. This certificate uses only the relation graph.
+function completeAngleDomain(ids,graph) {
+  const [a,b,c]=ids, n=ids.length, edge=(i,j)=>graph.get(i).get(j);
+  const sign=edge(a,b)*edge(a,c)*edge(b,c);
+  if(ids.every(i=>i===a || [...graph.get(i)].every(([j,s])=>j===a || s===sign*edge(a,i)*edge(a,j)))) {
+    // Switched S=sign*(J-I). Only q=sign or q=-sign/(n-1) can lower rank.
+    return n===4?[sign,-sign/(n-1)]:[sign];
+  }
+  // A nonuniform triangle product forces a mixed four-clique somewhere,
+  // with spectral endpoints ±1/sqrt(5). For integer S, the conjugate pair
+  // ±sqrt(5) must each occur at least n-3 times: n <= 6.
+  if(n>6) return [];
+  if(n>4) {
+    // At n=5 or 6 the remaining spectrum is zero (trace S=0). Conversely,
+    // S^3=5S and trace S²=n(n-1) force exactly the required multiplicities.
+    const S=ids.map(i=>ids.map(j=>edge(i,j)??0));
+    const product=(A,B)=>A.map(row=>ids.map((_,j)=>row.reduce((sum,x,k)=>sum+x*B[k][j],0)));
+    if(!product(product(S,S),S).every((row,i)=>row.every((x,j)=>x===5*S[i][j]))) return [];
+  }
+  return [-1/Math.sqrt(5),1/Math.sqrt(5)];
+}
+
+function sharedAngleDomain(group,axes) {
   const graph=new Map();
-  for(const {lines:[a,b],sign} of group.terms) {
+  let boundary=null, low=-1, high=1;
+  const intersect=values=>{boundary=boundary===null?values:boundary.filter(q=>values.includes(q));};
+  for(const {lines,sign} of group.terms) {
+    const [u,v]=lines.map(id=>axes?.get(id)??{axis:id,sign:1});
+    const a=u.axis,b=v.axis,s=sign*u.sign*v.sign;
+    // Quotient fixed parallel/antiparallel directions BEFORE choosing q.
+    // A self-edge fixes a pole; opposite signs on one edge force q=0.
+    if(a===b) {intersect([s]);continue;}
     if(!graph.has(a)) graph.set(a,new Map());
     if(!graph.has(b)) graph.set(b,new Map());
-    graph.get(a).set(b,sign); graph.get(b).set(a,sign);
+    if(graph.get(a).has(b) && graph.get(a).get(b)!==s) intersect([0]);
+    graph.get(a).set(b,s); graph.get(b).set(a,s);
   }
-  let boundary=null, low=-1, high=1;
-  const edge=(a,b)=>graph.get(a).get(b);
-  for(const [a,links] of graph) for(const [b,ab] of links) if(a<b)
-    for(const [c,ac] of links) if(b<c && edge(b,c)) {
-      const abc=ab*ac*edge(b,c);
-      // Triangle spectra impose an interval; its interior has rank three.
-      if(abc===1) low=-.5; else high=.5;
-      for(const [d,ad] of links) if(c<d && edge(b,d) && edge(c,d)) {
-        const abd=ab*ad*edge(b,d), acd=ac*ad*edge(c,d);
-        // Identical triangle signs give spectrum {3,-1,-1,-1} or its
-        // negation. Two of each sign give spectrum {±1,±sqrt(5)}.
-        const values=abc===abd && abd===acd?[abc,-abc/3]:[-1/Math.sqrt(5),1/Math.sqrt(5)];
-        boundary=boundary===null?values:boundary.filter(q=>values.includes(q));
+  const remaining=new Set(graph.keys()), edge=(a,b)=>graph.get(a).get(b);
+  while(remaining.size) {
+    const component=new Set([remaining.values().next().value]);
+    for(const a of component) {
+      remaining.delete(a);
+      for(const b of graph.get(a).keys()) component.add(b);
+    }
+    if(component.size>=4 && [...component].every(id=>graph.get(id).size===component.size-1)) {
+      intersect(completeAngleDomain([...component],graph)); continue;
+    }
+    // In a partial block, clique bounds are necessary, not a completion proof.
+    for(const a of component) {
+      const links=graph.get(a);
+      for(const [b,ab] of links) if(a<b) for(const [c,ac] of links) if(b<c && edge(b,c)) {
+        const abc=ab*ac*edge(b,c);
+        if(abc===1) low=-.5; else high=.5;
+        for(const [d,ad] of links) if(c<d && edge(b,d) && edge(c,d)) {
+          const abd=ab*ad*edge(b,d), acd=ac*ad*edge(c,d);
+          intersect(abc===abd && abd===acd?[abc,-abc/3]:[-1/Math.sqrt(5),1/Math.sqrt(5)]);
+        }
       }
     }
+  }
   return {low,high,boundary:boundary?.filter(q=>q>=low && q<=high)??null};
 }
 
@@ -295,6 +332,11 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
   }
   const frames=new Map([[0,doc.seedFrame ?? I]]);
   if(doc.equalAngles?.length) for(const n of doc.nodes) if(n.id) frames.set(n.id,relative(frames.get(n.parent),n.a.value,n.b.value));
+  const fixedAxes=()=>{
+    const poles=[...rows.values()].filter(r=>!r.provisional && r.source!=='equal-angle' && pole(r.angle));
+    return poles.length?directionRelations(nodes.keys(),poles).signed:null;
+  };
+  const inputAxes=doc.equalAngles?.length?fixedAxes():null;
   const selectGroupValue=(group, derived=false)=>{
     const pins=group.terms.flatMap(t=>{
       const row=rows.get(angleKey(t.lines));return row?[{...row,value:t.sign===1?row.angle:supplement(row.angle)}]:[];
@@ -313,24 +355,25 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
       signedAngle(siblingAngle(...first.lines.map(id=>frames.get(id)[2])),first.sign);
     const hard=group.zero?PI/2:fixed[0]?.value;
     const value=hard ?? pins[0]?.value ?? preferred;
-    const {boundary:domain,low,high}=sharedAngleDomain(group), isFree=hard===undefined && !pins.length;
+    const {boundary:domain,low,high}=sharedAngleDomain(group,derived?fixedAxes():inputAxes), isFree=hard===undefined && !pins.length;
     if(!derived && reference && hard===undefined && !domain)
       assert(!pins.some(p=>p.provisional) || Math.abs(value-preferred)<=TOL,'E-SOLVE',{reason:'coupled-length-angle-block',related:group.terms.flatMap(t=>t.lines),required:preferred,available:value});
     let coefficient;
     if(domain!==null) {
       const related=[...new Set(group.terms.flatMap(t=>t.lines))];
       assert(domain.length,'E-CONFLICT',{reason:'shared-angle-incompatible-closures',related});
+      const allowed=domain.map(q=>signedAngle(Math.acos(q),reference?.sign??1));
       coefficient=domain.find(q=>Math.abs(Math.acos(q)-value)<=TOL);
+      // A free reference at a pole is not permission to collapse other bones.
+      if(isFree && Math.abs(coefficient)===1 && !group.terms.every(t=>
+        Math.abs(siblingAngle(...t.lines.map(id=>frames.get(id)[2]))-Math.acos(t.sign*coefficient))<=TOL)) coefficient=undefined;
       if(coefficient===undefined) {
-        assert(isFree,hard===undefined?'E-SOLVE':'E-CONFLICT',
-          {reason:'shared-angle-closure-target',related,allowed:domain.map(q=>signedAngle(Math.acos(q),reference?.sign??1))});
-        // No pose search. Keep an existing boundary witness; otherwise use
-        // the closest spatial endpoint rather than silently collapsing it.
+        assert(isFree,hard===undefined?'E-SOLVE':'E-CONFLICT',{reason:'shared-angle-closure-target',related,allowed});
         const spatial=domain.filter(q=>Math.abs(q)<1);
-        assert(spatial.length,'E-SOLVE',{reason:'shared-angle-collapse-required',related});
-        coefficient=spatial.length===1?spatial[0]:cosine(value)>0?spatial[1]:spatial[0];
+        assert(spatial.length,'E-SOLVE',{reason:'shared-angle-collapse-required',related,allowed});
+        coefficient=spatial.reduce((a,b)=>Math.abs(Math.acos(a)-value)<=Math.abs(Math.acos(b)-value)?a:b);
       }
-      if(isFree) finiteAngles.add(group);
+      if(isFree && domain.length>1) finiteAngles.add(group);
     } else if(value<Math.acos(high)-TOL || value>Math.acos(low)+TOL) {
       assert(isFree,hard===undefined?'E-SOLVE':'E-CONFLICT',
         {reason:'shared-angle-closure-target',related:group.terms.flatMap(t=>t.lines)});
@@ -342,7 +385,7 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
       put(t.lines,angle,'equal-angle',hard===undefined && pins.some(p=>p.provisional));
       if(coefficient!==undefined && rows.get(key).source==='equal-angle') rows.get(key).value=t.sign*coefficient;
     }
-    if(isFree) freeAngles.push(group);
+    if(isFree && domain?.length!==1) freeAngles.push(group);
   };
   for(const group of doc.equalAngles??[]) selectGroupValue(group);
   // General endpoint equations live in the same bone-vector Gram coordinates.
@@ -1416,9 +1459,12 @@ function constraintNormalForm(doc, cache) {
     else residuals.push({kind:'angle-product',lines:row.lines,value:row.angle,
       expression:'G[a,b]=sqrt(G[a,a]*G[b,b])*cos(angle); G[0,0]=1'});
   }
+  const freeAngles=new Set(cache.compiled.freeAngles.flatMap(g=>g.terms.map(t=>angleKey(t.lines))));
+  const rightAngles=new Set(cache.compiled.rows.filter(r=>!r.provisional && cosine(r.angle)===0 &&
+    !freeAngles.has(angleKey(r.lines))).map(r=>angleKey(r.lines)));
   for(const group of doc.equalAngles??[]) {
     const first=group.terms[0], p=product(first.lines);
-    if(group.zero) for(const t of group.terms) add([[g(...t.lines),1]]);
+    if(group.zero || group.terms.every(t=>rightAngles.has(angleKey(t.lines)))) for(const t of group.terms) add([[g(...t.lines),1]]);
     else for(const t of group.terms.slice(1)) {
       const q=product(t.lines), sign=t.sign*first.sign;
       if(p!==null && q!==null) add([[g(...t.lines),p],[g(...first.lines),qMul(q,rational(-sign))]]);
@@ -1921,9 +1967,11 @@ function relativeDefinition(doc, compiled) {
     // Finite domains for the whole labelled Gram prove zero continuous
     // angular DOF on every branch, not global uniqueness of the witness.
     if(compiled.finiteAngles.size) {
-      const finitePairs=new Set([...compiled.finiteAngles].flatMap(g=>g.terms.map(t=>angleKey(t.lines))));
-      for(const {lines} of shapeRows) finitePairs.add(angleKey(lines));
-      if(bones.every((a,i)=>bones.slice(i+1).every(b=>finitePairs.has(angleKey([a.id,b.id]))))) {
+      const axisKey=lines=>angleKey(lines.map(id=>program.signed.get(id).axis));
+      const finitePairs=new Set([...compiled.finiteAngles].flatMap(g=>g.terms.filter(t=>!t.lines.includes(0)).map(t=>axisKey(t.lines))));
+      for(const {lines} of shapeRows) finitePairs.add(axisKey(lines));
+      const axes=[...program.groups.keys()];
+      if(axes.every((a,i)=>axes.slice(i+1).every(b=>finitePairs.has(angleKey([a,b]))))) {
         angularDof=0;proof='intrinsic-finite-direction-gram';
       }
     }

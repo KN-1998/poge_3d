@@ -81,4 +81,16 @@ check((await page.locator('#status').textContent()).includes('→'),'angle adjus
 check(pairs.every(([i,j])=>Math.abs(cos(pos(i),pos(j))+1/3)<1e-8),'browser observes all six closed angles');
 const afterAngle=await saved();await run('history.undo');check(await saved()===beforeAngle,'angle extension undoes in one step');
 await run('file.open',afterAngle);check((await snap()).angleEqualities[0].terms.length===6,'expanded group reopens intact');
+// Fourth round: stage all ten ordinary angles on five spatial directions.
+await run('file.new'); lines.length=0;
+for(const p of [...template,[12,29,-40]]) lines.push([O,await run(lines.length?'draw.extend':'draw.start',...(lines.length?[O,p]:[p]))]);
+const five=lines.flatMap((_,i)=>lines.slice(i+1).map((_,k)=>[i,i+k+1]));
+await select(five[0]);await page.getByRole('button',{name:'将此夹角设为等角基准',exact:true}).click();
+const beforeFive=await saved();
+for(const pair of five.slice(1)) {
+  await select(pair);await page.getByRole('button',{name:'将此夹角加入等角组',exact:true}).click();
+}
+await page.getByRole('button',{name:'应用等角组',exact:true}).click();
+check(await saved()===beforeFive,'five directed rays never collapse implicitly');
+check((await page.locator('#status').textContent()).includes('只能使相关方向共线'),'UI explains the degenerate-only domain');
 check(errors.length===0,'no page errors');return {passed:checks.length,checks,errors};
