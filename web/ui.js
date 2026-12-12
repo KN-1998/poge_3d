@@ -25,7 +25,7 @@ const key = ref => serialize(ref?.path ?? null);
 const same = (a, b) => key(a) === key(b);
 const refPath = ref => ref.path.join('.') || 'O';
 let state, byPath, byLine, selectionKeys, picks, gesture, hover, formAction, multi = false, muscleAnchor = null, dpr = 1;
-let scheduled = false, treeKey, lastClick, stagedAngles = [];
+let scheduled = false, treeKey, lastClick, stagedAngles = [], existingAngles = [], lengthReference;
 
 const errors = {
   'E-LOCKED': '目标受约束，拖动须保持现有尺寸。', 'E-ROOT': '原点不能删除。',
@@ -56,8 +56,6 @@ const conflictReasons = {
   'polar-frame-domain':'极点处的坐标架自由度尚未证明',
   'uncertified-reference-shape':'参考方向间的形状尚未获得独立性证明',
   'distance-equation-residual':'重建坐标未满足原始距离方程',
-  'equal-angle-reference-blocked':'已有约束不允许按指定基准角对齐',
-  'equal-angle-reference-drift':'重建后未能保持指定基准角',
   'equal-angle-equation-residual':'重建坐标未满足原始等角方程',
   'relative-domain-not-certified':'此类坐标架约束的相对刚性尚未获得证明',
   'shared-length-dimensions':'等长组有多个相同的定长标注', 'implied-angle':'夹角已由同轴关系确定',
@@ -114,18 +112,26 @@ function act(name, ...args) {
 // Staging stores references only; model writes use the shared native actions.
 const angleLabel = lines => lines.map(line=>refPath(line[1])).join(' ∠ ');
 const angleSelectionKey = lines => serialize(lines.map(serialize).sort());
+function applyLengths(reference, lines) {
+  const agent=app.api.agent, revision=agent.inspect().revision;
+  const steps=lines.map(line=>({action:'rel.equalLength',args:[reference,line]}));
+  const preview=agent.preview(steps), result=preview.ok?agent.apply(steps,{ifRevision:revision}):preview;
+  report(result.ok?'已更新等长组':conflictText(result),!result.ok);
+}
+function clearGroupEdit() { stagedAngles=[]; existingAngles=[]; lengthReference=null; }
 function relationControls(add, segments) {
-  if (segments.length < 2) return;
   const lines=segments.map(s=>s.ref), [a]=lines;
-  add('等长',()=>{
-    const revision=app.api.agent.inspect().revision;
-    const steps=lines.slice(1).map(line=>({action:'rel.equalLength',args:[a,line]}));
-    const preview=app.api.agent.preview(steps);
-    const result=preview.ok?app.api.agent.apply(steps,{ifRevision:revision}):preview;
-    report(result.ok?'已更新等长组':conflictText(result),!result.ok);
-  });
+  if(lengthReference) {
+    if(lines.length && lines.every(line=>!getPoint(line[1]).equalLengths.length))
+      add('将所选骨线加入等长组',()=>applyLengths(lengthReference,lines));
+    return;
+  }
+  if (lines.length < 2) return;
+  if(!stagedAngles.length) add('等长',()=>applyLengths(a,lines.slice(1)));
   if (lines.length!==2) return; // Do not guess angle pairing from four selected lines.
-  if (stagedAngles.some(pair=>angleSelectionKey(pair)===angleSelectionKey(lines))) return;
+  const k=angleSelectionKey(lines);
+  if (stagedAngles.some(pair=>angleSelectionKey(pair)===k)) return;
+  if (existingAngles.length && state.angleEqualities.some(g=>g.terms.some(t=>angleSelectionKey(t.lines)===k))) return;
   add(stagedAngles.length?'将此夹角加入等角组':'将此夹角设为等角基准',()=>{
     stagedAngles.push(lines);
     act('tool.set','select'); act('select.clear');
@@ -424,6 +430,8 @@ function renderPanels() {
   }
   state.points.forEach((p, i) => tree.children[i].setAttribute('aria-pressed', selected({ t: 'point', ref: p.ref })));
   dims.replaceChildren();
+  if(lengthReference) dims.append(document.createTextNode(`正在扩充 ${refPath(lengthReference[1])} 的等长组；请选择未入组的骨线。\n`),
+    button('取消扩充等长组',()=>{clearGroupEdit();renderPanels();}));
   if (stagedAngles.length) {
     dims.append(document.createTextNode('待应用等角组（'+stagedAngles.length+' 个角）\n'));
     const [reference,...targets]=stagedAngles, info=app.api.run('dim.angleInfo',...reference).data;
@@ -432,12 +440,18 @@ function renderPanels() {
       button(angleLabel(pair)+' · 改为基准',()=>{stagedAngles=[pair,...stagedAngles.filter(item=>item!==pair)];renderPanels();}),
       button(angleLabel(pair)+' · 移出待选',()=>{stagedAngles=stagedAngles.filter(item=>item!==pair);renderPanels();}));
     const apply=button('应用等角组',()=>{
-      if (act('rel.equalAngles',stagedAngles,reference).ok) { stagedAngles=[]; renderPanels(); }
+      const result=act('rel.equalAngles',stagedAngles,reference);
+      if (result.ok) {
+        clearGroupEdit();renderPanels();
+        const {before,value}=result.data.reference;
+        if(Math.abs(value-before)>EPS) report(`等角组已更新，基准角 ${degrees(before)} → ${degrees(value)}`);
+      }
     });
-    apply.disabled=stagedAngles.length<2;
-    dims.append(apply,button('取消等角组',()=>{stagedAngles=[]; renderPanels();}));
+    apply.disabled=existingAngles.length?!stagedAngles.some(pair=>!existingAngles.includes(pair)):stagedAngles.length<2;
+    dims.append(apply,button('取消等角组',()=>{clearGroupEdit();renderPanels();}));
   }
   const bones=state.selection.filter(r=>r.t==='segment');
+  if(lengthReference && bones.length===1 && state.selection.length===1) relationControls((label,fn)=>dims.append(button(label,fn)),bones);
   if (bones.length>=2 && bones.length===state.selection.length) {
     dims.append(document.createTextNode('已选 '+bones.length+' 条骨线\n'));
     relationControls((label,fn)=>dims.append(button(label,fn)),bones);
@@ -480,10 +494,20 @@ function renderPanels() {
       return term.sign===(info?.kind==='fold'?-1:1)?name:'补角('+name+')';
     }).join(' = ');
     dims.append(document.createTextNode('\n等角关系：'+label+(group.zero?'（均为直角）':'')));
-    for (const term of group.terms.filter(term=>term.lines.some(line=>same(line[1],p.ref))))
+    for (const term of group.terms.filter(term=>term.lines.some(line=>same(line[1],p.ref)))) {
       row(angleLabel(term.lines)+' · 退出等角组',term.remove.action,term.remove.args);
+      if(!stagedAngles.length && !lengthReference) dims.append(button(angleLabel(term.lines)+' · 扩充等角组',()=>{
+        existingAngles=group.terms.map(t=>t.lines);
+        stagedAngles=[term.lines];act('tool.set','select');act('select.clear');renderPanels();
+      }));
+    }
   }
-  if (p.equalLengths.length) row(`与 ${p.equalLengths.map(line=>refPath(line[1])).join('、')} 等长 · 退出等长组`,'rel.detachLength',[seg.ref]);
+  if (p.equalLengths.length) {
+    row(`与 ${p.equalLengths.map(line=>refPath(line[1])).join('、')} 等长 · 退出等长组`,'rel.detachLength',[seg.ref]);
+    if(!stagedAngles.length && !lengthReference) dims.append(button('扩充等长组',()=>{
+      lengthReference=seg.ref;act('tool.set','select');act('select.clear');renderPanels();
+    }));
+  }
 }
 function update(panels = true) {
   const previousTool=state?.tool;
@@ -504,7 +528,7 @@ function update(panels = true) {
   scheduleDraw();
 }
 app.subscribe(effects => {
-  if (effects.includes('model')) { hover=null; lastClick = null; muscleAnchor = null; stagedAngles = []; closePopups(); }
+  if (effects.includes('model')) { hover=null; lastClick = null; muscleAnchor = null; clearGroupEdit(); closePopups(); }
   update(!gesture && effects.some(effect => effect === 'model' || effect === 'session'));
 });
 new ResizeObserver(() => {
@@ -770,7 +794,7 @@ editor.onsubmit = e => {
 window.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
     lastClick = null; muscleAnchor=null;
-    if (stagedAngles.length) { stagedAngles=[]; closePopups(); renderPanels(); report('已取消待应用等角组'); return; }
+    if (stagedAngles.length || lengthReference) { clearGroupEdit(); closePopups(); renderPanels(); report('已取消组编辑'); return; }
     if (gesture) {
       const id = gesture.id;
       gesture = null; canvas.dataset.navigation = false;
