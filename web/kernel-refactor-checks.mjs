@@ -135,6 +135,98 @@ test('[多角等角/共享骨线] 合并已有组，标定一个角并原子拒�
   f.reject('E-PRECOND','rel.equalAngles',[[a,b],[b,a]]);
   f.reject('E-PRECOND','rel.equalAngles',[[a,b],[a,c,d]]);
 });
+test('[等角基准/跨母] 折角、兄弟角和远端角按同一基准求解；留住未关联支路',()=>{
+  const f=fixture(), [a,c,e]=star(f,[[4,0,0],[0,5,0],[0,0,8]]), unrelated=geometry(f.api).point(3).position;
+  const b=[a[1],f.ok('draw.extend',a[1],[2,2,2*Math.SQRT2])];
+  const d=[c[1],f.ok('draw.extend',c[1],[0,6,3])];
+  const reference=[b,a], pairs=[[a,c],[b,d],reference], value=angle(f,...reference);
+  near(value,Math.PI/3);
+  const base=f.ok('file.save'), A=f.api.agent, before=A.inspect();
+  const steps=[{action:'rel.equalAngles',args:[pairs,reference]}];
+  const preview=A.preview(steps);assert.ok(preview.ok,JSON.stringify(preview));
+  near(preview.data.steps[0].data.reference.value,value);
+  assert.equal(f.ok('file.save'),base);
+  const applied=A.apply(steps,{ifRevision:before.revision});assert.ok(applied.ok,JSON.stringify(applied));
+  for(const pair of pairs) near(angle(f,...pair),value);
+  assert.deepEqual(geometry(f.api).point(3).position,unrelated);
+  const form=f.ok('model.normalForm'), saved=f.ok('file.save');
+  assert.equal(JSON.parse(saved).pairs,undefined);
+  assert.ok(JSON.parse(saved).nodes.slice(1).every(n=>n.a.kind==='free' && n.b.kind==='free'));
+  f.ok('history.undo');assert.equal(f.ok('file.save'),base);
+  f.ok('rel.equalAngles',pairs.toReversed().map(pair=>pair.toReversed()),[a,b]);
+  assert.deepEqual(f.ok('model.normalForm'),form);
+  f.ok('file.open',saved);for(const pair of pairs) near(angle(f,...pair),value);
+  f.ok('dim.setAngle',a,c,1.3);for(const pair of pairs) near(angle(f,...pair),1.3);
+});
+test('[等角基准/扩组冲突] 不改定值或偷换基准；基准必须为组内成员',()=>{
+  const f=fixture(), [a,b,c,d,e]=star(f,[[4,0,0],[3,2,0],[0,1,3],[0,0,5],[1,-1,2]]);
+  const ref=[a,b], value=angle(f,...ref), pairs=[ref,[a,c],[a,d],[a,e]];
+  f.ok('rel.equalAngles',pairs.slice(1,3),pairs[1]);
+  f.ok('dim.setAngle',...pairs[1],Math.PI/2);
+  f.reject('E-PRECOND','rel.equalAngles',pairs,[c,d]);
+  const rejected=f.reject('E-LOCKED','rel.equalAngles',pairs,ref);
+  near(rejected.params.reference.value,value);
+  assert.ok(rejected.params.constraints.some(c=>c.kind==='equalAngle' && c.terms.length===4));
+  near(angle(f,...ref),value);
+  f.ok('rel.equalAngles',pairs,pairs[1]);
+  for(const pair of pairs) near(angle(f,...pair),Math.PI/2);
+});
+test('[等角基准/闭链端距] 端距推导的固定角不能替换基准；相容基准能联动',()=>{
+  const f=fixture(), [a,b,d,e]=star(f,[[3,0,0],[0,4,0],[3,0,4],[2,2,4]]);
+  const c=[a[1],f.ok('draw.extend',a[1],[3,0,2])];
+  f.ok('dim.setLength',c,2);
+  f.ok('rel.perpendicular',a,c);f.ok('rel.perpendicular',b,c);
+  f.ok('dim.setDistance',b[1],c[1],Math.sqrt(29));
+  const ref=[a,d], pairs=[[a,b],ref,[b,e]];
+  const rejected=f.reject('E-LOCKED','rel.equalAngles',pairs,ref);
+  const value=Math.acos(.6);
+  near(rejected.params.reference.value,value);
+  assert.ok(rejected.params.constraints.some(c=>c.kind==='endpointDistance'));
+  near(angle(f,a,b),Math.PI/2);
+  f.ok('rel.equalAngles',pairs,[b,a]);
+  for(const pair of pairs) near(pairCosine(f,...pair),0);
+  for(const [u,v] of [[a,c],[b,c]]) near(pairCosine(f,u,v),0);
+  geometry(f.api); // Independently remeasure the saved endpoint distance and all original rows.
+});
+test('[等角基准/相交角组] 合并两个旧组由明确基准决定，两种输入次序共用规范式',()=>{
+  const f=fixture(), [a,b,c,d,e]=star(f,[[3,0,0],[1,0,2],[-2,0,2],[0,4,0],[-2,3,-4]]);
+  const pairs=[[a,b],[a,c],[a,d],[a,e]];
+  f.ok('rel.equalAngles',pairs.slice(0,2),pairs[0]);
+  f.ok('rel.equalAngles',pairs.slice(2),pairs[2]);
+  const base=f.ok('file.save');
+  const apply=(i,j)=>{
+    f.ok('rel.equalAngles',[pairs[i],pairs[j]],pairs[j]);
+    for(const pair of pairs) near(pairCosine(f,...pair),j===2?0:1/Math.sqrt(5));
+    return f.ok('model.normalForm');
+  };
+  const first=apply(0,2);
+  f.ok('history.undo');assert.equal(f.ok('file.save'),base);
+  assert.deepEqual(apply(2,0),first);
+});
+test('[等角基准/极角] 对齐到 0° 或 180°，不把自由组误写成平行锁',()=>{
+  for(const sign of [1,-1]) {
+    const f=fixture(),[a,b,c,d]=star(f,[[2,0,0],[0,3,0],[0,0,4],[5*sign,0,0]]);
+    const pairs=[[a,b],[a,c],[a,d]], ref=pairs[2];
+    const r=f.ok('rel.equalAngles',pairs,ref);
+    near(r.reference.value,sign===1?0:Math.PI);
+    for(const pair of pairs) near(pairCosine(f,...pair),sign);
+    const saved=f.ok('file.save');assert.equal(JSON.parse(saved).pairs,undefined);
+    f.ok('file.open',saved);
+    f.ok('dim.setAngle',...pairs[0],Math.PI/2);
+    for(const pair of pairs) near(pairCosine(f,...pair),0);
+    geometry(f.api);
+  }
+});
+test('[等角基准/径向耦合] 可变半径的当前角，不得被报告成永久定值',()=>{
+  const f=fixture(),[a,b,c]=star(f,[[3,0,0],[0,4,0],[2,0,2*Math.sqrt(3)]],{lengths:false});
+  f.ok('dim.setLength',a,3);f.ok('dim.setDistance',a[1],b[1],5);
+  const pairs=[[a,b],[a,c]], baseline=f.ok('file.save');
+  // At 60°, a radius (3+sqrt(73))/2 satisfies distance 5; the current radius 4 does not.
+  const blocked=f.reject('E-SOLVE','rel.equalAngles',pairs,pairs[1]);
+  assert.equal(blocked.params.reason,'coupled-length-angle-block');
+  near(blocked.params.reference.value,Math.PI/3);
+  assert.equal(f.ok('file.save'),baseline);
+});
 test('[重构/折角等角] 母子内角与两射线夹角用有符号余弦联动',()=>{
   const f=fixture(),[a,c,d]=star(f,positions.slice(0,3));
   const tip=f.ok('draw.extend',a[1],[4,2,3]), b=[a[1],tip];f.ok('dim.setLength',b,norm([1,2,2]));

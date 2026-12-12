@@ -164,6 +164,22 @@ const relationChecks=await rootPage.evaluate(()=>{
 });
 check(relationChecks.overlappingState==='full','overlapping endpoint inputs do not count their shared consequences as user redundancy');
 check(relationChecks.unmoved,'already satisfied mixed-frame clock commits natively without moving endpoints');
+check(await page.evaluate(()=>{
+  const P=Poge3D,A=P.agent,O={path:[]},run=(name,...args)=>{
+    const r=P.run(name,...args);if(!r.ok)throw Error(JSON.stringify(r));return r.data;
+  };
+  run('file.new');
+  const a=run('draw.start',[4,0,0]), b=run('draw.extend',a,[2,2,2*Math.SQRT2]),
+    c=run('draw.extend',O,[0,5,0]), d=run('draw.extend',c,[0,6,3]);
+  const ref=[[a,b],[O,a]], pairs=[[[O,a],[O,c]],[[a,b],[c,d]],ref];
+  const baseline=run('file.save'), {revision}=A.inspect();
+  const steps=[{action:'rel.equalAngles',args:[pairs,ref]}], preview=A.preview(steps);
+  if(!preview.ok || JSON.stringify(preview.data.steps[0].data)!==JSON.stringify(A.apply(steps,{ifRevision:revision}).data?.steps[0].data))
+    throw Error('reference preview and commit differ: '+JSON.stringify(preview));
+  const value=preview.data.steps[0].data.reference.value, delta=A.inspect({since:revision});
+  if(Math.abs(value-Math.PI/3)>2e-9 || delta.mode!=='delta' || !pairs.every(pair=>Math.abs(run('dim.angleInfo',...pair).value-value)<2e-9))return false;
+  run('history.undo');return run('file.save')===baseline;
+}),'native batch uses an explicit cross-mother angle reference and one-step undo');
 await rootPage.close();
 check(errors.length===0,'no page runtime exceptions');
 check(remoteRequests.length===0,'standalone model makes no HTTP runtime requests');

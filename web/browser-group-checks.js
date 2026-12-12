@@ -17,12 +17,13 @@ let s=await snap();check(s.points.slice(1).every(p=>p.equalLengths.length===3),'
 const lengths=s.points.slice(1).map(p=>Math.hypot(...p.position));check(lengths.every(v=>Math.abs(v-lengths[0])<1e-8),'independent length measurement');
 await run('history.undo');check(await saved()===before,'multi equal length is one undo');await run('history.redo');
 await select([0,1]);const unchanged=await saved();
-await page.getByRole('button',{name:'以此夹角作为等角参照',exact:true}).click();
+await page.getByRole('button',{name:'将此夹角设为等角基准',exact:true}).click();
 check((await snap()).selection.length===0,'staging clears selection');check(await saved()===unchanged,'staging writes no equations');
 await page.keyboard.press('Escape');check(await saved()===unchanged,'cancel writes nothing');
-check(await page.getByRole('button',{name:'取消等角参照',exact:true}).count()===0,'cancel removes staged reference');
-await select([0,1]);await page.getByRole('button',{name:'以此夹角作为等角参照',exact:true}).click();
-await select([2,3]);await page.locator('#dimensions').getByRole('button',{name:/^与参照 .* 等角$/}).click();
+check(await page.getByRole('button',{name:'取消等角组',exact:true}).count()===0,'cancel removes staged reference');
+await select([0,1]);await page.getByRole('button',{name:'将此夹角设为等角基准',exact:true}).click();
+await select([2,3]);await page.getByRole('button',{name:'将此夹角加入等角组',exact:true}).click();
+await page.getByRole('button',{name:'应用等角组',exact:true}).click();
 s=await snap();check(s.angleEqualities.length===1 && s.angleEqualities[0].terms.length===2,'explicit angle pair group');
 const cos=(a,b)=>a.reduce((v,x,i)=>v+x*b[i],0)/Math.hypot(...a)/Math.hypot(...b);
 const pos=i=>s.points.find(p=>JSON.stringify(p.ref)===JSON.stringify(lines[i][1])).position;
@@ -40,7 +41,7 @@ await page.keyboard.down('Control');for(const i of [0,1,2,3])await page.mouse.cl
 check((await snap()).selection.length===4,'real Ctrl four-line selection');
 await page.mouse.click(...await midpoint(2),{button:'right'});
 check(await page.locator('#menu').getByRole('button',{name:'等长',exact:true}).isVisible(),'multi-line right-click equal length');
-check(await page.locator('#menu').getByRole('button',{name:'以此夹角作为等角参照',exact:true}).count()===0,'four lines never auto-pair angles');
+check(await page.locator('#menu').getByRole('button',{name:'将此夹角设为等角基准',exact:true}).count()===0,'four lines never auto-pair angles');
 // Second round: reject a late group conflict, preserve staged state on rejection,
 // and invalidate it after an external model edit.
 await page.keyboard.press('Escape');await run('file.new');
@@ -51,7 +52,7 @@ await page.locator('#dimensions').getByRole('button',{name:'等长',exact:true})
 check(await saved()===conflictModel,'UI late conflict preserves all relations');
 check(JSON.stringify((await snap()).history)===JSON.stringify(history),'UI late conflict preserves undo history');
 check(await page.locator('#status').evaluate(e=>e.classList.contains('error')),'UI reports group conflict');
-await select([0,1]);await page.getByRole('button',{name:'以此夹角作为等角参照',exact:true}).click();
+await select([0,1]);await page.getByRole('button',{name:'将此夹角设为等角基准',exact:true}).click();
 await run('label.rename',lines[2][1],'Renamed');
-check(await page.getByRole('button',{name:'取消等角参照',exact:true}).count()===0,'external edit invalidates staged reference');
+check(await page.getByRole('button',{name:'取消等角组',exact:true}).count()===0,'external edit invalidates staged reference');
 check(errors.length===0,'no page errors');return {passed:checks.length,checks,errors};

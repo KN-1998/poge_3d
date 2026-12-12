@@ -56,6 +56,8 @@ const conflictReasons = {
   'polar-frame-domain':'极点处的坐标架自由度尚未证明',
   'uncertified-reference-shape':'参考方向间的形状尚未获得独立性证明',
   'distance-equation-residual':'重建坐标未满足原始距离方程',
+  'equal-angle-reference-blocked':'已有约束不允许按指定基准角对齐',
+  'equal-angle-reference-drift':'重建后未能保持指定基准角',
   'equal-angle-equation-residual':'重建坐标未满足原始等角方程',
   'relative-domain-not-certified':'此类坐标架约束的相对刚性尚未获得证明',
   'shared-length-dimensions':'等长组有多个相同的定长标注', 'implied-angle':'夹角已由同轴关系确定',
@@ -124,10 +126,10 @@ function relationControls(add, segments) {
   });
   if (lines.length!==2) return; // Do not guess angle pairing from four selected lines.
   if (stagedAngles.some(pair=>angleSelectionKey(pair)===angleSelectionKey(lines))) return;
-  add('将此夹角加入等角组',()=>{
+  add(stagedAngles.length?'将此夹角加入等角组':'将此夹角设为等角基准',()=>{
     stagedAngles.push(lines);
     act('tool.set','select'); act('select.clear');
-    report('已加入 '+stagedAngles.length+' 个角；可继续 Ctrl 选取两条骨线，或在左栏应用等角组。');
+    report('等角基准：'+angleLabel(stagedAngles[0])+'；已选 '+stagedAngles.length+' 个角。');
   });
 }
 const selected = ref => selectionKeys.has(serialize(ref));
@@ -424,11 +426,13 @@ function renderPanels() {
   dims.replaceChildren();
   if (stagedAngles.length) {
     dims.append(document.createTextNode('待应用等角组（'+stagedAngles.length+' 个角）\n'));
-    for (const pair of stagedAngles) dims.append(button(angleLabel(pair)+' · 移出待选',()=>{
-      stagedAngles=stagedAngles.filter(item=>item!==pair); renderPanels();
-    }));
+    const [reference,...targets]=stagedAngles, info=app.api.run('dim.angleInfo',...reference).data;
+    dims.append(document.createTextNode('基准角：'+angleLabel(reference)+' '+degrees(info.value)+'\n'));
+    for (const pair of targets) dims.append(
+      button(angleLabel(pair)+' · 改为基准',()=>{stagedAngles=[pair,...stagedAngles.filter(item=>item!==pair)];renderPanels();}),
+      button(angleLabel(pair)+' · 移出待选',()=>{stagedAngles=stagedAngles.filter(item=>item!==pair);renderPanels();}));
     const apply=button('应用等角组',()=>{
-      if (act('rel.equalAngles',stagedAngles).ok) { stagedAngles=[]; renderPanels(); }
+      if (act('rel.equalAngles',stagedAngles,reference).ok) { stagedAngles=[]; renderPanels(); }
     });
     apply.disabled=stagedAngles.length<2;
     dims.append(apply,button('取消等角组',()=>{stagedAngles=[]; renderPanels();}));
