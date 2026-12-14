@@ -2463,6 +2463,92 @@ function tightDirectionGraph(graph) {
   return {graph:completed,forced,redundant};
 }
 
+// Exact vanishing of a four-cosine sum on the declared microdegree grid.
+// For z a primitive 360e6-th root, Phi(z)=Phi_30(z^12e6). Reduce the eight
+// monomials by residue, never allocate a polynomial of degree 96 million.
+function zeroCosSum(angles) {
+  const stride=HALF_TURN/15,groups=new Map();
+  const add=k=>{
+    k=(k+4*HALF_TURN)%(2*HALF_TURN);
+    const r=k%stride;
+    if(!groups.has(r))groups.set(r,new Int32Array(15));
+    groups.get(r)[Math.floor(k/stride)%15]+=k<HALF_TURN?1:-1;
+  };
+  for(const x of angles){add(x);add(-x);}
+  for(const p of groups.values()) {
+    for(let k=14;k>=8;k--) {
+      const v=p[k];p[k-1]-=v;p[k-3]+=v;p[k-4]+=v;p[k-5]+=v;p[k-7]-=v;p[k-8]-=v;
+    }
+    for(let k=0;k<8;k++)if(p[k])return false;
+  }
+  return true;
+}
+
+// A fourth distinct profile removes the ambiguity of the spherical Dixon
+// rectangle. Recover its signs from invariant pair sums, never from a pose.
+function rectangleFibre(rows) {
+  const zero=(a,b,c,d)=>zeroCosSum([a,b,c,d].map(x=>HALF_TURN/2-x));
+  const [a,...rest]=rows,aligned=[a];
+  for(const b of rest) {
+    const constant=s=>a.every((x,j)=>!j || zero(a[0],s*b[0],x,s*b[j]) || zero(a[0],s*b[0],-x,-s*b[j]));
+    const plus=constant(1);
+    if(plus===constant(-1))return false;
+    aligned.push(plus?b:b.map(x=>-x));
+  }
+  return a.every((_,j)=>zero(...aligned.map(r=>r[j])));
+}
+
+// Spherical bipartite classification (Kovalev & Orevkov, Thm 3).
+// A row profile is known up to simultaneous negation. Distinct profiles
+// guarantee distinct projective points, not the converse. See proof G.
+function crossFibre(graph) {
+  const right=graph.values().next().value,left=[...graph.keys()].filter(i=>!right.has(i));
+  if(Math.min(left.length,right.size)<3)return null;
+  const cols=[...right.keys()],cells=[];
+  for(const i of left) {
+    const links=graph.get(i);
+    if(links.size!==cols.length || cols.some(j=>!links.get(j)?.input))return null;
+    cells.push(cols.map(j=>links.get(j)));
+  }
+  if(cols.some(j=>graph.get(j).size!==left.length))return null;
+  const grid=cells.every(row=>row.every(e=>e.ticks!==undefined));
+  // Off-grid only a strict separation can rule out an identity. Never
+  // infer exact dependence from a small or vanishing floating difference.
+  const gap=grid?0:8*TOL;
+  const rows=cells.map(row=>row.map(e=>grid?HALF_TURN/2-e.ticks:e.value));
+  const distinct=list=>{
+    const reps=[];
+    for(const a of list)if(reps.every(b=>a.some((x,k)=>Math.abs(x-b[k])>gap) && a.some((x,k)=>Math.abs(x+b[k])>gap))) {
+      reps.push(a);if(reps.length===5)break;
+    }
+    return reps;
+  };
+  const a=distinct(rows),b=distinct(cols.map((_,k)=>rows.map(r=>r[k])));
+  const large=a.length>=b.length?a:b,small=Math.min(a.length,b.length);
+  if(small<2)return null;
+  const i=rows.findIndex(r=>r.some(x=>Math.abs(x)>gap));if(i<0)return null;
+  const base=rows[i],j=base.findIndex(x=>Math.abs(x)>gap);
+  // One nonzero pivot suffices. Grid values represent sin(H/2-angle);
+  // 2 sin(a)sin(b) = cos(a-b) + cos(H-a-b).
+  const split=rows.some((r,k)=>k!==i && r.some((x,l)=>l!==j && (grid?
+    !zeroCosSum([HALF_TURN-base[j]-x,base[j]-x,base[l]+r[j],HALF_TURN+base[l]-r[j]]):
+    Math.abs(x*base[j]-r[j]*base[l])>gap)));
+  if(!split && !grid)return null;
+  let proof=split?'cross-finite':'cross-scale';
+  if(split) {
+    if(small<3)return null;
+    if(grid && large.length===4) {
+      if(rectangleFibre(large))proof='cross-rectangle';
+    } else if(large.length<5) {
+      const values=[];
+      for(const row of rows)for(const x of row)if(values.length<5 && values.every(y=>Math.abs(Math.abs(x)-y)>gap))values.push(Math.abs(x));
+      if(values.length<5)return null; // cannot exclude a special three-by-three assembly
+    }
+  }
+  return {vertices:[...graph.keys()],parts:[left,cols],dimension:Number(proof!=='cross-finite'),
+    proof,arithmetic:grid?'cyclotomic':'separated'};
+}
+
 // Free equal-angle targets are symbolic edge labels, not the current display
 // angle. Their values never enter the signed parallel quotient or a proof.
 function directionFamily(program, groups) {
@@ -2517,12 +2603,18 @@ function directionFibres(program, variableTargets=false, shared=false) {
       const closure=directionClosure(part,program.independent);
       if(closure){closures.push(closure);return;}
       const tight=allowMetric && tightDirectionGraph(part);
-      if(!tight){unresolved.push([...part.keys()]);return;}
-      metric.push(...tight.forced);redundant.push(...tight.redundant);
-      // Complete Gram: only a finite reflection choice remains. Otherwise
-      // the same product theorem applies to the newly certified interfaces.
-      if(!directionClique(tight.graph,[...part.keys()]))factor(tight.graph,part.keys().next().value,false);
-      return;
+      if(tight) {
+        metric.push(...tight.forced);redundant.push(...tight.redundant);
+        if(directionClique(tight.graph,[...part.keys()]))return; // complete Gram
+      }
+      // Keep the original incidence for the cross proof. A derived same-side
+      // diagonal is not a new restriction and must not hide the bipartition.
+      fibre=crossFibre(part);
+      if(!fibre) {
+        if(tight)factor(tight.graph,part.keys().next().value,false);
+        else unresolved.push([...part.keys()]);
+        return;
+      }
     }
     const simple=[...part.values()].every(links=>links.size===2);
     if(simple && fibre.dimension===0)fibre.boundary='shortest-semicircle';

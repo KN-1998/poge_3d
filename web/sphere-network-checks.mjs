@@ -430,7 +430,7 @@ test('[Sphere branch] opposite signs and three independent tips on different par
 // A non-symmetric rigid wheel. Equal 90° rim labels would let the local
 // signed quotient hide the loss of the fixed separator in this example.
 function productFixture({reverse=false,chain=false,dof=0}={}) {
-  const f=fixture(),rad=d=>d*Math.PI/180,cp=d=>Math.cos(rad(d)),sp=d=>Math.sin(rad(d));
+  const rad=d=>d*Math.PI/180,cp=d=>Math.cos(rad(d)),sp=d=>Math.sin(rad(d));
   const vectors=[[0,0,1],...[0,60,140,230].map(d=>[cp(d),sp(d),0])];
   const rows=[[0,1,90],[0,2,90],[0,3,90],[0,4,90],[1,2,60],[2,3,80],[3,4,90],[4,1,130]];
   let a=0,b=1;
@@ -444,15 +444,22 @@ function productFixture({reverse=false,chain=false,dof=0}={}) {
     }
     rows.push([a,k,t[0]],[k,k+1,t[1]],[k+1,b,t[2]]);a=k;b=k+1;
   }
+  return angleFixture(vectors,rows,{reverse,chain});
+}
+function angleFixture(vectors,rows,{reverse=false,chain=false,flip=false}={}) {
+  const f=fixture(),sign=i=>flip && i%3===1?-1:1;
   const ids=vectors.map((_,i)=>i);if(reverse){ids.reverse();rows.reverse();}
   const lines=[];let parent=O,pos=[0,0,0];
   for(const i of ids) {
-    const p=vectors[i].map((v,j)=>v*(i+1)+pos[j]),ref=parent===O&&!lines.length?f.ok('draw.start',p):f.ok('draw.extend',parent,p);
+    const p=vectors[i].map((v,j)=>sign(i)*v*(i+1)+pos[j]),ref=parent===O&&!lines.length?f.ok('draw.start',p):f.ok('draw.extend',parent,p);
     lines[i]=[parent,ref];f.ok('dim.setLength',lines[i],i+1);
     if(chain){parent=ref;pos=p;}
   }
   // A fold dimension measures the interior angle at the common endpoint.
-  for(const [a,b,t] of rows)f.ok('dim.setAngle',lines[a],lines[b],rad(chain && Math.abs(a-b)===1?180-t:t));
+  for(const [a,b,t] of rows) {
+    const fold=chain && Math.abs(a-b)===1;
+    f.ok('dim.setAngle',lines[a],lines[b],((sign(a)!==sign(b))!==fold?180-t:t)*Math.PI/180);
+  }
   return {f,lines};
 }
 test('[Sphere product] isolated and moving factors, either input order and parent tree',()=>{
@@ -493,13 +500,22 @@ test('[Sphere product] a shared triangle fixes the whole frame; multiple rings a
     }
   }
 });
-test('[Sphere product] independent motion survives an unresolved factor, not as a made-up count',()=>{
+test('[Sphere product] a formerly unresolved cross now has a certified product dimension',()=>{
   const edges=[0,1,2].flatMap(i=>[3,4,5].map(j=>[i,j]));
   const {f,lines}=hinged([...edges,[0,6],[6,7],[7,3]]);
+  const d=expectDefinition(f,{dof:1});assert.equal(d.solution.cardinality,'continuous');
+  assert.ok(d.solution.certificate.networks.some(n=>n.proof==='cross-finite'));
+  f.ok('dim.setAngle',lines[0],lines[7],Math.acos(pairCosine(f,lines[0],lines[7])));
+  expectDefinition(f,{dof:0});
+});
+test('[Sphere product] independent motion survives an unresolved factor, not as a made-up count',()=>{
+  // Unlike the complete cross above, this graph is K(4,4) minus a perfect matching.
+  const edges=[0,1,2,3].flatMap(i=>[4,5,6,7].filter(j=>j!==i+4).map(j=>[i,j]));
+  const {f,lines}=hinged([...edges,[0,8],[8,9],[9,5]]);
   const d=expectDefinition(f,{dof:null});assert.equal(d.solution.cardinality,'continuous');
   assert.equal(d.issues[0].reason,'partial-direction-product');
-  assert.equal(d.solution.certificate.unresolved[0].length,6);
-  f.ok('dim.setAngle',lines[0],lines[7],Math.acos(pairCosine(f,lines[0],lines[7])));
+  assert.equal(d.solution.certificate.unresolved[0].length,8);
+  f.ok('dim.setAngle',lines[0],lines[9],Math.acos(pairCosine(f,lines[0],lines[9])));
   const after=f.ok('model.definition');assert.equal(after.mobility,'undetermined');assert.equal(after.dof,null);
 });
 
@@ -561,4 +577,67 @@ test('[Sphere metric] signed shortest paths close a triangle-free graph without 
 test('[Sphere metric] a coplanar witness alone gives neither a transverse lift nor exact integer bounds',()=>{
   const {f}=alternatingNetwork(3,false,false,10.00000004),d=f.ok('model.definition');
   assert.equal(d.dof,null);assert.equal(d.mobility,'undetermined');assert.deepEqual(d.redundant,[]);
+});
+
+// Cross labels, not measured poses, determine these tests. Multiplying by
+// the bone index keeps coincident directions selectable at distinct tips.
+function labelledCross(u,v,labels,opts) {
+  const rows=labels.flatMap((row,i)=>row.map((t,j)=>[i,u.length+j,t]));
+  return angleFixture([...u,...v],rows,opts);
+}
+const cosd=t=>Math.cos(t*Math.PI/180);
+const variants=[{}, {reverse:true,flip:true}, {chain:true}, {chain:true,reverse:true,flip:true}];
+test('[Sphere cross] cos36 cos72 = cos60 squared gives a moving scale; a same-side angle pins it',()=>{
+  const table=[[90,90,90],[90,36,60],[90,60,72]];
+  for(const opts of variants)for(const t of [.86,.94]) {
+    const xs=[0,t,.5*t/cosd(36)],ys=[0,cosd(36)/t,.5/t];
+    const {f,lines}=labelledCross(xs.map(x=>[x,Math.sqrt(1-x*x),0]),ys.map(y=>[y,0,Math.sqrt(1-y*y)]),table,opts);
+    const d=expectDefinition(f,{dof:1});assert.equal(d.solution.certificate.networks[0].proof,'cross-scale');
+    const angle=Math.acos(Math.sqrt(1-t*t));
+    f.ok('dim.setAngle',lines[0],lines[1],!!opts.flip!==!!opts.chain?Math.PI-angle:angle);
+    expectDefinition(f,{dof:0});f.ok('history.undo');expectDefinition(f,{dof:1});
+  }
+});
+const tetraSigns=[[1,1,1],[1,-1,-1],[-1,1,-1],[-1,-1,1]];
+function rectangleCross(n,branch,opts) {
+  const [x,y,z]=[100,140,90].map(d=>(cosd(20)+cosd(d))/2),k=1+x*x-(y+z)**2;
+  const t=(k+branch*Math.sqrt(k*k-4*x*x))/2;
+  const a=[Math.sqrt(t),Math.sqrt((1-t)*y/(y+z)),Math.sqrt((1-t)*z/(y+z))],b=a.map((e,j)=>[x,y,z][j]/e);
+  const side=l=>tetraSigns.map(r=>r.map((s,j)=>s*l[j]));
+  const labels=tetraSigns.map((_,i)=>tetraSigns.slice(0,n).map((_,j)=>[20,100,140,90][i^j]));
+  return labelledCross(side(a),side(b).slice(0,n),labels,opts);
+}
+test('[Sphere cross] a moving rectangle has full cross rank, even with sixteen fixed angles',()=>{
+  for(const n of [3,4])for(const opts of variants) {
+    const witnesses=[1,-1].map(branch=>{
+      const {f,lines}=rectangleCross(n,branch,opts),d=expectDefinition(f,{dof:1});
+      assert.equal(d.solution.certificate.networks[0].proof,'cross-rectangle');
+      assert.ok(f.api.snapshot().points.some(p=>!p.fixed));
+      const g=fixture();g.ok('file.open',f.ok('file.save'));expectDefinition(g,{dof:1});
+      return pairCosine(f,lines[0],lines[1]);
+    });
+    assert.ok(Math.abs(witnesses[0]-witnesses[1])>.1);
+  }
+});
+test('[Sphere cross] same topology with only two unsigned labels is rigid, including sign and mother changes',()=>{
+  const labels=[[60,60,45],[60,120,135],[120,60,135],[120,120,45]];
+  for(const opts of variants) {
+    const {f}=labelledCross(labels.map(r=>r.map(cosd)),[[1,0,0],[0,1,0],[0,0,1]],labels,opts);
+    const d=expectDefinition(f,{dof:0});assert.equal(d.solution.certificate.networks[0].proof,'cross-finite');
+    assert.equal(d.solution.cardinality,'finite');assert.ok(f.api.snapshot().points.slice(1).every(p=>p.fixed));
+  }
+});
+test('[Sphere cross] a three-by-three rectangle without a fourth signed profile stays unclassified',()=>{
+  const {f,lines}=rectangleCross(3,1,{});
+  f.ok('edit.delete',{t:'point',ref:lines[3][1]});
+  const d=f.ok('model.definition');assert.notEqual(d.mobility,'full');assert.equal(d.dof,null);
+});
+test('[Sphere cross] remove and restore one edge without assuming a complete graph or a unique shape',()=>{
+  for(const n of [3,5])for(const reverse of [false,true]) {
+    const edges=[0,1,2].flatMap(i=>Array.from({length:n},(_,j)=>[i,3+j]));
+    const {f,lines}=hinged(edges,reverse),d=expectDefinition(f,{dof:0});
+    assert.equal(d.solution.uniqueness,'undetermined');
+    f.ok('dim.removeAngle',lines[0],lines[4]);expectDefinition(f,{dof:n===3?1:0});
+    f.ok('history.undo');expectDefinition(f,{dof:0});
+  }
 });
