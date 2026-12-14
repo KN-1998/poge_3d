@@ -232,6 +232,17 @@ function drawDimensions(ordered) {
   }
 }
 
+// Orthographic projection cannot increase chord error. Bound the sagitta
+// by r*pi²/(2*n²) in CSS pixels; draw and pick the same projected path.
+function projectCircle(c) {
+  const [x,y]=project(c.center),r=c.radius*state.view.scale,[u,v]=state.view.frame;
+  const [[ax,ay],[bx,by]]=c.axes.map(a=>[dot(a,u)*r,-dot(a,v)*r]);
+  const count=clamp(4*Math.ceil(Math.PI*Math.sqrt(r/.4)/4),16,2048);
+  return Array.from({length:count+1},(_,i)=>{
+    const t=(i%count)*TAU/count,cos=Math.cos(t),sin=Math.sin(t);
+    return [x+ax*cos+bx*sin,y+ay*cos+by*sin];
+  });
+}
 function drawScene() {
   scheduled = false;
   const [w, h] = state.viewport;
@@ -297,9 +308,10 @@ function drawScene() {
     }
   }
   for(const c of state.curves){
-    const ref={t:'curve',id:c.id},line=c.kind==='line'?c.ends.map(project):Array.from({length:73},(_,i)=>{
-      const angle=i*TAU/72;return project(add(c.center,mul(add(mul(c.axes[0],Math.cos(angle)),mul(c.axes[1],Math.sin(angle))),c.radius)));});
-    stroke(line,ink(drawingMuscle,selected(ref),hover?.ref?.t==='curve' && hover.ref.id===c.id),1.7);picks.segments.push({ref,line});if(c.middle)addMid({mid:c.id},c.middle);
+    const ref={t:'curve',id:c.id},line=c.kind==='line'?c.ends.map(project):projectCircle(c);
+    const active=selected(ref),over=hover?.ref?.t==='curve' && hover.ref.id===c.id;
+    stroke(line,ink(drawingMuscle,active,over),active||over?3:1.7);
+    picks.segments.push({ref,line});if(c.middle)addMid({mid:c.id},c.middle);
   }
   for(const f of state.midpoints){const at=project(f.position);for(const parent of f.parents){const ref={t:'support',mid:f.mid,parent},line=[project(getPoint(parent).position),at];stroke(line,ink(!drawingMuscle,selected(ref),serialize(hover?.ref)===serialize(ref)),1.7);picks.segments.unshift({ref,line});}dotAt(at,3.8,'#fff','#335b68');}
   picks.midpoints=midpointPicks;
@@ -340,12 +352,13 @@ const scheduleDraw = () => {
   }
 };
 function nearLine(at, a, b) {
-  a = a.slice(0, 2); b = b.slice(0, 2);
-  const v = sub(b, a), length = dot(v, v);
-  return length < EPS ? Infinity : norm(sub(at, add(a, mul(v, clamp(dot(sub(at, a), v)/length, 0, 1)))));
+  const dx=b[0]-a[0],dy=b[1]-a[1],length=dx*dx+dy*dy;
+  if(length<EPS)return Infinity;
+  const x=at[0]-a[0],y=at[1]-a[1],t=clamp((x*dx+y*dy)/length,0,1);
+  return Math.hypot(x-t*dx,y-t*dy);
 }
 function hit(at, tolerance, forContext) {
-  if (scheduled && state) drawScene();
+  if (!picks && state) drawScene();
   if (!picks) return null;
   const [x, y] = at;
   const label = picks.labels.findLast(({box: [x0, y0, x1, y1]}) => x >= x0 && x <= x1 && y >= y0 && y <= y1);
@@ -363,7 +376,13 @@ function hit(at, tolerance, forContext) {
   const find = (items, limit) => {
     for (const p of items) for (let i = 1; i < p.line.length; i++) {
       const distance = nearLine(at, p.line[i-1], p.line[i]);
-      if (distance <= limit && distance <= best) { best = distance; found = p; }
+      if (distance > limit) continue;
+      // At a midpoint the ink of the muscle and its derived support overlaps.
+      // A fractional pixel of rounding must not select the locked support.
+      if (distance <= best || (distance <= 1 && found?.ref.t==='support' &&
+          p.ref.t==='muscle' && serialize(p.ref.ref)===serialize(found.ref.mid))) {
+        best = distance; found = p;
+      }
     }
   };
   const {marker, segment} = state.settings.hit;
@@ -514,6 +533,7 @@ function renderPanels() {
   }
 }
 function update(panels = true) {
+  picks=null; // hover and gesture-only repaints do not invalidate hit geometry
   const previousTool=state?.tool;
   state = app.api.snapshot();
   if(previousTool!==state.tool){hover=null;muscleAnchor=null;}
@@ -532,6 +552,7 @@ function update(panels = true) {
   scheduleDraw();
 }
 app.subscribe(effects => {
+  if (effects.includes('view')) hover=null;
   if (effects.includes('model')) { hover=null; lastClick = null; muscleAnchor = null; clearGroupEdit(); closePopups(); }
   update(!gesture && effects.some(effect => effect === 'model' || effect === 'session'));
 });
@@ -539,6 +560,7 @@ new ResizeObserver(() => {
   const { clientWidth: w, clientHeight: h } = canvas;
   dpr = Math.min(window.devicePixelRatio || 1, 2);
   canvas.width = Math.round(w*dpr); canvas.height = Math.round(h*dpr);
+  hover=null;
   app.resize([w, h]);
   update(false);
 }).observe(canvas);

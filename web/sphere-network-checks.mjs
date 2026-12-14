@@ -33,6 +33,128 @@ test('[Sphere network/free-radii] directional reconstruction does not invent len
   for(const n of JSON.parse(f.api.run('file.save').data).nodes.filter(n=>n.id))assert.equal(n.r.kind,'free');
 });
 
+// Equality in an odd-cycle inequality forces a shortest semicircle, even
+// when no supplied angle is zero or pi. Compare with the adjacent open set.
+for(const sides of [[30,30,30,90],[157.5,157.5,157.5,112.5],[10,15,20,25,30,100]])
+  test('[Sphere blocks/taut '+sides.join('-')+'] equality is rigid, a nearby feasible label is not',()=>{
+    for(const order of [sides,[...sides].reverse()]) {
+      const f=fixture(),lines=star(f,order.map((_,i)=>[Math.cos(i*.61),Math.sin(i*.61),.3]));
+      for(const [i,a] of order.entries())f.ok('dim.setAngle',lines[i],lines[(i+1)%lines.length],a*Math.PI/180);
+      const d=expectDefinition(f,{dof:0});assert.equal(d.mobility,'full');
+      assert.ok(f.api.snapshot().points.slice(1).every(p=>p.fixed));
+      const k=order.indexOf(Math.max(...order)),a=lines[k],b=lines[(k+1)%lines.length];
+      f.ok('dim.setAngle',a,b,(order[k]-1e-6)*Math.PI/180);
+      expectDefinition(f,{dof:order.length-3});assert.ok(f.api.snapshot().points.slice(1).some(p=>!p.fixed));
+      f.ok('history.undo');expectDefinition(f,{dof:0});
+    }
+  });
+
+// A fixed direction shared by k otherwise independent blocks leaves k-1 twists.
+// Only edge labels are constraints; the sample vectors are witnesses, not locks.
+const loop=ids=>ids.map((a,i)=>[a,ids[(i+1)%ids.length]]);
+const wheel=(hub,rim)=>[...loop(rim),...rim.map(i=>[hub,i])];
+function hinged(edges,reverse=false,lengths=true) {
+  const count=1+Math.max(...edges.flat()),vectors=Array.from({length:count},(_,i)=>[Math.cos(.87*i),Math.sin(.87*i),.4+.15*Math.cos(2*i)]);
+  const f=fixture(),lines=star(f,reverse?vectors.reverse():vectors,{lengths});
+  if(reverse) lines.reverse();
+  for(const [a,b] of reverse?[...edges].reverse():edges)f.ok('dim.setAngle',lines[a],lines[b],Math.acos(Math.max(-1,Math.min(1,pairCosine(f,lines[a],lines[b])))));
+  return {f,lines};
+}
+const left=loop([0,1,2,3]),right=loop([0,4,5,6]);
+for(const [name,edges,dof] of [
+  ['two rings',[...left,...right],3],
+  ['fan',[...left,...right,...loop([0,7,8,9,10])],6],
+  ['bridge',[...left,[3,4],...loop([4,5,6,7])],4],
+  ['rigid and flexible',[...left,...wheel(0,[4,5,6,7])],2],
+  ['two rigid blocks',[...wheel(0,[1,2,3,4]),...wheel(0,[5,6,7,8])],1]
+])test('[Sphere blocks/'+name+'] relative mobility is independent of numbering and insertion order',()=>{
+  for(const reverse of [false,true]) {
+    const {f}=hinged(edges,reverse);expectDefinition(f,{dof});
+    const d=f.ok('model.definition');assert.equal(d.angularDof,dof);assert.equal(d.mobility,'under');
+    assert.ok(d.solution.certificate.hinges.length>0);
+  }
+});
+test('[Sphere blocks/taut hinge] two locked rings retain one twist, and rounding cannot lock the hinge',()=>{
+  const f=fixture(),lines=star(f,Array.from({length:7},(_,i)=>[Math.cos(.81*i),Math.sin(.81*i),.4]));
+  for(const ring of [left,right])for(const [i,[a,b]] of ring.entries())
+    f.ok('dim.setAngle',lines[a],lines[b],(i===3?135:45)*Math.PI/180);
+  const d=expectDefinition(f,{dof:1});
+  assert.equal(d.solution.certificate.cycles.filter(c=>c.boundary==='shortest-semicircle').length,2);
+  const g=fixture();g.ok('file.open',f.ok('file.save'));expectDefinition(g,{dof:1});
+  g.ok('dim.setAngle',lines[3],lines[0],135*Math.PI/180-1e-14);
+  assert.equal(g.ok('model.definition').dof,null,'do not turn an off-grid near-equality into an exact one');
+  g.ok('dim.setAngle',lines[3],lines[0],134*Math.PI/180);expectDefinition(g,{dof:2});
+});
+test('[Sphere blocks/edit] preserve an attached wheel, restore the changed ring and count free radii separately',()=>{
+  const {f,lines}=hinged([...left,...wheel(0,[4,5,6,7])],true,false),[pivot,a,b]=lines;
+  const before=f.ok('file.save'),old=geometry(f.api).snap.points;
+  const target=Math.acos(pairCosine(f,a,b))+.02;f.ok('dim.setAngle',a,b,target);
+  near(pairCosine(f,a,b),Math.cos(target));const d=expectDefinition(f,{dof:10});
+  assert.equal(d.lengthDof,8);assert.equal(d.angularDof,2);
+  const now=geometry(f.api).snap.points;
+  for(const [,ref] of [pivot,...lines.slice(4)]) {
+    const point=pts=>pts.find(p=>p.ref.path[0]===ref.path[0]).position;
+    point(now).forEach((v,i)=>near(v,point(old)[i]));
+  }
+  const saved=f.ok('file.save');f.ok('history.undo');assert.equal(f.ok('file.save'),before);
+  f.ok('history.redo');assert.equal(f.ok('file.save'),saved);
+  const g=fixture();g.ok('file.open',saved);expectDefinition(g,{dof:10});
+  g.ok('dim.removeAngle',a,b);expectDefinition(g,{dof:11});
+});
+test('[Sphere blocks/drive] a shared axis carries both rigid blocks, including an antipodal move',()=>{
+  const {f,lines}=hinged([...wheel(0,[1,2,3,4]),...wheel(0,[5,6,7,8])]);
+  const start=geometry(f.api).snap.points[1].position;
+  for(const target of [start.map(v=>-v),[0,Math.hypot(...start),0]]) {
+    f.ok('edit.move',[lines[0][1]],target);
+    geometry(f.api).snap.points[1].position.forEach((v,i)=>near(v,target[i]));expectDefinition(f,{dof:1});
+  }
+});
+
+test('[Sphere blocks/shared edge] two flexible rings share a nonpolar pair, not a twist',()=>{
+  for(const reverse of [true,false]) {
+    const {f,lines}=hinged([...left,[1,4],[4,5],[5,0]],reverse);
+    const d=expectDefinition(f,{dof:2});assert.equal(d.solution.certificate.networks[0].diagonals.length,2);
+    f.ok('dim.setAngle',lines[1],lines[0],Math.acos(pairCosine(f,lines[0],lines[1]))+.01);
+    expectDefinition(f,{dof:2});
+  }
+});
+test('[Sphere blocks/multiple joins] a folded separator is not silently counted as one free angle',()=>{
+  const {f,lines}=bipartite(5);
+  // All five rays can rotate independently around coincident hub directions.
+  // An interior-only count of one would miss this higher dimensional stratum.
+  assert.equal(f.ok('model.definition').dof,null);
+  f.ok('dim.setAngle',lines[0],lines[2],Math.PI/3);
+  expectDefinition(f,{dof:1});
+  f.ok('history.undo');assert.equal(f.ok('model.definition').dof,null);
+});
+test('[Sphere blocks/mixed chain] separated polygon, shared edge and rigid block compose once',()=>{
+  const edges=[...left,[1,4],[4,5],[5,0],...loop([4,6,7,8]),...wheel(8,[9,10,11,12])];
+  for(const rev of [false,true]) {
+    const {f,lines}=hinged(edges,rev);expectDefinition(f,{dof:5});
+    const A=f.api.agent;A.describe({actions:['dim.setAngle']});const before=A.inspect();
+    const target=Math.acos(pairCosine(f,lines[0],lines[1]))+.012;
+    const steps=[{action:'dim.setAngle',args:[lines[0],lines[1],target]}];
+    assert.ok(A.preview(steps).ok);assert.equal(A.inspect().revision,before.revision);
+    assert.ok(A.apply(steps,{ifRevision:before.revision}).ok);assert.equal(A.inspect({since:before.revision}).mode,'delta');
+    near(pairCosine(f,lines[0],lines[1]),Math.cos(target));expectDefinition(f,{dof:5});
+  }
+});
+test('[Sphere blocks/root] a third path can exclude both poles outside the local projection',()=>{
+  // Two right-angle paths alone allow a folded pair; the third cuts its
+  // global interval to [pi/6,5pi/6], even when that path is processed last.
+  for(const order of [[2,0,1,3,4],[4,3,2,1,0],[0,4,3,2,1]]) {
+    const f=fixture(),vectors=[[1,0,0],[0,1,0],[0,0,1],[0,0,-1],[.5,0,Math.sqrt(.75)]];
+    const list=star(f,order.map(i=>vectors[i])),line=i=>list[order.indexOf(i)];
+    for(const i of order.filter(i=>i>=2))for(const j of [0,1])f.ok('dim.setAngle',line(i),line(j),i===4 && !j?Math.PI/3:Math.PI/2);
+    expectDefinition(f,{dof:1});
+  }
+});
+test('[Sphere blocks/conflict] an infeasible ring beside a rigid block is rejected atomically',()=>{
+  const {f,lines}=hinged([...left,...wheel(0,[4,5,6,7])]);
+  for(let i=0;i<3;i++)f.ok('dim.setAngle',lines[i],lines[i+1],Math.PI/4);
+  const failure=f.reject('E-CONFLICT','dim.setAngle',lines[3],lines[0],7*Math.PI/8);
+  assert.equal(failure.params.reason,'spherical-network-closure');expectDefinition(f,{dof:2});
+});
 // Different topology, not just longer cycles: multiple paths share one separator.
 function network(vectors,edges) {
   const f=fixture(),lines=star(f,vectors),angle=(a,b)=>Math.acos(Math.max(-1,Math.min(1,vectors[a].reduce((s,x,k)=>s+x*vectors[b][k],0)/Math.hypot(...vectors[a])/Math.hypot(...vectors[b]))));
@@ -47,7 +169,7 @@ function bipartite(count=4) {
 for(const count of [3,7])test('[Sphere network/shared-separator-'+count+'] parallel branches intersect before reconstruction',()=>{
   const {f,lines}=bipartite(count);f.ok('dim.setAngle',lines[0],lines[2],Math.PI/3);
   near(pairCosine(f,lines[0],lines[2]),.5);
-  assert.notEqual(f.ok('model.definition').mobility,'full','a flexible hub angle must not become rigid');
+  expectDefinition(f,{dof:1});
   const saved=f.ok('file.save'),restored=fixture();restored.ok('file.open',saved);
   assert.equal(restored.ok('file.save'),saved);geometry(restored.api);
   f.ok('dim.removeAngle',lines[0],lines[2]);f.ok('dim.setAngle',lines[0],lines[2],Math.PI/3);
@@ -63,7 +185,7 @@ for(const columns of [3,6])test('[Sphere network/ladder-'+columns+'] noncoplanar
   for(let i=0;i<columns;i++){edges.push([i,columns+i]);if(i+1<columns)edges.push([i,i+1],[columns+i,columns+i+1]);}
   const {f,lines}=network(vectors,edges),a=0,b=columns;
   const old=Math.acos(pairCosine(f,lines[a],lines[b]));f.ok('dim.setAngle',lines[a],lines[b],old+.025);
-  near(pairCosine(f,lines[a],lines[b]),Math.cos(old+.025));
+  near(pairCosine(f,lines[a],lines[b]),Math.cos(old+.025));expectDefinition(f,{dof:columns-1});
   const radius=Math.hypot(...vectors.at(-1)),target=[.3,.4,Math.sqrt(.75)].map(x=>x*radius);f.ok('edit.move',[lines.at(-1)[1]],target);
   const moved=f.api.snapshot().points.find(p=>JSON.stringify(p.ref)===JSON.stringify(lines.at(-1)[1])).position;
   moved.forEach((x,k)=>near(x,target[k]));

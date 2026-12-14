@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {fixture,O,near,geometry,norm,sub,expectDefinition,pairCosine} from './test-support.mjs';
+import {fixture,O,near,geometry,norm,sub,dot,expectDefinition,pairCosine} from './test-support.mjs';
 const distance=(f,a,b)=>{const ps=f.api.snapshot().points, get=r=>ps.find(p=>JSON.stringify(p.ref)===JSON.stringify(r)).position;return norm(sub(get(b),get(a)));};
 const fixed=(f,parent,position,r)=>{const p=parent?f.ok('draw.extend',parent,position):f.ok('draw.start',position);f.ok('dim.setLength',[parent??O,p],r);return p;};
 function cross({scale=1,rotate=p=>p}={}) {
@@ -178,4 +178,27 @@ test('[muscle/construction] common mother is not duplicated; circle center need 
   const f=fixture(),a=f.ok('draw.start',[3,0,0]),b=f.ok('draw.extend',O,[0,4,0]);f.ok('muscle.add',a,b);
   f.ok('muscle.takeMidpoint',[a,b]);f.ok('muscle.takeMidpoint',[b,a]);assert.deepEqual(f.api.snapshot().midpoints.map(m=>m.parents),[[O]]);
   f.ok('muscle.circle',a,[O,a],2);const c=f.api.snapshot().curves[0];assert.deepEqual(c.center,f.api.snapshot().points[1].position);for(const v of c.axes)near(v[0],0);assert.equal(c.radius,2);
+});
+
+test('[Muscle/view] exact bounds after reopening, for oblique, edge-on and offset circles on nested anchors',()=>{
+  const f=fixture(),a=f.ok('draw.start',[2,3,4]),b=f.ok('draw.extend',O,[7,-4,3]);
+  f.ok('muscle.add',a,b);const link=f.ok('muscle.link',{mid:[a,b]},O);
+  f.ok('muscle.circle',{mid:link},[O,a],36);f.ok('muscle.circle',b,[O,b],35);
+  const saved=f.ok('file.save'),g=fixture();g.ok('file.open',saved);
+  const check=()=>{
+    const {view,viewport,points,curves}=g.api.snapshot();let fill=0;
+    for(const [i,size] of viewport.entries()) {
+      const axis=view.frame[i],bounds=points.map(p=>dot(p.position,axis));
+      for(const [j,c] of curves.filter(c=>c.kind==='circle').entries()) {
+        const normal=points[j+1].position,cos=dot(normal,axis)/norm(normal);
+        const r=c.radius*Math.sqrt(Math.max(0,1-cos*cos)),center=dot(c.center,axis);
+        bounds.push(center-r,center+r);
+      }
+      const lo=Math.min(...bounds),hi=Math.max(...bounds);
+      near(dot(view.center,axis),(lo+hi)/2);fill=Math.max(fill,view.scale*(hi-lo)/size);
+    }
+    near(fill,.75);assert.equal(g.ok('file.save'),saved);
+  };
+  check();g.ok('view.orbit',{dyaw:.83,dpitch:-.57});g.ok('view.fit');check();
+  g.ok('view.toBase',a);g.ok('view.fit');check();
 });

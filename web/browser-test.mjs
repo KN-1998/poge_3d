@@ -57,12 +57,14 @@ try {
   assert.deepEqual(s.view, baseView);
   assert.ok(s.points[2].marker);
   assert.equal(s.history.undo, 3);
+  await page.waitForFunction(()=>!!picks);
   const marker = await page.evaluate(() => picks.markers[0].line[1]);
   assert.ok(marker.every(Number.isFinite));
   await mouse.click(...at(marker));
   assert.equal((await snapshot()).selection[0].t, 'marker');
   const [parent, child] = await Promise.all([pointScreen('A1'), pointScreen('B1')]);
   const length = Math.hypot(child[0]-parent[0], child[1]-parent[1]);
+  await page.waitForFunction(()=>!!picks);
   const edge = await page.evaluate(() => picks.markers[0].line[0]);
   await mouse.click(...at(edge.map((v, i) => v + (child[i]-parent[i])*3/length)));
   assert.equal((await snapshot()).selection[0].t, 'segment', 'a nearby angle marker does not steal a click on the segment');
@@ -236,6 +238,7 @@ try {
   assert.ok(await page.locator('#editor').isHidden(), 'root double-click selects but does not edit');
   await escape();
   await mouse.click(...at(await pointScreen('A1')));
+  await page.waitForFunction(()=>!!picks);
   const name = await page.evaluate(() => {
     const [x0, y0, x1, y1] = picks.labels.find(p => p.point.ref.path[0] === 'A1').box;
     return [(x0+x1)/2, (y0+y1)/2];
@@ -523,9 +526,22 @@ try {
   assert.equal((await snapshot()).midpoints.length,1);
   await page.keyboard.press('Escape');
   await page.locator('#select').click();
-  await mouse.click(...at(await muscleMid('A2','A3')));
+  const supportEnd=await muscleMid('A2','A3'),originScreen=await pointScreen('O');
+  await mouse.click(...at(supportEnd.map((v,i)=>(v+originScreen[i])/2)));
+  assert.equal((await snapshot()).selection[0]?.t,'support','support remains selectable away from the midpoint');
+  for(const factor of [1.3,.6,1]) {
+    if(factor===1)await page.locator('#fit').click();
+    else await page.evaluate(f=>Poge3D.run('view.zoom',f),factor);
+    const mid=await muscleMid('A2','A3');
+    await mouse.move(...at(mid.map(Math.round)));
+    assert.equal(await page.evaluate(()=>hover?.ref.t),'muscle','pixel-rounded midpoint highlights its source muscle');
+    await mouse.click(...at(mid));
+    const chosen=(await snapshot()).selection[0];
+    assert.equal(chosen?.t,'muscle');assert.deepEqual(chosen.ref.map(p=>p.path[0]),['A2','A3']);
+  }
   await page.keyboard.press('Delete');
   assert.equal((await snapshot()).muscles.length,1);
+  assert.equal((await snapshot()).midpoints.length,0);
   assert.deepEqual((await snapshot()).points,boneState.points);
   await page.locator('#muscle').click();
   await mouse.move(...at(await pointScreen('A2'))); await mouse.down();
@@ -573,7 +589,11 @@ try {
   await page.waitForFunction(()=>Poge3D.snapshot().points.length===6);
   const closure=await snapshot();
   assert.equal(closure.definition.dof,0); assert.equal(closure.definition.placement.dof,null);
-  assert.equal(closure.definition.solution.proof,'intrinsic-rigid-block-closure');
+  const proof=closure.definition.solution.certificate;
+  assert.equal(proof.dimension,0);
+  const wheel=proof.closures.find(c=>c.kind==='finite-fibre-direction-closure');
+  assert.deepEqual(wheel.vertices,[1,2,3,4,5]);
+  assert.ok(wheel.joins.some(join=>join.shared.length===2 && join.result.length===5));
   const closureInk=await page.evaluate(()=>{
     const colors=[],old=ctx.stroke;ctx.stroke=function(){colors.push(this.strokeStyle);return old.call(this);};
     try{drawScene();}finally{ctx.stroke=old;}return colors;
@@ -586,6 +606,28 @@ try {
   assert.equal(unsupported.ok,false); assert.equal(unsupported.code,'E-SOLVE');
   assert.equal(unsupported.params.candidateState,'undetermined');
   assert.equal(await page.evaluate(()=>Poge3D.run('file.save').data),closureSaved);
+
+  // The normal points into the screen. The projected skeleton alone has
+  // zero span; framing must still include the entire circle on file open.
+  const circleFile=await page.evaluate(()=>{
+    const run=(action,...args)=>{const r=Poge3D.run(action,...args);if(!r.ok)throw Error(r.code);return r.data;};
+    run('file.new');const a=run('draw.start',[0,1,0]);run('muscle.circle',a,[{path:[]},a],100);
+    return run('file.save');
+  });
+  await page.evaluate(doc=>Poge3D.run('file.open',doc),circleFile);
+  await page.locator('#fit').click();
+  const circle=await snapshot(),[w,h]=circle.viewport,r=100*circle.view.scale;
+  assert.ok(Math.abs(2*r-.75*Math.min(w,h))<1e-6);
+  // Zoom about a point between the former fixed segments. A chord of the
+  // old 72-gon is now more than the pick tolerance away from the true rim.
+  const rim=[w/2+r*Math.cos(Math.PI/72),h/2+r*Math.sin(Math.PI/72)];
+  await page.evaluate(at=>Poge3D.run('view.zoom',100,at),rim);
+  await mouse.move(...at(rim));
+  assert.equal(await page.evaluate(()=>hover?.ref.t),'curve');
+  await mouse.click(...at(rim));assert.equal((await snapshot()).selection[0]?.t,'curve');
+  await page.evaluate(()=>Poge3D.run('view.pan',{dx:80,dy:0}));
+  assert.equal(await page.evaluate(()=>hover),null,'panning must not retain stale highlights');
+  assert.equal(await page.evaluate(()=>Poge3D.run('file.save').data),circleFile);
 
   const mobile = await browser.newPage({ viewport: {width: 375, height: 650}, isMobile: true, hasTouch: true, offline: true });
   watch(mobile);
