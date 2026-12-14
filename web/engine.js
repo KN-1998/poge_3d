@@ -1811,14 +1811,35 @@ function separatedAxes(graph,a,b) {
   return false;
 }
 
-// Proofs I/J: on an unmarked pair graph transport either log2 degrees
-// (integers) or strict order reversals (mod 2). An inconsistent circuit
-// proves a finite seed; consistent transport alone proves no motion.
-function* pairLoops(graph,separate,covered,side) {
+// J-L use the same four oriented minors. The first two give -A, the
+// last two -B; swapping axes inside a pair preserves both products.
+const branchGuard=8*Math.sqrt(TOL);
+const pairMinors=(triple,a,b,c,d)=>[triple(a,c,d),triple(b,c,d),triple(c,a,b),triple(d,a,b)];
+
+// On a sign-consistent circuit the finite secant ratios must telescope.
+// Strict support can exclude motion even when the two products coincide.
+function secantLoop(pairs,triple) {
+  const scale=2**20,pad=Math.ceil(branchGuard*scale),edges=[];
+  for(const [i,pair] of pairs.entries())edges.push(pairMinors(triple,...pair,...pairs[(i+1)%pairs.length]));
+  if(edges.every(([a,b],i)=>{
+    const [,,c,d]=edges.at(i-1);return a*b*c*d<0;
+  }))return {proof:'support',pairs};
+  // Outward dyadic enclosures. Equal denominators cancel exactly.
+  const lo=[1n,1n],hi=[1n,1n];
+  for(const edge of edges)for(let j=0;j<4;j++) {
+    const v=Math.floor(Math.abs(edge[j])*scale);
+    lo[j>>1]*=BigInt(Math.max(0,v-pad));hi[j>>1]*=BigInt(v+1+pad);
+  }
+  if(hi[0]<lo[1] || hi[1]<lo[0])return {proof:'secant',pairs,defect:hi[0]<lo[1]?-1:1};
+}
+
+// Proofs I-L: transport log2 degrees or strict order on the same forest.
+// Inspect each non-tree edge once; no search through simple cycles.
+function* pairLoops(graph,separate,covered,triple) {
   const tested=new Set();
   const shift=(a,b,c,d)=>{
-    if(side) {
-      const sign=side(c,a,b)*side(d,a,b)*side(a,c,d)*side(b,c,d);
+    if(triple) {
+      const [p,q,r,s]=pairMinors(triple,a,b,c,d),sign=p*q*r*s;
       return sign?Number(sign>0):null;
     }
     const u=graph.get(a),v=graph.get(b),ac=u.get(c),ad=u.get(d),bc=v.get(c),bd=v.get(d);
@@ -1828,23 +1849,26 @@ function* pairLoops(graph,separate,covered,side) {
     return Number(!!s)-Number(!!r);
   };
   const walk=(key,pair)=>{
-    const queue=[{pair,power:0}],visited=new Map([[key,queue[0]]]);
+    const queue=[{pair,power:0,index:0}],visited=new Map([[key,queue[0]]]);
     for(const node of queue) {
       const [a,b]=node.pair,common=[];
       for(const d of graph.get(a).keys())if(graph.get(b).has(d)) {
         for(const c of common)if(!graph.get(c).has(d)) {
           const delta=shift(a,b,c,d);if(delta===null)continue;
           const pair=pairIds(c,d),key=pair.join(':'),other=visited.get(key);
-          const power=side?node.power^delta:node.power+delta;
+          const power=triple?node.power^delta:node.power+delta;
           if(!other) {
-            if(tested.has(key) || (!side && !separate(c,d)))continue; // J witnessed all triples
-            const next={pair,power,parent:node};visited.set(key,next);tested.add(key);queue.push(next);
-          } else if(other.power!==power) {
-            const path=n=>{const p=[];for(;n;n=n.parent)p.push(n);return p;};
-            const left=path(node),right=path(other);let base;
-            while(left.length && right.length && left.at(-1)===right.at(-1)){base=left.pop();right.pop();}
-            return {proof:side?'order':'degree',pairs:[base,...left.reverse(),...right].map(n=>n.pair),
-              defect:side?1:power-other.power};
+            if(tested.has(key) || (!triple && !separate(c,d)))continue; // J witnessed all triples
+            const next={pair,power,parent:node,index:queue.length};visited.set(key,next);tested.add(key);queue.push(next);
+          } else if(node.index<other.index && (triple || other.power!==power)) {
+            const left=[],right=[];let x=node,y=other;
+            while(x!==y) {
+              if(x.index>y.index){left.push(x.pair);x=x.parent;}
+              else {right.push(y.pair);y=y.parent;}
+            }
+            const pairs=[x.pair,...left.reverse(),...right];
+            if(other.power!==power)return {proof:triple?'order':'degree',pairs,defect:triple?1:power-other.power};
+            const proof=secantLoop(pairs,triple);if(proof)return proof;
           }
         }
         common.push(d);
@@ -1852,12 +1876,12 @@ function* pairLoops(graph,separate,covered,side) {
     }
   };
   // A nonzero degree shift requires a repeated absolute grid projection.
-  // In order mode all contacts are eligible; only strict signs transfer.
+  // On the local branch all contacts with four strict minors are eligible.
   for(const links of graph.values()) {
     const buckets=new Map();
     for(const [b,e] of links) {
-      if(!side && (e.ticks===undefined || e.ticks===HALF_TURN/2))continue;
-      const label=side?0:Math.abs(e.ticks-HALF_TURN/2);
+      if(!triple && (e.ticks===undefined || e.ticks===HALF_TURN/2))continue;
+      const label=triple?0:Math.abs(e.ticks-HALF_TURN/2);
       if(!buckets.has(label))buckets.set(label,[]);
       const peers=buckets.get(label);
       for(const a of peers)if(!graph.get(a).has(b)) {
@@ -1875,7 +1899,7 @@ function* pairLoops(graph,separate,covered,side) {
 // Grow each finite seed once. A new vertex notifies only its neighbours and
 // the closed blocks containing it. Two independent contacts are sufficient
 // in both cases; neither an unmarked diagonal nor a pose becomes an input.
-function directionClosure(graph,{independent,side}={}) {
+function directionClosure(graph,{independent,triple}={}) {
   const owners=new Map([...graph.keys()].map(id=>[id,new Set()])),seeds=[],joins=[],crosses=[],loops=[];
   const separate=(a,b)=>separatedAxes(graph,a,b) || independent?.([a,b]);
   const covered=(a,b)=>{for(const block of owners.get(a))if(block.has(b))return true;return false;};
@@ -1924,7 +1948,7 @@ function directionClosure(graph,{independent,side}={}) {
     // with extra same-side constraints is not the entire graph.
     if(left.length+cols.length===graph.size && left.every(i=>graph.get(i).size===cols.length) &&
       cols.every(j=>graph.get(j).size===left.length)) {
-      if(!side)return null;
+      if(!triple)return null;
       break; // G was inconclusive globally; the open branch may still decide.
     }
     const seed=[...left,...cols];
@@ -1933,7 +1957,7 @@ function directionClosure(graph,{independent,side}={}) {
     if(cross?.dimension!==0)continue;
     crosses.push(cross);const cert=grow(seed);if(cert)return cert;
   }
-  for(const mode of side?[null,side]:[null])for(const loop of pairLoops(graph,separate,covered,mode)) {
+  for(const mode of triple?[null,triple]:[null])for(const loop of pairLoops(graph,separate,covered,mode)) {
     loops.push(loop);const cert=grow(loop.pairs[0]);if(cert)return cert;
   }
   return null;
@@ -2188,6 +2212,56 @@ function diagonalFibre(cells) {
   return values.every(x=>Math.abs(x)===Math.abs(values[0])) && values.filter(x=>x<0).length%2===1;
 }
 
+// Compare sin(a)sin(d) = sin(b)sin(c) exactly on the input grid.
+const zeroMinor=(a,b,c,d)=>zeroCosSum([HALF_TURN-a-d,a-d,b+c,HALF_TURN+b-c]);
+
+// Proof M. A strict rank-one square fixes two orthogonal planes. For
+// each independent pair, one known neighbour carries its plane to all
+// other transverse neighbours with proportional marked projections.
+function scaleFibre(graph,triple) {
+  const color=new Map([[graph.keys().next().value,0]]),parts=[[],[]],half=HALF_TURN/2;
+  let marked=0;
+  for(const [v,k] of color) {
+    parts[k].push(v);
+    for(const [w,e] of graph.get(v)) {
+      if(e.ticks===half || color.get(w)===k)return null;
+      if(v<w && e.ticks!==undefined)marked++;
+      color.set(w,1-k);
+    }
+  }
+  // Only the spanning support needs exact grid labels. An extra cross
+  // edge is invariant under rescaling, even for an off-grid target.
+  if(marked<2*graph.size-4)return null;
+  const groups=new Map(),events=new Map([...color.keys()].map(v=>[v,[]]));let seed;
+  for(const [v,links] of graph) {
+    const peers=[];
+    for(const [b,e] of links) {
+      if(e.ticks===undefined)continue;
+      for(const a of peers)if(triple(v,a,b)) {
+        const key=pairIds(a,b).join(':'),group=groups.get(key);
+        if(!group){groups.set(key,{a,b,targets:[v]});continue;}
+        const w=group.targets[0],p=graph.get(w);
+        if(!zeroMinor(half-links.get(a).ticks,half-links.get(b).ticks,half-p.get(a).ticks,half-p.get(b).ticks))return null;
+        if(!seed && triple(a,v,w) && triple(b,v,w))seed=[a,b,v,w];
+        group.targets.push(v);
+      }
+      peers.push(b);
+    }
+  }
+  if(!seed)return null;
+  for(const group of groups.values())if(group.targets.length>1)
+    for(const id of [group.a,group.b,...group.targets])events.get(id).push(group);
+  const known=new Set(seed),steps=[];
+  for(const id of known)for(const group of events.get(id)) {
+    const {a,b,targets}=group;if(group.done)continue;
+    if(id!==a && id!==b)group.witness=id;
+    if(group.witness===undefined || !known.has(a) || !known.has(b))continue;
+    group.done=true;
+    for(const v of targets)if(!known.has(v)){known.add(v);steps.push([a,b,group.witness,v]);}
+  }
+  return known.size===graph.size?{vertices:[...known],parts,dimension:1,proof:'plane-scale',seed,steps}:null;
+}
+
 // Spherical bipartite classification (Kovalev & Orevkov, Thm 3).
 // A row profile is known up to simultaneous negation. Distinct profiles
 // guarantee distinct projective points, not the converse. See proof G.
@@ -2220,7 +2294,7 @@ function crossFibre(graph,left,cols) {
   // One nonzero pivot suffices. Grid values represent sin(H/2-angle);
   // 2 sin(a)sin(b) = cos(a-b) + cos(H-a-b).
   const split=rows.some((r,k)=>k!==i && r.some((x,l)=>l!==j && (grid?
-    !zeroCosSum([HALF_TURN-base[j]-x,base[j]-x,base[l]+r[j],HALF_TURN+base[l]-r[j]]):
+    !zeroMinor(base[j],base[l],r[j],x):
     Math.abs(x*base[j]-r[j]*base[l])>gap)));
   if(!split && !grid)return null;
   let proof=split?'cross-finite':'cross-scale';
@@ -2269,7 +2343,7 @@ function directionFibres(program, variableTargets=false, shared=false) {
     for(const [id,links] of graph) {
       const peers=[...links.keys()];
       const lift=!directionClique(graph,peers);
-      if(lift && !(peers.length===2 && program.side?.(id,...peers)))continue;
+      if(lift && !(peers.length===2 && program.triple?.(id,...peers)))continue;
       const dependencies=variableTargets || lift?[]:directionDependencies(program,id,peers);
       // Remove a proved dependent cross family before its independent support.
       // This is graph elimination, not a choice among possible poses.
@@ -2294,6 +2368,7 @@ function directionFibres(program, variableTargets=false, shared=false) {
   if(variableTargets && (!parameterRegular || graph.size))return null;
   const reached=new Set(),cycles=[],networks=[],closures=[],hinges=[],separators=[],unresolved=[],metric=[];
   const account=(part,fibre,allowMetric=true)=>{
+    if(!fibre && program.triple)fibre=scaleFibre(part,program.triple);
     if(!fibre) {
       const closure=directionClosure(part,program);
       if(closure){closures.push(closure);return;}
@@ -2401,10 +2476,10 @@ function convexMetricBranch(doc,compiled,solved) {
   return faces===2*count-4?{kind:'strict-convex-metric-shell',vertexCount:count,faces,domain:'current-open-branch'}:null;
 }
 
-// A side sign selects a local sheet, never a new global equation. Only use
+// A strict interval selects a local sheet, never a new global equation. Use
 // solved parent transforms: translations, seedFrame and view cancel entirely.
 function branchFibres(program,rows,solved) {
-  const axes=new Map(),guard=8*Math.sqrt(TOL);
+  const axes=new Map();
   const axis=id=>{
     if(!axes.has(id)) {
       let v=Z;
@@ -2413,14 +2488,14 @@ function branchFibres(program,rows,solved) {
     }
     return axes.get(id);
   };
-  const side=(id,a,b)=>{
-    const t=dot(cross(axis(a),axis(b)),axis(id));return Math.abs(t)>guard?Math.sign(t):0;
+  const triple=(id,a,b)=>{
+    const t=dot(cross(axis(a),axis(b)),axis(id));return Math.abs(t)>branchGuard?t:0;
   };
   const identities=[],forest=components(),profiles=new Map();
   for(const [id,links] of program.graph) {
     const peers=[...links.keys()].filter(a=>links.get(a).ticks!==undefined).sort((a,b)=>a-b);
     for(let i=0;i<peers.length;i++)for(let j=i+1;j<peers.length;j++) {
-      const a=peers[i],b=peers[j],sign=side(id,a,b);if(!sign)continue;
+      const a=peers[i],b=peers[j],sign=Math.sign(triple(id,a,b));if(!sign)continue;
       // Same signed side and same two marked projections imply equality
       // throughout a neighbourhood, even if the two references can move.
       const arc=p=>sign>0?links.get(p).ticks:HALF_TURN-links.get(p).ticks;
@@ -2435,10 +2510,10 @@ function branchFibres(program,rows,solved) {
   if(identities.length)try {
     local=directionRelations([...program.signed.keys()],[...rows,...identities]);
   } catch(error) {if(error.code==='E-CONFLICT')return null;throw error;}
-  local.side=side;
+  local.triple=triple;
   local.independent=peers=>{
     for(let i=0;i<peers.length;i++)for(let j=i+1;j<peers.length;j++)
-      if(norm(cross(axis(peers[i]),axis(peers[j])))>guard)return [peers[i],peers[j]];
+      if(norm(cross(axis(peers[i]),axis(peers[j])))>branchGuard)return [peers[i],peers[j]];
   };
   const cert=directionFibres(local);
   if(!cert)return null;

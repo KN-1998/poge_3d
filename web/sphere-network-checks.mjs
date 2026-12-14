@@ -741,6 +741,24 @@ function movingPairs(t,opts,coincident) {
   }
   return contactCycle(u,opts,(a,b)=>{const k=a%4<2?b:a;return labels[((k>>2)+k%2)%labels.length];});
 }
+function turnPairs(n,opts) {
+  const u=[];
+  for(let i=0;i<n;i++) {
+    const a=2*Math.PI*i/n,c=Math.cos(a),s=Math.sin(a);
+    u.push([c,s,0],[-s,c,1].map(x=>x/Math.SQRT2));
+  }
+  return contactCycle(u,opts,(a,b)=>Math.acos(u[a].reduce((s,x,k)=>s+x*u[b][k],0))*180/Math.PI);
+}
+function sparseScale(t,opts,offset=0) {
+  const labels=[60,55,50,60,55,50],u=[];
+  for(const d of labels) {
+    const y=Math.sqrt(1-t*t);
+    for(const s of [1,-1])u.push(u.length%4<2?[t,s*y,0]:[t,0,s*y]);
+    t=cosd(d)/t;
+  }
+  if(offset)u[0]=[u[0][0],u[0][1]*Math.cos(offset),u[0][1]*Math.sin(offset)];
+  return contactCycle(u,opts,(a,b)=>offset && (a===0 || b===0)?Math.acos(u[a].reduce((s,x,k)=>s+x*u[b][k],0))*180/Math.PI:labels[a>>1]);
+}
 test('[Sphere invariants] degree transport pins a closed component with no rigid seed',()=>{
   for(const opts of variants)for(const n of [5,8]) {
     const {f,lines}=linkedPairs(n,false,opts),d=expectDefinition(f,{dof:0});
@@ -765,10 +783,62 @@ test('[Sphere invariants] strict order reversal is local; it cannot assert globa
     const g=fixture();g.ok('file.open',f.ok('file.save'));expectDefinition(g,{dof:0});
   }
 });
-test('[Sphere invariants] an almost identical projection cannot lower an algebraic degree',()=>{
+test('[Sphere invariants] a near grid projection has a local secant proof, never a degree drop',()=>{
   for(const opts of variants) {
-    const {f}=linkedPairs(5,false,opts,60.00000004),d=f.ok('model.definition');
+    const {f}=linkedPairs(5,false,opts,60.00000004),d=expectDefinition(f,{dof:0});
+    const c=d.solution.certificate;
+    assert.equal(c.branch.domain,'current-open-branch');assert.equal(d.solution.cardinality,'undetermined');
+    assert.deepEqual(c.closures[0].loops.map(x=>x.proof),['secant']);assert.deepEqual(d.redundant,[]);
+  }
+});
+test('[Sphere invariants] sign-balanced circuits close by finite secants, even at equal gain by support',()=>{
+  for(const opts of variants)for(const [n,proof] of [[6,'secant'],[8,'secant'],[5,'support'],[7,'support']]) {
+    const {f,lines}=proof==='secant'?linkedPairs(n,true,opts):turnPairs(n,opts);
+    const d=expectDefinition(f,{dof:0}),c=d.solution.certificate,[loop]=c.closures[0].loops;
+    assert.equal(loop.proof,proof);assert.equal(loop.pairs.length,n);
+    assert.equal(c.branch.domain,'current-open-branch');assert.equal(d.solution.cardinality,'undetermined');
+    const {snap,doc}=geometry(f.api);assert.ok(snap.points.slice(1).every(p=>p.fixed));
+    if(!opts.chain)assert.equal(doc.pairs.length,4*n);
+    const saved=f.ok('file.save');
+    for(const a of [0,1])for(const b of [2,3])f.ok('dim.removeAngle',lines[a],lines[b]);
+    expectDefinition(f,{dof:1});
+    for(let i=0;i<4;i++)f.ok('history.undo');
+    expectDefinition(f,{dof:0});assert.equal(f.ok('file.save'),saved);
+  }
+});
+test('[Sphere invariants] sparse perpendicular planes carry one real motion through identical angles',()=>{
+  for(const opts of variants) {
+    const dots=[.72,.76].map(t=>{
+      const {f}=sparseScale(t,opts),d=expectDefinition(f,{dof:1}),c=d.solution.certificate;
+      const [net]=c.networks;assert.equal(net.proof,'plane-scale');assert.equal(net.steps.length,8);
+      const known=new Set(net.seed);
+      for(const [a,b,w,v] of net.steps){assert.ok([a,b,w].every(x=>known.has(x)));assert.ok(!known.has(v));known.add(v);}
+      assert.equal(known.size,12);assert.equal(c.branch.domain,'current-open-branch');
+      const {vectors,snap}=geometry(f.api),v=[...vectors.values()];if(opts.reverse)v.reverse();
+      assert.ok(snap.points.slice(1).every(p=>!p.fixed));
+      const dot=Math.abs(v[0].reduce((s,x,k)=>s+x*v[1][k],0));near(dot,2*t*t-1);
+      const g=fixture();g.ok('file.open',f.ok('file.save'));expectDefinition(g,{dof:1});return dot;
+    });
+    assert.ok(dots[1]-dots[0]>.1);
+  }
+});
+test('[Sphere invariants] one extra cross angle preserves scale, one same-plane angle locks it',()=>{
+  for(const opts of variants) {
+    const {f,lines}=sparseScale(.72,opts),saved=f.ok('file.save');
+    for(const [j,dof] of [[6,1],[4,0]]) {
+      const a=lines[0],b=lines[j];
+      f.ok('dim.setAngle',a,b,Math.acos(pairCosine(f,a,b)));
+      expectDefinition(f,{dof});
+      f.ok('dim.removeAngle',a,b);expectDefinition(f,{dof:1});
+    }
+    assert.equal(f.ok('file.save'),saved);
+  }
+});
+test('[Sphere invariants] a near rank-one contact proves neither motion nor rigidity by rounding',()=>{
+  for(const opts of variants) {
+    const {f}=sparseScale(.72,opts,1e-6),d=f.ok('model.definition');
     assert.equal(d.dof,null);assert.equal(d.mobility,'undetermined');assert.deepEqual(d.redundant,[]);
+    geometry(f.api);expectDefinition(sparseScale(.72,opts,.2).f,{dof:0});
   }
 });
 test('[Sphere invariants] balanced transport preserves a real scale motion, even with a collapsed pair',()=>{
