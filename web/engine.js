@@ -1791,51 +1791,79 @@ function directionAtoms(graph,first) {
   atoms.push({graph:induced(live),shared:[]});return atoms.reverse();
 }
 
-// Finite-fibre certificates for non-chordal direction blocks. A single
-// direction edge is only an incidence seed; it never starts a rigid block.
-// A nonpolar triangle is the first certified finite-fibre block. Two certified
-// blocks can merge across a nonpolar edge, or across a pair independently
-// proved nonparallel on the current local sheet.
+// Proof H: exclude both signs of coincidence, possibly at different
+// witnesses. No value is assigned to the angle between the two references.
+function separatedAxes(graph,a,b) {
+  const left=graph.get(a),right=graph.get(b);
+  if(left.has(b))return true;
+  let same=true,opposite=true;
+  for(const [id,e] of left) {
+    const f=right.get(id);if(!f)continue;
+    if(e.ticks!==undefined && f.ticks!==undefined) {
+      same &&= e.ticks===f.ticks;opposite &&= e.ticks+f.ticks===HALF_TURN;
+    } else {
+      if(Math.abs(e.angle-f.angle)>8*TOL)same=false;
+      if(Math.abs(e.angle+f.angle-PI)>8*TOL)opposite=false;
+    }
+    if(!same && !opposite)return true;
+  }
+  return false;
+}
+
+// Grow each finite seed once. A new vertex notifies only its neighbours and
+// the closed blocks containing it. Two independent contacts are sufficient
+// in both cases; neither an unmarked diagonal nor a pose becomes an input.
 function directionClosure(graph,independent) {
-  const ids=[...graph.keys()],edges=[],seeds=[],joins=[];
-  for(const [a,links] of graph)for(const b of links.keys())if(a<b)edges.push([a,b]);
-  // A nonpolar triangle fixes its three unit directions up to a finite set
-  // modulo common rotation: its pairwise dot products fix its Gram matrix.
-  // Pole rows were removed by sphereProgram's signed quotient.
-  let blocks=[];
-  for (const [a,b] of edges) for (const c of graph.get(a).keys())
-    if (c>b && graph.get(b).has(c)) {
-      seeds.push([a,b,c]);
-      blocks.push(new Set([a,b,c]));
+  const owners=new Map([...graph.keys()].map(id=>[id,new Set()])),seeds=[],joins=[],crosses=[];
+  const covered=(a,b)=>{for(const block of owners.get(a))if(block.has(b))return true;return false;};
+  const grow=seed=>{
+    const block=new Set(seed),waiting=new Map(),steps=[];
+    const touch=(target,id)=>{
+      const contacts=waiting.get(target);
+      if(!contacts){waiting.set(target,[id]);return;}
+      const peer=contacts.find(p=>separatedAxes(graph,p,id) || independent?.([p,id]));
+      if(peer===undefined){contacts.push(id);return;}
+      waiting.delete(target);
+      const shared=[peer,id];
+      if(typeof target==='number') {
+        block.add(target);steps.push({axis:target,shared});
+      } else {
+        for(const x of target){owners.get(x).delete(target);block.add(x);}
+        steps.push({shared,right:[...target]});
+      }
+    };
+    for(const id of block) {
+      for(const p of graph.get(id).keys())if(!block.has(p))touch(p,id);
+      for(const other of owners.get(id))touch(other,id);
     }
-  // Two finite-fibre blocks sharing two nonparallel directions have only a
-  // finite relative placement: the shared pair removes their continuous twist.
-  // This is a sufficient proof closure, not a complete rigidity test.
-  let changed=true;
-  while(changed){
-    changed=false;
-    blocks.sort((a,b)=>Math.min(...a)-Math.min(...b));
-    outer: for(let i=0;i<blocks.length;i++) for(let j=i+1;j<blocks.length;j++) {
-      const left=blocks[i],right=blocks[j];
-      const shared=edges.find(([a,b])=>left.has(a)&&left.has(b)&&right.has(a)&&right.has(b))
-        ?? independent?.([...left].filter(id=>right.has(id)));
-      if(!shared) continue;
-      const merged=new Set([...left,...right]);
-      joins.push({left:[...left].sort((a,b)=>a-b),right:[...right].sort((a,b)=>a-b),
-        shared,result:[...merged].sort((a,b)=>a-b)});
-      blocks.splice(j,1); blocks.splice(i,1,merged); changed=true; break outer;
-    }
-    // Local extension: a rigid pair need not have a direct annotation.
-    if(!changed && independent)for(const block of blocks)for(const id of ids)if(!block.has(id)) {
-      const peers=[...graph.get(id).keys()].filter(p=>block.has(p));
-      if(peers.length<2)continue;
-      const pair=independent(peers);
-      if(pair){block.add(id);joins.push({axis:id,shared:pair});changed=true;}
+    // Store the result once per growth, not a quadratic series of snapshots.
+    if(steps.length)joins.push({seed,...steps.pop(),steps,result:[...block]});
+    if(block.size===graph.size)return {kind:'finite-fibre-direction-closure',seeds,joins,
+      ...(crosses.length?{crosses}:{}),vertices:[...block].sort((a,b)=>a-b),complete:false};
+    for(const id of block)owners.get(id).add(block);
+  };
+  for(const [a,links] of graph)for(const b of links.keys())if(a<b && !covered(a,b)) {
+    for(const c of links.keys())if(c>b && graph.get(b).has(c)) {
+      const seed=[a,b,c];seeds.push(seed);
+      const cert=grow(seed);if(cert)return cert;break;
     }
   }
-  const result=blocks.find(block=>ids.every(id=>block.has(id)));
-  return result ? {kind:'finite-fibre-direction-closure',seeds,joins,
-    vertices:[...result].sort((a,b)=>a-b),complete:false} : null;
+  // One maximal cross per distinct neighbourhood, not a biclique search.
+  const seen=new Set();
+  for(const [v,links] of graph)if(links.size>=3) {
+    const left=[...links.keys()].sort((a,b)=>a-b),key=left.join(':');
+    if(seen.has(key))continue;seen.add(key);
+    const start=left.reduce((a,b)=>graph.get(a).size<=graph.get(b).size?a:b);
+    if(graph.get(start).size<3)continue;
+    const cols=[...graph.get(start).keys()].filter(j=>left.every(i=>graph.get(i).has(j)));
+    if(cols.length<3 || left.length+cols.length===graph.size)continue; // whole crosses use proof G directly
+    const seed=[...left,...cols];
+    if([...owners.get(v)].some(block=>seed.every(i=>block.has(i))))continue;
+    const cross=crossFibre(graph,left,cols);
+    if(cross?.dimension!==0)continue;
+    crosses.push(cross);const cert=grow(seed);if(cert)return cert;
+  }
+  return null;
 }
 
 // Fixed local transforms propagate within their parent-frame component. A
@@ -2060,33 +2088,45 @@ function zeroCosSum(angles) {
   return true;
 }
 
-// A fourth distinct profile removes the ambiguity of the spherical Dixon
-// rectangle. Recover its signs from invariant pair sums, never from a pose.
+// Proof G: the absolute projections of the half sums of the rows must
+// be constant. With three rows test the remaining pair, not a guessed fourth.
 function rectangleFibre(rows) {
-  const zero=(a,b,c,d)=>zeroCosSum([a,b,c,d].map(x=>HALF_TURN/2-x));
+  const zero=(...v)=>zeroCosSum(v.map(x=>HALF_TURN/2-x));
+  const constant=(a,b,s)=>a.every((x,j)=>!j || zero(a[0],s*b[0],x,s*b[j]) || zero(a[0],s*b[0],-x,-s*b[j]));
   const [a,...rest]=rows,aligned=[a];
   for(const b of rest) {
-    const constant=s=>a.every((x,j)=>!j || zero(a[0],s*b[0],x,s*b[j]) || zero(a[0],s*b[0],-x,-s*b[j]));
-    const plus=constant(1);
-    if(plus===constant(-1))return false;
+    const plus=constant(a,b,1);
+    if(plus===constant(a,b,-1))return false;
     aligned.push(plus?b:b.map(x=>-x));
   }
-  return a.every((_,j)=>zero(...aligned.map(r=>r[j])));
+  return rows.length===3?constant(aligned[1],aligned[2],1):a.every((_,j)=>zero(...aligned.map(r=>r[j])));
+}
+
+// CDA: four exact right angles isolate the diagonal. Its magnitude is a
+// consequence of the other eight labels on a feasible input, not a grid test.
+function diagonalFibre(cells) {
+  const zero=HALF_TURN/2,corner=cells.find(r=>r.filter(e=>e.ticks===zero).length===2);
+  if(!corner)return false;
+  const j=corner.findIndex(e=>e.ticks!==zero),values=[];
+  for(const row of cells)if(row!==corner) {
+    if(row[j].ticks!==zero)return false;
+    for(let k=0;k<3;k++)if(k!==j)values.push(zero-row[k].ticks);
+  }
+  return values.every(x=>Math.abs(x)===Math.abs(values[0])) && values.filter(x=>x<0).length%2===1;
 }
 
 // Spherical bipartite classification (Kovalev & Orevkov, Thm 3).
 // A row profile is known up to simultaneous negation. Distinct profiles
 // guarantee distinct projective points, not the converse. See proof G.
-function crossFibre(graph) {
-  const right=graph.values().next().value,left=[...graph.keys()].filter(i=>!right.has(i));
-  if(Math.min(left.length,right.size)<3)return null;
-  const cols=[...right.keys()],cells=[];
-  for(const i of left) {
-    const links=graph.get(i);
-    if(links.size!==cols.length || cols.some(j=>!links.get(j)?.input))return null;
-    cells.push(cols.map(j=>links.get(j)));
+function crossFibre(graph,left,cols) {
+  if(!left) {
+    const right=graph.values().next().value;
+    left=[...graph.keys()].filter(i=>!right.has(i));cols=[...right.keys()];
+    if(Math.min(left.length,cols.length)<3 || left.some(i=>graph.get(i).size!==cols.length) ||
+      cols.some(j=>graph.get(j).size!==left.length))return null;
   }
-  if(cols.some(j=>graph.get(j).size!==left.length))return null;
+  const cells=left.map(i=>cols.map(j=>graph.get(i).get(j)));
+  if(cells.some(row=>row.some(e=>!e?.input)))return null;
   const grid=cells.every(row=>row.every(e=>e.ticks!==undefined));
   // Off-grid only a strict separation can rule out an identity. Never
   // infer exact dependence from a small or vanishing floating difference.
@@ -2113,16 +2153,22 @@ function crossFibre(graph) {
   let proof=split?'cross-finite':'cross-scale';
   if(split) {
     if(small<3)return null;
-    if(grid && large.length===4) {
+    if(left.length===3 && cols.length===3 && diagonalFibre(cells))proof='cross-diagonal';
+    else if(grid && large.length<=4) {
       if(rectangleFibre(large))proof='cross-rectangle';
     } else if(large.length<5) {
+      // Strict exclusions only. A rectangle has one constant absolute sum
+      // or difference for every pair. Every CDA row and column has a zero.
+      const spread=(u,v,s)=>u.some((x,j)=>Math.abs(Math.abs(x+s*v[j])-Math.abs(u[0]+s*v[0]))>gap);
+      const excludes=side=>side.some((u,i)=>side.some((v,j)=>j<i && spread(u,v,1) && spread(u,v,-1)));
       const values=[];
       for(const row of rows)for(const x of row)if(values.length<5 && values.every(y=>Math.abs(Math.abs(x)-y)>gap))values.push(Math.abs(x));
-      if(values.length<5)return null; // cannot exclude a special three-by-three assembly
+      if(values.length<5 && ((!excludes(a) && !excludes(b)) ||
+        (large.length===3 && ![...a,...b].some(r=>r.every(x=>Math.abs(x)>gap)))))return null;
     }
   }
-  return {vertices:[...graph.keys()],parts:[left,cols],dimension:Number(proof!=='cross-finite'),
-    proof,arithmetic:grid?'cyclotomic':'separated'};
+  return {vertices:[...left,...cols],parts:[left,cols],dimension:Number(proof!=='cross-finite'),
+    proof,arithmetic:proof==='cross-diagonal'?'signed-grid':grid?'cyclotomic':'separated'};
 }
 
 // Free equal-angle targets are symbolic edge labels, not the current display

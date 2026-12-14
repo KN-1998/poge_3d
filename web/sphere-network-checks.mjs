@@ -574,9 +574,10 @@ test('[Sphere metric] signed shortest paths close a triangle-free graph without 
     const g=fixture();g.ok('file.open',f.ok('file.save'));expectDefinition(g,{dof:0,over:true});
   }
 });
-test('[Sphere metric] a coplanar witness alone gives neither a transverse lift nor exact integer bounds',()=>{
-  const {f}=alternatingNetwork(3,false,false,10.00000004),d=f.ok('model.definition');
-  assert.equal(d.dof,null);assert.equal(d.mobility,'undetermined');assert.deepEqual(d.redundant,[]);
+test('[Sphere metric] off-grid separated labels prove rigidity without invented integer equalities',()=>{
+  const {f}=alternatingNetwork(3,false,false,10.00000004),d=expectDefinition(f,{dof:0});
+  assert.equal(d.solution.certificate.networks[0].arithmetic,'separated');
+  assert.equal(d.solution.certificate.metric,undefined);assert.deepEqual(d.redundant,[]);
 });
 
 // Cross labels, not measured poses, determine these tests. Multiplying by
@@ -599,13 +600,14 @@ test('[Sphere cross] cos36 cos72 = cos60 squared gives a moving scale; a same-si
   }
 });
 const tetraSigns=[[1,1,1],[1,-1,-1],[-1,1,-1],[-1,-1,1]];
-function rectangleCross(n,branch,opts) {
-  const [x,y,z]=[100,140,90].map(d=>(cosd(20)+cosd(d))/2),k=1+x*x-(y+z)**2;
+function rectangleCross(n,branch,opts,m=4,arc=20) {
+  const angles=[arc,120-arc,120+arc,90];
+  const [x,y,z]=angles.slice(1).map(d=>(cosd(arc)+cosd(d))/2),k=1+x*x-(y+z)**2;
   const t=(k+branch*Math.sqrt(k*k-4*x*x))/2;
   const a=[Math.sqrt(t),Math.sqrt((1-t)*y/(y+z)),Math.sqrt((1-t)*z/(y+z))],b=a.map((e,j)=>[x,y,z][j]/e);
   const side=l=>tetraSigns.map(r=>r.map((s,j)=>s*l[j]));
-  const labels=tetraSigns.map((_,i)=>tetraSigns.slice(0,n).map((_,j)=>[20,100,140,90][i^j]));
-  return labelledCross(side(a),side(b).slice(0,n),labels,opts);
+  const labels=tetraSigns.map((_,i)=>tetraSigns.slice(0,n).map((_,j)=>angles[i^j]));
+  return labelledCross(side(a).slice(0,m),side(b).slice(0,n),labels.slice(0,m),opts);
 }
 test('[Sphere cross] a moving rectangle has full cross rank, even with sixteen fixed angles',()=>{
   for(const n of [3,4])for(const opts of variants) {
@@ -627,10 +629,30 @@ test('[Sphere cross] same topology with only two unsigned labels is rigid, inclu
     assert.equal(d.solution.cardinality,'finite');assert.ok(f.api.snapshot().points.slice(1).every(p=>p.fixed));
   }
 });
-test('[Sphere cross] a three-by-three rectangle without a fourth signed profile stays unclassified',()=>{
-  const {f,lines}=rectangleCross(3,1,{});
-  f.ok('edit.delete',{t:'point',ref:lines[3][1]});
-  const d=f.ok('model.definition');assert.notEqual(d.mobility,'full');assert.equal(d.dof,null);
+test('[Sphere cross] three signed profiles suffice for a rectangle, including both assembly witnesses',()=>{
+  for(const opts of variants)for(const branch of [-1,1]) {
+    const {f}=rectangleCross(3,branch,opts,3),d=expectDefinition(f,{dof:1});
+    assert.equal(d.solution.certificate.networks[0].proof,'cross-rectangle');
+    const g=fixture();g.ok('file.open',f.ok('file.save'));expectDefinition(g,{dof:1});
+  }
+});
+test('[Sphere cross] constant diagonal angle moves even at the ends of its interval',()=>{
+  for(const opts of variants)for(const x of [-.5,0,.5]) {
+    const p=Math.sqrt((1+x)/2),q=Math.sqrt((1-x)/2),r=.5/p,s=.5/q;
+    const h=Math.sqrt(1-r*r),k=Math.sqrt(1-s*s),c=Math.acos(1/Math.sqrt(3))*180/Math.PI;
+    const u=[[-h/r/Math.sqrt(3),-k/s/Math.sqrt(3),1/Math.sqrt(3)],[p,q,0],[p,-q,0]];
+    const {f}=labelledCross(u,[[0,0,1],[r,0,h],[0,s,k]],[[c,90,90],[90,60,60],[90,60,120]],opts);
+    const d=expectDefinition(f,{dof:1});assert.equal(d.solution.certificate.networks[0].proof,'cross-diagonal');
+    geometry(f.api);
+  }
+});
+const triProfiles=[[60,60,45],[60,120,135],[120,60,135]],axes3=[[1,0,0],[0,1,0],[0,0,1]];
+test('[Sphere cross] two magnitudes do not imply a motion on a three by three graph',()=>{
+  for(const opts of variants) {
+    const {f}=labelledCross(triProfiles.map(r=>r.map(cosd)),axes3,triProfiles,opts);
+    assert.equal(expectDefinition(f,{dof:0}).solution.certificate.networks[0].proof,'cross-finite');
+    assert.ok(f.api.snapshot().points.slice(1).every(p=>p.fixed));
+  }
 });
 test('[Sphere cross] remove and restore one edge without assuming a complete graph or a unique shape',()=>{
   for(const n of [3,5])for(const reverse of [false,true]) {
@@ -640,4 +662,50 @@ test('[Sphere cross] remove and restore one edge without assuming a complete gra
     f.ok('dim.removeAngle',lines[0],lines[4]);expectDefinition(f,{dof:n===3?1:0});
     f.ok('history.undo');expectDefinition(f,{dof:0});
   }
+});
+
+// A chain of complete crosses sharing only unannotated pairs. No triangles.
+function joinedCrosses(n,reverse=false) {
+  const edges=[];
+  for(let i=0;i<n;i++)for(const a of [i,i+1,i+2])for(let j=0;j<3;j++)edges.push([a,n+2+i*3+j]);
+  return hinged(edges,reverse);
+}
+test('[Sphere closure] unmarked interfaces propagate finite shapes without extra input angles',()=>{
+  for(const n of [2,4])for(const reverse of [false,true]) {
+    const {f,lines}=joinedCrosses(n,reverse),d=expectDefinition(f,{dof:0});
+    assert.equal(d.solution.cardinality,'finite');assert.equal(geometry(f.api).doc.pairs.length,9*n);
+    assert.equal(d.solution.certificate.closures[0].vertices.length,4*n+2);
+    assert.ok(f.api.snapshot().points.slice(1).every(p=>p.fixed));
+    f.ok('dim.removeAngle',lines[0],lines[n+2]);expectDefinition(f,{dof:0});
+    f.ok('dim.removeAngle',lines[0],lines[n+3]);expectDefinition(f,{dof:1});
+    f.ok('history.undo');expectDefinition(f,{dof:0});f.ok('history.redo');expectDefinition(f,{dof:1});
+  }
+});
+test('[Sphere closure] two shared indices can still be a single hinge axis',()=>{
+  const labels=[triProfiles[0],...triProfiles],u=labels.map(r=>r.map(cosd));
+  const rows=[];
+  for(const [i,r] of labels.entries())for(let j=0;j<3;j++)rows.push([i,6+j,r[j]],[i<2?i:i+2,9+j,r[j]]);
+  for(const opts of variants) {
+    const {f}=angleFixture([...u,...u.slice(2),...axes3,...axes3],rows.slice(),opts);
+    const d=f.ok('model.definition');assert.notEqual(d.mobility,'full');assert.notEqual(d.dof,0);
+    assert.ok(f.api.snapshot().points.slice(1).some(p=>!p.fixed));
+  }
+});
+
+test('[Sphere cross] an off-grid rectangle is not rounded into a proof of rigidity or motion',()=>{
+  for(const opts of variants) {
+    const {f}=rectangleCross(3,1,opts,3,20.00000004),d=f.ok('model.definition');
+    assert.equal(d.dof,null);assert.equal(d.mobility,'undetermined');assert.deepEqual(d.redundant,[]);
+    geometry(f.api);
+  }
+});
+test('[Sphere closure] wheel proof records each added direction once, without prefix snapshots',()=>{
+  const {f}=hinged(wheel(0,Array.from({length:16},(_,i)=>i+1))),d=expectDefinition(f,{dof:0});
+  const {seeds,joins}=d.solution.certificate.closures[0];
+  assert.equal(seeds.length,1);assert.equal(joins.length,1);
+  const [join]=joins,seen=new Set(seeds[0]);
+  for(const {axis,shared} of [...join.steps,join]) {
+    assert.equal(shared.length,2);assert.ok(shared.every(id=>seen.has(id)));assert.ok(!seen.has(axis));seen.add(axis);
+  }
+  assert.deepEqual([...seen],join.result);assert.equal(seen.size,17);
 });
