@@ -26,7 +26,15 @@ const cosine = angle => {
   return a===0 || a===TAU ? 1 : a===PI ? -1 : a===PI/2 || a===3*PI/2 ? 0 :
     a===PI/3 ? .5 : a===2*PI/3 || a===PI-PI/3 ? -.5 : Math.cos(angle);
 };
-const supplement = a => a===PI/3 ? 2*PI/3 : a===2*PI/3 || a===PI-PI/3 ? PI/3 : PI-a;
+// Only exact round-trips carry a declared microdegree. A fold and a
+// directed pair must retain the same grid label across complementation.
+const HALF_TURN=180e6;
+const tickAngle=t=>t/1e6*PI/180;
+const angleTicks=a=>{const t=Math.round(a/PI*HALF_TURN);return tickAngle(t)===a?t:undefined;};
+const supplement=a=>{
+  const t=angleTicks(a);
+  return t===undefined ? (a===PI-PI/3?PI/3:PI-a) : tickAngle(HALF_TURN-t);
+};
 const sine = a => a===0 || Math.abs(a)===PI || Math.abs(a)===TAU ? 0 :
   Math.abs(a)===PI/2 ? Math.sign(a) : Math.abs(a)===3*PI/2 ? -Math.sign(a) : Math.sin(a);
 const X = [1, 0, 0], Y = [0, 1, 0], Z = [0, 0, 1], O = [0, 0, 0], I = [X, Y, Z];
@@ -564,8 +572,8 @@ function directionRelations(ids, equations) {
     const edge={lines:pairIds(a.axis,b.axis),angle,value:(a.sign===b.sign?1:-1)*(row.value??cosine(row.angle)),source:row.lines,derived:!!row.derived,input:!row.derived && (!row.source || row.source==='angle')};
     // Recover the declared unit BEFORE taking a signed complement. A derived
     // angle (e.g. acos from a distance) cannot certify a grid equality.
-    const arc=Math.round(row.angle/PI*HALF_TURN);
-    if(edge.input && arc/1e6*PI/180===row.angle)edge.ticks=a.sign===b.sign?arc:HALF_TURN-arc;
+    const arc=edge.input?angleTicks(row.angle):undefined;
+    if(arc!==undefined)edge.ticks=a.sign===b.sign?arc:HALF_TURN-arc;
     graph.get(a.axis).set(b.axis,edge); graph.get(b.axis).set(a.axis,edge);
   }
   return {signed,groups,graph,redundant};
@@ -679,7 +687,11 @@ function solveSpheres(program, doc, continuity, prefer) {
           const from=previous.get(pivot),v=cross(from,target),s=norm(v),c=dot(from,target);
           const axis=s>EPS?mul(v,1/s):fallback(pivot),angle=s>EPS?Math.atan2(s,c):c<0?PI:0;
           for(const id of part.keys())witness.set(id,id===pivot?target:rotate(previous.get(id),axis,angle));
-        } else break;
+        } else {
+          const directions=realizeDirectionAtoms(part,pivot,witness.get(pivot),previous,fallback);
+          if(!directions)break;
+          for(const [id,d] of directions)witness.set(id,d);
+        }
       }
       assert(satisfiesDirections(graph,witness),'E-SOLVE',pending);
     }
@@ -701,7 +713,12 @@ function solveSpheres(program, doc, continuity, prefer) {
     // At an equal-distance tie, retain the segment's own zero-plane phase,
     // rather than selecting an unrelated global axis (which can hide a line).
     const fallback=(unchanged?prev.f:frames.get(chosen))[0];
-    axes.set(id,space.pick(hint,mul(fallback,sign))); spaces.set(id,space);
+    // Projecting an already satisfied tangent intersection can turn a rounding
+    // error of order epsilon into a spurious displacement of order sqrt(epsilon).
+    // Reuse the witness only for placement, never as a proof of dependence.
+    const keep=rows.length && (!program.hemispheres.has(id) || dot(hint,program.hemispheres.get(id))>=0) &&
+      rows.every(({base,angle})=>Math.abs(siblingAngle(hint,axes.get(base))-angle)<=64*Number.EPSILON*Math.min(1,8*angle,8*(PI-angle)));
+    axes.set(id,keep?hint:space.pick(hint,mul(fallback,sign))); spaces.set(id,space);
     fixed.set(id,space.dof===0 && rows.every(r=>fixed.get(r.base)));
   }
   const directions=new Map([...anchors].filter(([id])=>id<0));
@@ -1735,11 +1752,50 @@ function directionBlocks(graph,first=graph.keys().next().value) {
   return parts.reverse();
 }
 
+const directionClique=(graph,ids)=>ids.every((a,i)=>ids.every((b,j)=>j<=i || graph.get(a).has(b)));
+
+// MCS-M+ and Atoms (Berry et al.). Each label lists higher neighbours
+// in a minimal triangulation. Fill edges are search metadata, NEVER angles.
+// Called on biconnected blocks only, after the linear width-two pass fails.
+function directionAtoms(graph,first) {
+  const labels=new Map([...graph.keys()].map(id=>[id,[]])),cuts=[],atoms=[];
+  let last=-1;
+  while(labels.size) {
+    let x=last<0?first:labels.keys().next().value;
+    for(const [id,label] of labels)if(label.length>labels.get(x).length)x=id;
+    const shared=labels.get(x);labels.delete(x);
+    if(shared.length<=last && shared.length>=2 && directionClique(graph,shared))cuts.push({x,shared});
+    last=shared.length;
+    // Flood in order of the smallest possible maximum interior label.
+    const seen=new Set(),buckets=[];
+    const reach=(id,level)=>{
+      for(const y of graph.get(id).keys())if(labels.has(y) && !seen.has(y)) {
+        seen.add(y);const label=labels.get(y),weight=label.length;
+        (buckets[Math.max(level,weight)]??=[]).push(y);
+        if(weight>level)label.push(x);
+      }
+    };
+    reach(x,-1);
+    for(let i=0;i<buckets.length;i++)for(const id of buckets[i]??[])reach(id,i);
+  }
+  if(!cuts.length)return [{graph,shared:[]}];
+  const live=new Set(graph.keys());
+  const induced=ids=>new Map([...ids].map(id=>[id,new Map([...graph.get(id)].filter(([p])=>ids.has(p)))]));
+  for(const {x,shared} of cuts.reverse()) {
+    const border=new Set(shared),side=new Set([x]);
+    for(const id of side)for(const p of graph.get(id).keys())if(live.has(p) && !border.has(p))side.add(p);
+    for(const id of side)live.delete(id);
+    for(const id of shared)side.add(id);
+    atoms.push({graph:induced(side),shared});
+  }
+  atoms.push({graph:induced(live),shared:[]});return atoms.reverse();
+}
+
 // Finite-fibre certificates for non-chordal direction blocks. A single
 // direction edge is only an incidence seed; it never starts a rigid block.
 // A nonpolar triangle is the first certified finite-fibre block. Two certified
-// blocks can merge only across a shared nonpolar direction edge. The closure
-// uses graph incidence only; it never treats an unproved seed as a rigid body.
+// blocks can merge across a nonpolar edge, or across a pair independently
+// proved nonparallel on the current local sheet.
 function directionClosure(graph,independent) {
   const ids=[...graph.keys()],edges=[],seeds=[],joins=[];
   for(const [a,links] of graph)for(const b of links.keys())if(a<b)edges.push([a,b]);
@@ -1761,7 +1817,8 @@ function directionClosure(graph,independent) {
     blocks.sort((a,b)=>Math.min(...a)-Math.min(...b));
     outer: for(let i=0;i<blocks.length;i++) for(let j=i+1;j<blocks.length;j++) {
       const left=blocks[i],right=blocks[j];
-      const shared=edges.find(([a,b])=>left.has(a)&&left.has(b)&&right.has(a)&&right.has(b));
+      const shared=edges.find(([a,b])=>left.has(a)&&left.has(b)&&right.has(a)&&right.has(b))
+        ?? independent?.([...left].filter(id=>right.has(id)));
       if(!shared) continue;
       const merged=new Set([...left,...right]);
       joins.push({left:[...left].sort((a,b)=>a-b),right:[...right].sort((a,b)=>a-b),
@@ -1804,7 +1861,6 @@ function frameRelations(doc) {
 
 // Sphere triangle projection, in radians for placement or integer millionths
 // of a degree for exact boundary proofs. All intermediate ticks fit in 2H.
-const HALF_TURN=180e6;
 function sphereSpan([l,h],[a,b],half=PI) {
   return [Math.max(0,l-b,a-h),Math.min(half,h+b,2*half-l-a)];
 }
@@ -1812,7 +1868,7 @@ function sphereSpan([l,h],[a,b],half=PI) {
 // feasible boundary relation is ONE angular interval, so series projection
 // and parallel intersection lose no information. This is complete for free
 // direction graphs of treewidth <=2; higher-width cores return null.
-function sphereNetwork(graph,root,proof=false) {
+function sphereNetwork(graph,root,proof=false,boundary=null) {
   const grid=proof && [...graph.values()].every(links=>[...links.values()].every(r=>r.ticks!==undefined));
   const half=grid?HALF_TURN:PI;
   const live=new Map(),steps=[],related=[...graph.keys()];
@@ -1822,8 +1878,9 @@ function sphereNetwork(graph,root,proof=false) {
       const a=grid?row.ticks:row.angle;return [peer,[a,a]];
     })));
   }
-  const queue=related.filter(id=>id!==root && live.get(id).size<=2);
-  if(live.size===1)queue.push(root);
+  const removable=id=>id!==root && !boundary?.has(id) && live.get(id).size<=2;
+  const queue=related.filter(removable);
+  if(live.size===1 && !boundary)queue.push(root);
   for(let k=0;k<queue.length;k++) {
     const id=queue[k],links=live.get(id);if(!links || links.size>2)continue;
     const peers=[...links.keys()],spans=[...links.values()];
@@ -1837,10 +1894,10 @@ function sphereNetwork(graph,root,proof=false) {
       live.get(a).set(b,span);live.get(b).set(a,span);
     }
     live.delete(id);
-    for(const peer of peers) {live.get(peer).delete(id);if(peer!==root && live.get(peer).size<=2)queue.push(peer);}
-    if(live.size===1 && live.has(root))queue.push(root);
+    for(const peer of peers) {live.get(peer).delete(id);if(removable(peer))queue.push(peer);}
+    if(!boundary && live.size===1 && live.has(root))queue.push(root);
   }
-  if(live.size)return null;
+  if(live.size!==(boundary?.size??0))return null;
   steps.reverse();return proof?{steps,half}:steps;
 }
 // See Poge3D_相对刚性证明.md. A missing diagonal is fixed iff its GLOBAL
@@ -1877,8 +1934,7 @@ function networkFibre(graph,root) {
   return {vertices:[...graph.keys()],diagonals,dimension:polarJoins.length?null:diagonals.length,
     ...(locked.length?{locked}:{}),...(polarJoins.length?{polarJoins}:{})};
 }
-function realizeSphereNetwork(plan,hint,fallback) {
-  const directions=new Map();
+function realizeSphereNetwork(plan,hint,fallback,directions=new Map()) {
   for(const {id,peers,spans} of plan) {
     if(!peers.length){directions.set(id,hint(id));continue;}
     const old=hint(id),angles=[],choose=(span,range,peer)=>{
@@ -1897,6 +1953,92 @@ function realizeSphereNetwork(plan,hint,fallback) {
   }
   return directions;
 }
+// Rebuild only changed factors. A valid neighbour follows a moved separator
+// by one proper rotation. The caller verifies ALL original rows afterwards.
+function realizeDirectionAtoms(graph,pivot,target,previous,fallback) {
+  const atoms=directionAtoms(graph,pivot);if(atoms.length===1)return null;
+  const out=new Map();
+  if(target)out.set(pivot,target);
+  else {
+    // Root at the largest unchanged factor, not the first numbered axis.
+    // Reverse only the path to the old root. The other atoms retain their
+    // running intersection, so no unrelated boundary is pinned by accident.
+    let anchor=-1;
+    for(const [i,atom] of atoms.entries())if(atom.graph.size>(atoms[anchor]?.graph.size??0) &&
+      satisfiesDirections(atom.graph,previous))anchor=i;
+    if(anchor>0) {
+      const path=[];
+      while(anchor>=0) {
+        const [atom]=atoms.splice(anchor,1);path.push(atom);
+        if(!atom.shared.length)break;
+        anchor=atoms.findLastIndex(({graph},i)=>i<anchor && atom.shared.every(id=>graph.has(id)));
+      }
+      atoms.unshift(...path);
+    }
+  }
+  for(const {graph:atom} of atoms) {
+    const boundary=new Map([...atom.keys()].filter(id=>out.has(id)).map(id=>[id,out.get(id)]));
+    const [a,b]=boundary.keys(),valid=satisfiesDirections(atom,previous);
+    if(valid && [...boundary].every(([id,v])=>v===previous.get(id))) {
+      for(const id of atom.keys())out.set(id,previous.get(id));
+    } else if(valid && b!==undefined) {
+      const frame=m=>{const u=m.get(a),n=unit(cross(u,m.get(b)));return [u,cross(n,u),n];};
+      const from=frame(previous),to=frame(boundary);
+      for(const id of atom.keys())if(!boundary.has(id))out.set(id,world(to,local(from,previous.get(id))));
+    } else {
+      if(!boundary.size)boundary.set(pivot,previous.get(pivot));
+      const plan=sphereNetwork(atom,boundary.keys().next().value,false,boundary);if(!plan)return null;
+      for(const [id,d] of realizeSphereNetwork(plan,id=>previous.get(id),fallback,boundary))out.set(id,d);
+    }
+  }
+  return out;
+}
+// Two distances per pair: shortest walk to the same or opposite sign.
+// An antipodal walk costs at least H in any realization. Thus a path shorter
+// than H never uses both copies of a vertex, and one Floyd pass on the paired
+// labels suffices. Only exact INPUT labels may start a path.
+function tightDirectionGraph(graph) {
+  const ids=[...graph.keys()],n=ids.length,H=HALF_TURN;
+  const index=new Map(ids.map((id,i)=>[id,i])),links=[];
+  for(const [id,rows] of graph)for(const [peer,row] of rows)
+    if(id<peer && row.ticks!==undefined)links.push([index.get(id),index.get(peer),row.ticks]);
+  if(links.length<4 || links.every(([,,t])=>t===H/2))return null;
+  const dist=ids.map(()=>new Int32Array(2*n).fill(H));
+  for(const [i,j,t] of links) {
+    dist[i][j]=dist[j][i]=t;dist[i][j+n]=dist[j][i+n]=H-t;
+  }
+  for(let k=0;k<n;k++)for(let i=0;i<n;i++) {
+    const a=dist[i],b=dist[k],p=a[k],q=a[k+n];if(i===k || p===H && q===H)continue;
+    for(let j=0;j<n;j++)if(j!==i && j!==k) {
+      a[j]=Math.min(a[j],p+b[j],q+b[j+n]);
+      a[j+n]=Math.min(a[j+n],p+b[j+n],q+b[j]);
+    }
+  }
+  const forced=[],redundant=[];
+  for(let i=0;i<n;i++)for(let j=0;j<i;j++) {
+    const ticks=dist[i][j],sum=ticks+dist[i][j+n];
+    if(sum<H)return null; // Not a verified witness: never infer from inconsistent bounds.
+    if(sum===H && !graph.get(ids[i]).has(ids[j]))forced.push({lines:pairIds(ids[i],ids[j]),ticks});
+  }
+  if(!forced.length)return null;
+  // Both bounds must also be attained via an interior vertex. Such a
+  // shortest path cannot traverse the direct edge (strictly positive costs).
+  for(const [i,j,t] of links) {
+    const a=dist[i],b=dist[j];let upper=false,lower=false;
+    for(let k=0;k<n && !(upper && lower);k++)if(k!==i && k!==j) {
+      upper ||= a[k]+b[k]===t || a[k+n]+b[k+n]===t;
+      lower ||= a[k]+b[k+n]===H-t || a[k+n]+b[k]===H-t;
+    }
+    if(upper && lower && graph.get(ids[i]).get(ids[j]).input)redundant.push({reason:'metric-implied-angle',lines:pairIds(ids[i],ids[j])});
+  }
+  const completed=new Map(ids.map(id=>[id,new Map(graph.get(id))]));
+  for(const {lines,ticks} of forced) {
+    const [a,b]=lines,edge={lines,ticks,angle:tickAngle(ticks),derived:true};
+    completed.get(a).set(b,edge);completed.get(b).set(a,edge);
+  }
+  return {graph:completed,forced,redundant};
+}
+
 // Free equal-angle targets are symbolic edge labels, not the current display
 // angle. Their values never enter the signed parallel quotient or a proof.
 function directionFamily(program, groups) {
@@ -1911,8 +2053,8 @@ function directionFamily(program, groups) {
 }
 
 // Simplicial sphere fibres depend only on fixed neighbour inner products.
-// Unlike the former open-star test, no determinant of evaluated directions is
-// consulted. Non-chordal degree-two blocks retain their projected angle ranges.
+// A transverse two-neighbour step has a continuous local inverse even if
+// the two references move independently (proof E). Never fill in their angle.
 function directionFibres(program, variableTargets=false, shared=false) {
   const ids=[...program.groups.keys()];
   const graph=new Map(ids.map(id=>[id,new Map(program.graph.get(id))]));
@@ -1921,30 +2063,54 @@ function directionFibres(program, variableTargets=false, shared=false) {
     let chosen=null;
     for(const [id,links] of graph) {
       const peers=[...links.keys()];
-      if(!peers.every((a,i)=>peers.every((b,j)=>j<=i || graph.get(a).has(b))))continue;
-      const dependencies=variableTargets?[]:directionDependencies(program,id,peers);
+      const lift=!directionClique(graph,peers);
+      if(lift && !(peers.length===2 && program.transverse?.(id,...peers)))continue;
+      const dependencies=variableTargets || lift?[]:directionDependencies(program,id,peers);
       // Remove a proved dependent cross family before its independent support.
       // This is graph elimination, not a choice among possible poses.
-      if(!chosen || dependencies.length && !chosen.dependencies.length)chosen={id,links,peers,dependencies};
+      if(!chosen || dependencies.length && !chosen.dependencies.length)chosen={id,links,peers,dependencies,lift};
       if(dependencies.length)break;
     }
     if(!chosen)break;
-    const {id,links,peers,dependencies}=chosen;
+    const {id,links,peers,dependencies,lift}=chosen;
     // Removed input edges belong to exactly one step; overlapping certificates
     // are alternative reasons, never additive redundancy.
     redundant.push(...dependencies);
     const rows=[...links].map(([base,row])=>({...row,base}));
-    const metric=variableTargets?null:sphericalMetric(program,id,rows);
+    const metric=variableTargets || lift?null:sphericalMetric(program,id,rows);
     const orbit=r=>[0,2,3,3][r];
     const fibre=metric?orbit(metric.rank)-orbit(metric.pivots.length):Math.max(0,2-peers.length);
     if(peers.length>(shared?2:1)) parameterRegular=false;
     steps.push({axis:id,references:peers.sort((a,b)=>a-b),dimension:fibre,
-      proof:peers.length<2?'sphere-fibre':'fixed-neighbour-gram'});
+      proof:lift?'transverse-sphere-lift':peers.length<2?'sphere-fibre':'fixed-neighbour-gram'});
     dimensions+=fibre;graph.delete(id);
     for(const peer of peers)graph.get(peer).delete(id);
   }
   if(variableTargets && (!parameterRegular || graph.size))return null;
-  const reached=new Set(),cycles=[],networks=[],closures=[],hinges=[];
+  const reached=new Set(),cycles=[],networks=[],closures=[],hinges=[],separators=[],unresolved=[],metric=[];
+  const account=(part,fibre,allowMetric=true)=>{
+    if(!fibre) {
+      const closure=directionClosure(part,program.independent);
+      if(closure){closures.push(closure);return;}
+      const tight=allowMetric && tightDirectionGraph(part);
+      if(!tight){unresolved.push([...part.keys()]);return;}
+      metric.push(...tight.forced);redundant.push(...tight.redundant);
+      // Complete Gram: only a finite reflection choice remains. Otherwise
+      // the same product theorem applies to the newly certified interfaces.
+      if(!directionClique(tight.graph,[...part.keys()]))factor(tight.graph,part.keys().next().value,false);
+      return;
+    }
+    const simple=[...part.values()].every(links=>links.size===2);
+    if(simple && fibre.dimension===0)fibre.boundary='shortest-semicircle';
+    dimensions+=fibre.dimension??0;
+    (simple?cycles:networks).push(fibre);
+  };
+  const factor=(part,root,allowMetric=true)=>{
+    for(const {graph:atom,shared} of directionAtoms(part,root)) {
+      if(shared.length)separators.push(shared);
+      account(atom,atom===part?null:networkFibre(atom,atom.keys().next().value),allowMetric);
+    }
+  };
   for(const {graph:part,root} of directionBlocks(graph)) {
     // Every nonpolar block has a 3D rotation orbit (including a bridge).
     // By rotation equivariance evaluation at one shared axis is onto S²
@@ -1953,21 +2119,21 @@ function directionFibres(program, variableTargets=false, shared=false) {
     for(const id of part.keys())reached.add(id);
     dimensions+=3;
     if(part.size===2)continue;
-    const simple=[...part.values()].every(links=>links.size===2);
     const fibre=networkFibre(part,root);
-    if(fibre) {
-      if(simple && fibre.dimension===0)fibre.boundary='shortest-semicircle';
-      if(fibre.dimension!==null)dimensions+=fibre.dimension;
-      (simple?cycles:networks).push(fibre);continue;
-    }
-    const closure=directionClosure(part,program.independent);if(!closure)return null;
-    closures.push(closure);
+    if(fibre){account(part,fibre);continue;}
+    // A labelled clique fixes a local frame. The relative spaces form a
+    // product: add internal dimensions, never an extra orbit or twist.
+    factor(part,root);
   }
   const orbit=ids.length>1?3:ids.length?2:0;
-  const dimension=networks.some(n=>n.dimension===null)?null:Math.max(0,dimensions-orbit);
+  const polar=networks.some(n=>n.dimension===null);
+  // An unresolved factor can be held still while another factor moves.
+  if(unresolved.length && !polar && dimensions<=orbit)return null;
+  const dimension=polar || unresolved.length?null:Math.max(0,dimensions-orbit);
   return {kind:'spherical-fibre-certificate',dimension,
     rotationOrbit:orbit,parameterRegular,steps,redundant,...(cycles.length?{cycles}:{}),
     ...(closures.length?{closures}:{}),...(hinges.length?{hinges}:{}),...(networks.length?{networks}:{}),
+    ...(separators.length?{separators}:{}),...(unresolved.length?{unresolved}:{}),...(metric.length?{metric}:{}),
     vertices:ids,domain:'relation-labelled-spherical-fibres'};
 }
 
@@ -2036,11 +2202,12 @@ function branchFibres(program,rows,solved) {
     }
     return axes.get(id);
   };
+  const side=(id,a,b)=>dot(cross(axis(a),axis(b)),axis(id));
   const identities=[],forest=components(),profiles=new Map();
   for(const [id,links] of program.graph) {
     const peers=[...links.keys()].filter(a=>links.get(a).ticks!==undefined).sort((a,b)=>a-b);
     for(let i=0;i<peers.length;i++)for(let j=i+1;j<peers.length;j++) {
-      const a=peers[i],b=peers[j],t=dot(cross(axis(a),axis(b)),axis(id));if(Math.abs(t)<=guard)continue;
+      const a=peers[i],b=peers[j],t=side(id,a,b);if(Math.abs(t)<=guard)continue;
       // Same signed side and same two marked projections imply equality
       // throughout a neighbourhood, even if the two references can move.
       const sign=Math.sign(t),arc=p=>sign>0?links.get(p).ticks:HALF_TURN-links.get(p).ticks;
@@ -2055,12 +2222,15 @@ function branchFibres(program,rows,solved) {
   if(identities.length)try {
     local=directionRelations([...program.signed.keys()],[...rows,...identities]);
   } catch(error) {if(error.code==='E-CONFLICT')return null;throw error;}
+  local.transverse=(id,a,b)=>Math.abs(side(id,a,b))>guard;
   local.independent=peers=>{
     for(let i=0;i<peers.length;i++)for(let j=i+1;j<peers.length;j++)
       if(norm(cross(axis(peers[i]),axis(peers[j])))>guard)return [peers[i],peers[j]];
   };
   const cert=directionFibres(local);
-  if(cert?.dimension==null)return null;
+  if(!cert)return null;
+  // A quotient true only on this sheet cannot certify global redundancy.
+  if(identities.length)cert.redundant=[];
   cert.branch={domain:'current-open-branch',identities};return cert;
 }
 
@@ -2111,7 +2281,7 @@ function relativeDefinition(doc, compiled, solved) {
         shared=reached.size===bones.length;
       }
       certificate=family && directionFibres(family,!!variable,shared);
-      if(certificate?.dimension==null && !variable && invariant && !meridians.length)
+      if(certificate?.dimension==null && solved && !variable && invariant && !meridians.length)
         certificate=branchFibres(program,shapeRows,solved)??certificate;
       if(certificate) {
         mobile=certificate.dimension===null;
@@ -2138,7 +2308,7 @@ function relativeDefinition(doc, compiled, solved) {
     for(const ids of program.redundant) redundant.push({reason:'implied-angle',refs:ids.map(id=>refs.get(id))});
   }
   for(const {lines,...item} of certificate?.redundant??[])redundant.push({...item,refs:lines.map(id=>refs.get(id))});
-  const issues=angularDof===null?[{reason:mobile?'polar-join-dimension':proof,refs:bones.map(n=>refs.get(n.id))}]:[];
+  const issues=angularDof===null?[{reason:certificate?.unresolved?'partial-direction-product':mobile?'polar-join-dimension':proof,refs:bones.map(n=>refs.get(n.id))}]:[];
   const dof=angularDof===null?null:lengthDof+angularDof;
   const mobility=dof===0?'full':mobile || dof>0 || lengthDof>0?'under':'undetermined';
   const state=!bones.length?'empty':redundant.length?'over':mobility;

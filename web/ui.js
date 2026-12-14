@@ -59,6 +59,8 @@ const conflictReasons = {
   'uncertified-reference-shape':'参考方向间的形状尚未获得独立性证明',
   'distance-equation-residual':'重建坐标未满足原始距离方程',
   'equal-angle-equation-residual':'重建坐标未满足原始等角方程',
+  'metric-implied-angle':'其余角度路径已同时确定此夹角的上下界',
+  'partial-direction-product':'已证明部分结构可动；另有独立约束块的自由度尚未确定',
   'polar-join-dimension':'已证明可动；共享轴合并时扭转自由度会改变，不能给出统一数量',
   'relative-domain-not-certified':'此类坐标架约束的相对刚性尚未获得证明',
   'shared-length-dimensions':'等长组有多个相同的定长标注', 'implied-angle':'夹角已由同轴关系确定',

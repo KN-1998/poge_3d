@@ -426,3 +426,139 @@ test('[Sphere branch] opposite signs and three independent tips on different par
     near(pairCosine(g,lines[2],lines[3]),side===1?-1:0);
   }
 });
+
+// A non-symmetric rigid wheel. Equal 90° rim labels would let the local
+// signed quotient hide the loss of the fixed separator in this example.
+function productFixture({reverse=false,chain=false,dof=0}={}) {
+  const f=fixture(),rad=d=>d*Math.PI/180,cp=d=>Math.cos(rad(d)),sp=d=>Math.sin(rad(d));
+  const vectors=[[0,0,1],...[0,60,140,230].map(d=>[cp(d),sp(d),0])];
+  const rows=[[0,1,90],[0,2,90],[0,3,90],[0,4,90],[1,2,60],[2,3,80],[3,4,90],[4,1,130]];
+  let a=0,b=1;
+  for(let i=0;i<Math.max(1,dof);i++) {
+    const k=vectors.length,t=dof?[60,90,60]:[30,30,30];
+    const [x,y]=[vectors[a],vectors[b]];
+    if(!dof)vectors.push([sp(30),0,cp(30)],[sp(60),0,cp(60)]);
+    else {
+      const n=[x[1]*y[2]-x[2]*y[1],x[2]*y[0]-x[0]*y[2],x[0]*y[1]-x[1]*y[0]];
+      vectors.push(...[1,-1].map(s=>x.map((v,j)=>(v+y[j])/2+s*Math.SQRT1_2*n[j])));
+    }
+    rows.push([a,k,t[0]],[k,k+1,t[1]],[k+1,b,t[2]]);a=k;b=k+1;
+  }
+  const ids=vectors.map((_,i)=>i);if(reverse){ids.reverse();rows.reverse();}
+  const lines=[];let parent=O,pos=[0,0,0];
+  for(const i of ids) {
+    const p=vectors[i].map((v,j)=>v*(i+1)+pos[j]),ref=parent===O&&!lines.length?f.ok('draw.start',p):f.ok('draw.extend',parent,p);
+    lines[i]=[parent,ref];f.ok('dim.setLength',lines[i],i+1);
+    if(chain){parent=ref;pos=p;}
+  }
+  // A fold dimension measures the interior angle at the common endpoint.
+  for(const [a,b,t] of rows)f.ok('dim.setAngle',lines[a],lines[b],rad(chain && Math.abs(a-b)===1?180-t:t));
+  return {f,lines};
+}
+test('[Sphere product] isolated and moving factors, either input order and parent tree',()=>{
+  for(const reverse of [false,true])for(const chain of [false,true])for(const dof of [0,1,3]) {
+    const {f}=productFixture({reverse,chain,dof});
+    const d=expectDefinition(f,{dof});assert.equal(d.solution.certificate.separators.length,dof||1);
+    assert.equal(f.api.snapshot().points.slice(1).every(p=>p.fixed),!dof);
+    const g=fixture();g.ok('file.open',f.ok('file.save'));expectDefinition(g,{dof});
+  }
+});
+test('[Sphere product] edit to and from the exact boundary, no movement outside the edited factor',()=>{
+  for(const reverse of [false,true]) {
+    const {f,lines}=productFixture({reverse}),before=f.ok('file.save'),initial=geometry(f.api).snap.points;
+    const check=()=>{
+      const now=geometry(f.api).snap.points;
+      for(const [,ref] of lines.slice(0,5)) {
+        const point=pts=>pts.find(p=>p.ref.path[0]===ref.path[0]).position;
+        point(now).forEach((v,i)=>near(v,point(initial)[i]));
+      }
+    };
+    const edit=(d,expected)=>{f.ok('dim.setAngle',lines[5],lines[6],d*Math.PI/180);expectDefinition(f,{dof:expected});check();};
+    edit(40,1);f.ok('history.undo');assert.equal(f.ok('file.save'),before);
+    f.ok('history.redo');expectDefinition(f,{dof:1});edit(30,0);
+    f.reject('E-CONFLICT','dim.setAngle',lines[5],lines[6],29*Math.PI/180);check();
+  }
+});
+test('[Sphere product] a shared triangle fixes the whole frame; multiple rings add no extra twist',()=>{
+  const edges=[...wheel(0,[1,2,3,4]),[2,5],[5,6],[6,1],[0,5],[0,6],[0,7],[7,8],[8,1],[0,9],[9,10],[10,1]];
+  for(const reverse of [false,true]) {
+    const {f,lines}=hinged(edges,reverse),d=expectDefinition(f,{dof:2});
+    assert.deepEqual(d.solution.certificate.separators.map(s=>s.length).sort(),[2,2,3]);
+    const old=geometry(f.api).snap.points;
+    f.ok('dim.setAngle',lines[7],lines[8],Math.acos(pairCosine(f,lines[7],lines[8]))+.01);
+    expectDefinition(f,{dof:2});const now=geometry(f.api).snap.points;
+    for(const [i,[,ref]] of lines.entries())if(i!==7 && i!==8) {
+      const p=pts=>pts.find(p=>p.ref.path[0]===ref.path[0]).position;
+      p(now).forEach((v,j)=>near(v,p(old)[j]));
+    }
+  }
+});
+test('[Sphere product] independent motion survives an unresolved factor, not as a made-up count',()=>{
+  const edges=[0,1,2].flatMap(i=>[3,4,5].map(j=>[i,j]));
+  const {f,lines}=hinged([...edges,[0,6],[6,7],[7,3]]);
+  const d=expectDefinition(f,{dof:null});assert.equal(d.solution.cardinality,'continuous');
+  assert.equal(d.issues[0].reason,'partial-direction-product');
+  assert.equal(d.solution.certificate.unresolved[0].length,6);
+  f.ok('dim.setAngle',lines[0],lines[7],Math.acos(pairCosine(f,lines[0],lines[7])));
+  const after=f.ok('model.definition');assert.equal(after.mobility,'undetermined');assert.equal(after.dof,null);
+});
+
+test('[Sphere lift] subdivisions of dense graphs preserve all original axes as local parameters',()=>{
+  for(const n of [4,5,6])for(const reverse of [false,true]) {
+    const edges=[];let p=n;
+    for(let i=0;i<n;i++)for(let j=0;j<i;j++,p++)edges.push([i,p],[p,j]);
+    const {f}=hinged(edges,reverse),d=expectDefinition(f,{dof:2*n-3});
+    assert.ok(d.solution.certificate.steps.some(step=>step.proof==='transverse-sphere-lift'));
+    const g=fixture();g.ok('file.open',f.ok('file.save'));expectDefinition(g,{dof:2*n-3});
+  }
+});
+test('[Sphere lift] a moving grid is not a width-two triangulation',()=>{
+  for(const n of [3,4]) {
+    const edges=[];
+    for(let i=0;i<n*n;i++){if(i%n)edges.push([i-1,i]);if(i>=n)edges.push([i-n,i]);}
+    const {f}=hinged(edges);expectDefinition(f,{dof:2*n-3});
+  }
+});
+
+test('[Sphere product] editing a nested interface preserves the preceding factors in either numbering',()=>{
+  for(const reverse of [false,true])for(const k of [5,7,9]) {
+    const {f,lines}=productFixture({reverse,dof:3}),old=geometry(f.api).snap.points;
+    f.ok('dim.setAngle',lines[k],lines[k+1],85*Math.PI/180);
+    expectDefinition(f,{dof:3});const now=geometry(f.api).snap.points;
+    for(const [,ref] of lines.slice(0,k)) {
+      const p=pts=>pts.find(p=>p.ref.path[0]===ref.path[0]).position;
+      p(now).forEach((v,j)=>near(v,p(old)[j]));
+    }
+  }
+});
+
+// The alternating path and its endpoint angle force every pair without a
+// single triangle. Interior chords are individually dispensable. Changing
+// the sign of any vertex complements all its incident dimensions.
+function alternatingNetwork(n,reverse,flip,step=10) {
+  const f=fixture(),rad=a=>a*Math.PI/180,angles=Array.from({length:2*n},(_,i)=>step*i+(flip && i%3===1?180:0));
+  if(reverse)angles.reverse();
+  const lines=star(f,angles.map((v,i)=>[(i+1)*Math.cos(rad(v)),(i+1)*Math.sin(rad(v)),0]));
+  const initial=geometry(f.api).snap.points;
+  for(let i=0;i<2*n;i++)for(let j=0;j<i;j++)if((i+j)%2) {
+    const delta=Math.abs(angles[i]-angles[j]);
+    f.ok('dim.setAngle',lines[i],lines[j],rad(Math.min(delta,360-delta)));
+  }
+  return {f,initial};
+}
+test('[Sphere metric] signed shortest paths close a triangle-free graph without storing invented labels',()=>{
+  for(const n of [3,6])for(const reverse of [false,true])for(const flip of [false,true]) {
+    const {f,initial}=alternatingNetwork(n,reverse,flip),d=expectDefinition(f,{dof:0,over:true});
+    assert.equal(d.solution.certificate.metric.length,n*(n-1));
+    assert.equal(d.redundant.filter(r=>r.reason==='metric-implied-angle').length,n*(n-2));
+    const {snap,doc}=geometry(f.api);assert.equal(doc.pairs.length,n*n);
+    for(const [i,p] of snap.points.entries())if(i) {
+      assert.ok(p.fixed);p.position.forEach((v,j)=>near(v,initial[i].position[j]));
+    }
+    const g=fixture();g.ok('file.open',f.ok('file.save'));expectDefinition(g,{dof:0,over:true});
+  }
+});
+test('[Sphere metric] a coplanar witness alone gives neither a transverse lift nor exact integer bounds',()=>{
+  const {f}=alternatingNetwork(3,false,false,10.00000004),d=f.ok('model.definition');
+  assert.equal(d.dof,null);assert.equal(d.mobility,'undetermined');assert.deepEqual(d.redundant,[]);
+});
