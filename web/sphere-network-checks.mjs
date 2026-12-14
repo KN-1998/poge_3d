@@ -709,3 +709,75 @@ test('[Sphere closure] wheel proof records each added direction once, without pr
   }
   assert.deepEqual([...seen],join.result);assert.equal(seen.size,17);
 });
+
+// No triangles or pre-rigid subblocks: successive unmarked direction pairs
+// share all four cross angles. Angles are assembled before touching the API.
+function contactCycle(u,opts,label) {
+  const rows=[];
+  for(let a=0;a<u.length;a++)for(let j=0;j<2;j++) {
+    const b=(a-a%2+2+j)%u.length;
+    rows.push([a,b,label(a,b)]);
+  }
+  return angleFixture(u,rows,opts);
+}
+function linkedPairs(n,order,opts,arc=60) {
+  const v=order?[[2,1,3],[-1,2,4],[1,2,-3],[3,0,-1]]:[[1,1,0],[1,-1,0],[1,0,1],[0,0,1]];
+  v.push([1,2,3],[4,2,1],[2,5,1],[3,-1,2],[3,4,2],[-1,3,4]);
+  for(let i=5;i<n;i++)v.push(v[4+2*(i%2)],v[5+2*(i%2)]);
+  const u=v.map(r=>r.map(x=>x/Math.hypot(...r)));
+  if(!order && arc!==60) {
+    const x=Math.SQRT2*cosd(arc);u[1]=[x,-Math.sqrt(1-x*x),0];
+  }
+  return contactCycle(u,opts,(a,b)=>!order && a<2?(b===3?90:a?arc:60):
+    Math.acos(u[a].reduce((s,x,k)=>s+x*u[b][k],0))*180/Math.PI);
+}
+function movingPairs(t,opts,coincident) {
+  const u=[],labels=[36,60,55];
+  for(let i=0;i<labels.length;i++) {
+    for(const s of [1,coincident && i===0?1:-1])u.push([t,s*Math.sqrt(1-t*t),0]);
+    for(const d of [labels[i],labels[(i+1)%labels.length]]) {
+      const x=cosd(d)/t;u.push([x,0,Math.sqrt(1-x*x)]);
+    }
+  }
+  return contactCycle(u,opts,(a,b)=>{const k=a%4<2?b:a;return labels[((k>>2)+k%2)%labels.length];});
+}
+test('[Sphere invariants] degree transport pins a closed component with no rigid seed',()=>{
+  for(const opts of variants)for(const n of [5,8]) {
+    const {f,lines}=linkedPairs(n,false,opts),d=expectDefinition(f,{dof:0});
+    const [loop]=d.solution.certificate.closures[0].loops;
+    assert.equal(loop.proof,'degree');assert.equal(loop.pairs.length,n);assert.equal(Math.abs(loop.defect),1);
+    assert.equal(d.solution.cardinality,'finite');assert.notEqual(d.solution.uniqueness,'unique');
+    const {snap,doc}=geometry(f.api);assert.ok(snap.points.slice(1).every(p=>p.fixed));
+    if(!opts.chain)assert.equal(doc.pairs.length,4*n,'no extra dimensions');
+    const saved=f.ok('file.save');
+    for(const a of [0,1])for(const b of [2,3])f.ok('dim.removeAngle',lines[a],lines[b]);
+    expectDefinition(f,{dof:1});
+    for(let i=0;i<4;i++)f.ok('history.undo');
+    expectDefinition(f,{dof:0});assert.equal(f.ok('file.save'),saved);
+  }
+});
+test('[Sphere invariants] strict order reversal is local; it cannot assert global finiteness',()=>{
+  for(const opts of variants)for(const n of [5,7]) {
+    const {f}=linkedPairs(n,true,opts),d=expectDefinition(f,{dof:0});
+    const c=d.solution.certificate,[loop]=c.closures[0].loops;
+    assert.equal(loop.proof,'order');assert.equal(loop.pairs.length,n);
+    assert.equal(c.branch.domain,'current-open-branch');assert.equal(d.solution.cardinality,'undetermined');
+    const g=fixture();g.ok('file.open',f.ok('file.save'));expectDefinition(g,{dof:0});
+  }
+});
+test('[Sphere invariants] an almost identical projection cannot lower an algebraic degree',()=>{
+  for(const opts of variants) {
+    const {f}=linkedPairs(5,false,opts,60.00000004),d=f.ok('model.definition');
+    assert.equal(d.dof,null);assert.equal(d.mobility,'undetermined');assert.deepEqual(d.redundant,[]);
+  }
+});
+test('[Sphere invariants] balanced transport preserves a real scale motion, even with a collapsed pair',()=>{
+  for(const opts of variants)for(const coincident of [false,true]) {
+    const dots=[.87,.94].map(t=>{
+      const {f}=movingPairs(t,opts,coincident);expectDefinition(f,{dof:1});
+      const {vectors}=geometry(f.api),v=[...vectors.values()];if(opts.reverse)v.reverse();
+      const x=Math.abs(v[4].reduce((sum,a,i)=>sum+a*v[5][i],0));near(x,2*t*t-1);return x;
+    });
+    assert.ok(Math.abs(dots[0]-dots[1])>.2,'same driving angles, different relative shapes');
+  }
+});

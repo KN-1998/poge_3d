@@ -1791,37 +1791,100 @@ function directionAtoms(graph,first) {
   atoms.push({graph:induced(live),shared:[]});return atoms.reverse();
 }
 
-// Proof H: exclude both signs of coincidence, possibly at different
-// witnesses. No value is assigned to the angle between the two references.
+// Bit 1: same projection possible; bit 2: opposite possible. Only on
+// the declared grid is a surviving bit also a proof of equality.
+function projectionSigns(e,f) {
+  if(e.ticks!==undefined && f.ticks!==undefined)
+    return (e.ticks===f.ticks?1:0) | (e.ticks+f.ticks===HALF_TURN?2:0);
+  return (Math.abs(e.angle-f.angle)<=8*TOL?1:0) | (Math.abs(e.angle+f.angle-PI)<=8*TOL?2:0);
+}
+
+// Proof H: the two exclusions may come from different witnesses.
 function separatedAxes(graph,a,b) {
   const left=graph.get(a),right=graph.get(b);
   if(left.has(b))return true;
-  let same=true,opposite=true;
+  let signs=3;
   for(const [id,e] of left) {
-    const f=right.get(id);if(!f)continue;
-    if(e.ticks!==undefined && f.ticks!==undefined) {
-      same &&= e.ticks===f.ticks;opposite &&= e.ticks+f.ticks===HALF_TURN;
-    } else {
-      if(Math.abs(e.angle-f.angle)>8*TOL)same=false;
-      if(Math.abs(e.angle+f.angle-PI)>8*TOL)opposite=false;
-    }
-    if(!same && !opposite)return true;
+    const f=right.get(id);
+    if(f && !(signs&=projectionSigns(e,f)))return true;
   }
   return false;
+}
+
+// Proofs I/J: on an unmarked pair graph transport either log2 degrees
+// (integers) or strict order reversals (mod 2). An inconsistent circuit
+// proves a finite seed; consistent transport alone proves no motion.
+function* pairLoops(graph,separate,covered,side) {
+  const tested=new Set();
+  const shift=(a,b,c,d)=>{
+    if(side) {
+      const sign=side(c,a,b)*side(d,a,b)*side(a,c,d)*side(b,c,d);
+      return sign?Number(sign>0):null;
+    }
+    const u=graph.get(a),v=graph.get(b),ac=u.get(c),ad=u.get(d),bc=v.get(c),bd=v.get(d);
+    const r=projectionSigns(ac,bc) & projectionSigns(ad,bd);
+    const s=projectionSigns(ac,ad) & projectionSigns(bc,bd);
+    if(r===3 || ((r || s) && [ac,ad,bc,bd].some(e=>e.ticks===undefined)))return null;
+    return Number(!!s)-Number(!!r);
+  };
+  const walk=(key,pair)=>{
+    const queue=[{pair,power:0}],visited=new Map([[key,queue[0]]]);
+    for(const node of queue) {
+      const [a,b]=node.pair,common=[];
+      for(const d of graph.get(a).keys())if(graph.get(b).has(d)) {
+        for(const c of common)if(!graph.get(c).has(d)) {
+          const delta=shift(a,b,c,d);if(delta===null)continue;
+          const pair=pairIds(c,d),key=pair.join(':'),other=visited.get(key);
+          const power=side?node.power^delta:node.power+delta;
+          if(!other) {
+            if(tested.has(key) || (!side && !separate(c,d)))continue; // J witnessed all triples
+            const next={pair,power,parent:node};visited.set(key,next);tested.add(key);queue.push(next);
+          } else if(other.power!==power) {
+            const path=n=>{const p=[];for(;n;n=n.parent)p.push(n);return p;};
+            const left=path(node),right=path(other);let base;
+            while(left.length && right.length && left.at(-1)===right.at(-1)){base=left.pop();right.pop();}
+            return {proof:side?'order':'degree',pairs:[base,...left.reverse(),...right].map(n=>n.pair),
+              defect:side?1:power-other.power};
+          }
+        }
+        common.push(d);
+      }
+    }
+  };
+  // A nonzero degree shift requires a repeated absolute grid projection.
+  // In order mode all contacts are eligible; only strict signs transfer.
+  for(const links of graph.values()) {
+    const buckets=new Map();
+    for(const [b,e] of links) {
+      if(!side && (e.ticks===undefined || e.ticks===HALF_TURN/2))continue;
+      const label=side?0:Math.abs(e.ticks-HALF_TURN/2);
+      if(!buckets.has(label))buckets.set(label,[]);
+      const peers=buckets.get(label);
+      for(const a of peers)if(!graph.get(a).has(b)) {
+        const pair=pairIds(a,b),key=pair.join(':');
+        if(tested.has(key))continue;
+        tested.add(key);
+        if(covered(a,b) || !separate(a,b))continue;
+        const loop=walk(key,pair);if(loop)yield loop;
+      }
+      peers.push(b);
+    }
+  }
 }
 
 // Grow each finite seed once. A new vertex notifies only its neighbours and
 // the closed blocks containing it. Two independent contacts are sufficient
 // in both cases; neither an unmarked diagonal nor a pose becomes an input.
-function directionClosure(graph,independent) {
-  const owners=new Map([...graph.keys()].map(id=>[id,new Set()])),seeds=[],joins=[],crosses=[];
+function directionClosure(graph,{independent,side}={}) {
+  const owners=new Map([...graph.keys()].map(id=>[id,new Set()])),seeds=[],joins=[],crosses=[],loops=[];
+  const separate=(a,b)=>separatedAxes(graph,a,b) || independent?.([a,b]);
   const covered=(a,b)=>{for(const block of owners.get(a))if(block.has(b))return true;return false;};
   const grow=seed=>{
     const block=new Set(seed),waiting=new Map(),steps=[];
     const touch=(target,id)=>{
       const contacts=waiting.get(target);
       if(!contacts){waiting.set(target,[id]);return;}
-      const peer=contacts.find(p=>separatedAxes(graph,p,id) || independent?.([p,id]));
+      const peer=contacts.find(p=>separate(p,id));
       if(peer===undefined){contacts.push(id);return;}
       waiting.delete(target);
       const shared=[peer,id];
@@ -1839,7 +1902,7 @@ function directionClosure(graph,independent) {
     // Store the result once per growth, not a quadratic series of snapshots.
     if(steps.length)joins.push({seed,...steps.pop(),steps,result:[...block]});
     if(block.size===graph.size)return {kind:'finite-fibre-direction-closure',seeds,joins,
-      ...(crosses.length?{crosses}:{}),vertices:[...block].sort((a,b)=>a-b),complete:false};
+      ...(crosses.length?{crosses}:{}),...(loops.length?{loops}:{}),vertices:[...block].sort((a,b)=>a-b),complete:false};
     for(const id of block)owners.get(id).add(block);
   };
   for(const [a,links] of graph)for(const b of links.keys())if(a<b && !covered(a,b)) {
@@ -1856,12 +1919,22 @@ function directionClosure(graph,independent) {
     const start=left.reduce((a,b)=>graph.get(a).size<=graph.get(b).size?a:b);
     if(graph.get(start).size<3)continue;
     const cols=[...graph.get(start).keys()].filter(j=>left.every(i=>graph.get(i).has(j)));
-    if(cols.length<3 || left.length+cols.length===graph.size)continue; // whole crosses use proof G directly
+    if(cols.length<3)continue;
+    // Only an exact bipartition can be deferred to G. A spanning cross
+    // with extra same-side constraints is not the entire graph.
+    if(left.length+cols.length===graph.size && left.every(i=>graph.get(i).size===cols.length) &&
+      cols.every(j=>graph.get(j).size===left.length)) {
+      if(!side)return null;
+      break; // G was inconclusive globally; the open branch may still decide.
+    }
     const seed=[...left,...cols];
     if([...owners.get(v)].some(block=>seed.every(i=>block.has(i))))continue;
     const cross=crossFibre(graph,left,cols);
     if(cross?.dimension!==0)continue;
     crosses.push(cross);const cert=grow(seed);if(cert)return cert;
+  }
+  for(const mode of side?[null,side]:[null])for(const loop of pairLoops(graph,separate,covered,mode)) {
+    loops.push(loop);const cert=grow(loop.pairs[0]);if(cert)return cert;
   }
   return null;
 }
@@ -2196,7 +2269,7 @@ function directionFibres(program, variableTargets=false, shared=false) {
     for(const [id,links] of graph) {
       const peers=[...links.keys()];
       const lift=!directionClique(graph,peers);
-      if(lift && !(peers.length===2 && program.transverse?.(id,...peers)))continue;
+      if(lift && !(peers.length===2 && program.side?.(id,...peers)))continue;
       const dependencies=variableTargets || lift?[]:directionDependencies(program,id,peers);
       // Remove a proved dependent cross family before its independent support.
       // This is graph elimination, not a choice among possible poses.
@@ -2222,7 +2295,7 @@ function directionFibres(program, variableTargets=false, shared=false) {
   const reached=new Set(),cycles=[],networks=[],closures=[],hinges=[],separators=[],unresolved=[],metric=[];
   const account=(part,fibre,allowMetric=true)=>{
     if(!fibre) {
-      const closure=directionClosure(part,program.independent);
+      const closure=directionClosure(part,program);
       if(closure){closures.push(closure);return;}
       const tight=allowMetric && tightDirectionGraph(part);
       if(tight) {
@@ -2340,15 +2413,17 @@ function branchFibres(program,rows,solved) {
     }
     return axes.get(id);
   };
-  const side=(id,a,b)=>dot(cross(axis(a),axis(b)),axis(id));
+  const side=(id,a,b)=>{
+    const t=dot(cross(axis(a),axis(b)),axis(id));return Math.abs(t)>guard?Math.sign(t):0;
+  };
   const identities=[],forest=components(),profiles=new Map();
   for(const [id,links] of program.graph) {
     const peers=[...links.keys()].filter(a=>links.get(a).ticks!==undefined).sort((a,b)=>a-b);
     for(let i=0;i<peers.length;i++)for(let j=i+1;j<peers.length;j++) {
-      const a=peers[i],b=peers[j],t=side(id,a,b);if(Math.abs(t)<=guard)continue;
+      const a=peers[i],b=peers[j],sign=side(id,a,b);if(!sign)continue;
       // Same signed side and same two marked projections imply equality
       // throughout a neighbourhood, even if the two references can move.
-      const sign=Math.sign(t),arc=p=>sign>0?links.get(p).ticks:HALF_TURN-links.get(p).ticks;
+      const arc=p=>sign>0?links.get(p).ticks:HALF_TURN-links.get(p).ticks;
       const key=[a,b,arc(a),arc(b)].join(':'),other=profiles.get(key);
       if(!other)profiles.set(key,{id,sign});
       else if(forest.join(id,other.id))identities.push({lines:pairIds(id,other.id),
@@ -2360,7 +2435,7 @@ function branchFibres(program,rows,solved) {
   if(identities.length)try {
     local=directionRelations([...program.signed.keys()],[...rows,...identities]);
   } catch(error) {if(error.code==='E-CONFLICT')return null;throw error;}
-  local.transverse=(id,a,b)=>Math.abs(side(id,a,b))>guard;
+  local.side=side;
   local.independent=peers=>{
     for(let i=0;i<peers.length;i++)for(let j=i+1;j<peers.length;j++)
       if(norm(cross(axis(peers[i]),axis(peers[j])))>guard)return [peers[i],peers[j]];
