@@ -562,6 +562,10 @@ function directionRelations(ids, equations) {
     assert(!previous || Math.abs(previous.angle-angle)<=TOL,'E-CONFLICT',{reason:'inconsistent-equations',related:row.lines});
     if (previous) { if(!row.derived) redundant.push(row.lines); continue; }
     const edge={lines:pairIds(a.axis,b.axis),angle,value:(a.sign===b.sign?1:-1)*(row.value??cosine(row.angle)),source:row.lines,derived:!!row.derived,input:!row.derived && (!row.source || row.source==='angle')};
+    // Recover the declared unit BEFORE taking a signed complement. A derived
+    // angle (e.g. acos from a distance) cannot certify a grid equality.
+    const arc=Math.round(row.angle/PI*HALF_TURN);
+    if(edge.input && arc/1e6*PI/180===row.angle)edge.ticks=a.sign===b.sign?arc:HALF_TURN-arc;
     graph.get(a.axis).set(b.axis,edge); graph.get(b.axis).set(a.axis,edge);
   }
   return {signed,groups,graph,redundant};
@@ -1092,10 +1096,11 @@ function evaluate(model, continuity, targets, prefer) {
     solved.sphere={program,...spheres};
     for (const e of solved.values()) if (e.n.id) {
       const incident=program.equations.filter(r=>r.lines.includes(e.n.id)).map(r=>({base:r.lines.find(id=>id!==e.n.id),angle:r.angle}));
-      const refs=incident.map(r=>[X,Y,local(solved.get(e.n.parent).f,spheres.directions.get(r.base))]);
-      // A signed parallel row already fixes this conditional direction. Do not
-      // re-intersect its singleton against rounded render axes.
-      e.localDof=incident.some(r=>r.angle===0 || r.angle===PI)?0:angularSpace({...e.n,a:param(0)},incident,refs,true).dof;
+      // Conditional handle only: acceptance has already verified this point.
+      // Re-intersecting rounded planes here can reject a valid tangent contact.
+      const axes=incident.map(r=>local(solved.get(e.n.parent).f,spheres.directions.get(r.base)));
+      e.localDof=!incident.length?2:incident.some(r=>pole(r.angle)) ||
+        axes.some(axis=>norm(cross(axes[0],axis))>ANGLE)?0:1;
       e.related=incident.length>0;
     }
   }
@@ -1735,7 +1740,7 @@ function directionBlocks(graph,first=graph.keys().next().value) {
 // A nonpolar triangle is the first certified finite-fibre block. Two certified
 // blocks can merge only across a shared nonpolar direction edge. The closure
 // uses graph incidence only; it never treats an unproved seed as a rigid body.
-function directionClosure(graph) {
+function directionClosure(graph,independent) {
   const ids=[...graph.keys()],edges=[],seeds=[],joins=[];
   for(const [a,links] of graph)for(const b of links.keys())if(a<b)edges.push([a,b]);
   // A nonpolar triangle fixes its three unit directions up to a finite set
@@ -1762,6 +1767,13 @@ function directionClosure(graph) {
       joins.push({left:[...left].sort((a,b)=>a-b),right:[...right].sort((a,b)=>a-b),
         shared,result:[...merged].sort((a,b)=>a-b)});
       blocks.splice(j,1); blocks.splice(i,1,merged); changed=true; break outer;
+    }
+    // Local extension: a rigid pair need not have a direct annotation.
+    if(!changed && independent)for(const block of blocks)for(const id of ids)if(!block.has(id)) {
+      const peers=[...graph.get(id).keys()].filter(p=>block.has(p));
+      if(peers.length<2)continue;
+      const pair=independent(peers);
+      if(pair){block.add(id);joins.push({axis:id,shared:pair});changed=true;}
     }
   }
   const result=blocks.find(block=>ids.every(id=>block.has(id)));
@@ -1790,51 +1802,25 @@ function frameRelations(doc) {
   return rows;
 }
 
-// A sphere triangle with sides x,a,y exists iff
-// |x-a| <= y <= min(x+a,2*pi-x-a). Project x in [l,h] exactly:
-// y in [max(0,l-a,a-h), min(pi,h+a,2*pi-l-a)]. One forward
-// pass and one inverse pass solve a whole cycle, not a pose/sign search.
-function sphereSpan([l,h],[a,b]) {
-  return [Math.max(0,l-b,a-h),Math.min(PI,h+b,TAU-l-a)];
-}
-function cycleFibre(graph) {
-  if(graph.size<4)return null;
-  const start=graph.keys().next().value,vertices=[];
-  let id=start,previous=null,range=[0,0],closing;
-  do {
-    vertices.push(id);
-    const links=graph.get(id),next=[...links.keys()].find(k=>k!==previous);
-    closing=links.get(next).angle;previous=id;id=next;
-    if(id!==start)range=sphereSpan(range,[closing,closing]);
-  } while(id!==start);
-  const [low,high]=range,margin=64*Number.EPSILON*PI*vertices.length;
-  if(closing>low+margin && closing<high-margin)return {vertices,range,closing,dimension:vertices.length-3};
-  // An odd number of supplemented edges lifts the ring to a path from u
-  // to -u. Pick the shorter arcs, correcting parity at the least cost. A
-  // path of length pi MUST be one geodesic: no shape parameter survives.
-  // Only use exact round-tripping UI labels here, never a tolerance snap
-  // or a rounded angle inferred from lengths. Keep off-grid cases unknown.
-  const half=180e6;
-  let cost=0,odd=false,penalty=half;
-  for(const [i,a] of vertices.entries()) {
-    const row=graph.get(a).get(vertices[(i+1)%vertices.length]);
-    const arc=Math.round(row.angle/PI*half);
-    if(row.derived || arc/1e6*PI/180!==row.angle)return null;
-    if(2*arc>half)odd=!odd;
-    cost+=Math.min(arc,half-arc);penalty=Math.min(penalty,Math.abs(half-2*arc));
-    if(cost>half)return null;
-  }
-  return cost+(odd?0:penalty)===half?{vertices,dimension:0,boundary:'shortest-semicircle'}:null;
+// Sphere triangle projection, in radians for placement or integer millionths
+// of a degree for exact boundary proofs. All intermediate ticks fit in 2H.
+const HALF_TURN=180e6;
+function sphereSpan([l,h],[a,b],half=PI) {
+  return [Math.max(0,l-b,a-h),Math.min(half,h+b,2*half-l-a)];
 }
 // Eliminate a vertex with at most two boundary directions. Its entire
 // feasible boundary relation is ONE angular interval, so series projection
 // and parallel intersection lose no information. This is complete for free
 // direction graphs of treewidth <=2; higher-width cores return null.
 function sphereNetwork(graph,root,proof=false) {
+  const grid=proof && [...graph.values()].every(links=>[...links.values()].every(r=>r.ticks!==undefined));
+  const half=grid?HALF_TURN:PI;
   const live=new Map(),steps=[],related=[...graph.keys()];
   for(const [id,links] of graph) {
     if([...links.values()].some(row=>!finite(row.angle) || row.parameter!==undefined))return null;
-    live.set(id,new Map([...links].map(([peer,row])=>[peer,[row.angle,row.angle]])));
+    live.set(id,new Map([...links].map(([peer,row])=>{
+      const a=grid?row.ticks:row.angle;return [peer,[a,a]];
+    })));
   }
   const queue=related.filter(id=>id!==root && live.get(id).size<=2);
   if(live.size===1)queue.push(root);
@@ -1843,7 +1829,7 @@ function sphereNetwork(graph,root,proof=false) {
     const peers=[...links.keys()],spans=[...links.values()];
     steps.push({id,peers,spans});
     if(peers.length===2) {
-      const [a,b]=peers,projected=sphereSpan(...spans),old=live.get(a).get(b)??[0,PI];
+      const [a,b]=peers,projected=sphereSpan(...spans,half),old=live.get(a).get(b)??[0,half];
       const l=Math.max(old[0],projected[0]),h=Math.min(old[1],projected[1]);
       if(proof && l>h)return null;
       assert(l<=h+TOL,'E-CONFLICT',{reason:'spherical-network-closure',related,available:old,required:projected});
@@ -1854,42 +1840,42 @@ function sphereNetwork(graph,root,proof=false) {
     for(const peer of peers) {live.get(peer).delete(id);if(peer!==root && live.get(peer).size<=2)queue.push(peer);}
     if(live.size===1 && live.has(root))queue.push(root);
   }
-  return live.size?null:steps.reverse();
+  if(live.size)return null;
+  steps.reverse();return proof?{steps,half}:steps;
 }
-// For a biconnected width-two block the elimination triangulates the graph.
-// One scalar per missing diagonal: strict triangle inequalities give an open
-// set in exactly those scalars. At a pole a diagonal loses its scalar but
-// may regain a twist for EACH join across it. Guard multiple joins unless
-// the interval itself excludes both poles. No sampled pose enters the proof.
+// See Poge3D_相对刚性证明.md. A missing diagonal is fixed iff its GLOBAL
+// interval is a singleton. Any variable diagonal proves motion even at a
+// pole (rotate one attached branch); only the exact count may be ambiguous.
 function networkFibre(graph,root) {
   const plan=sphereNetwork(graph,root,true);if(!plan)return null;
-  const edges=new Map(),diagonals=[],margin=64*Number.EPSILON*PI*graph.size;
-  for(const [i,{id,peers,spans}] of plan.entries()) {
+  const {steps,half}=plan,margin=half===PI?64*Number.EPSILON*PI*graph.size:0;
+  const edges=new Map(),diagonals=[],locked=[],polarJoins=[];
+  for(const [i,{id,peers,spans}] of steps.entries()) {
     if(peers.length!==Math.min(i,2))return null;
     const base=i>=2?edges.get(angleKey(peers)):null;
     if(base) {
-      const [lo,hi]=sphereSpan(...spans);
-      // An original base is a prescribed angle, not an open interval.
-      if(base.fixed && !(base.l>lo+margin && base.l<hi-margin))return null;
-      if(++base.faces>2 && (base.l<=margin || base.h>=PI-margin))return null;
+      if(margin && base.fixed) {
+        const [lo,hi]=sphereSpan(...spans);
+        if(!(base.l>lo+margin && base.l<hi-margin))return null;
+      }
+      if(++base.faces===3 && !base.fixed && (base.l<=margin || base.h>=half-margin))
+        polarJoins.push(pairIds(...peers));
     }
     for(const [j,peer] of peers.entries()) {
-      const fixed=graph.get(id).has(peer);
       let [l,h]=spans[j];
-      if(!fixed) {
-        // The forward interval sees only descendants. Intersect the parent
-        // projection too: pole admission must not depend on the DFS root.
+      if(!graph.get(id).has(peer)) {
         if(base) {
-          const [lo,hi]=sphereSpan([base.l,base.h],spans[1-j]);
+          const [lo,hi]=sphereSpan([base.l,base.h],spans[1-j],half);
           l=Math.max(l,lo);h=Math.min(h,hi);
         }
-        if(h-l<=margin)return null;
-        diagonals.push(pairIds(id,peer));
+        if(h<l || margin && h-l<=margin)return null;
+        (h===l?locked:diagonals).push(pairIds(id,peer));
       }
-      edges.set(angleKey([id,peer]),{l,h,fixed,faces:i===1?0:1});
+      edges.set(angleKey([id,peer]),{l,h,fixed:l===h,faces:i===1?0:1});
     }
   }
-  return {vertices:[...graph.keys()],diagonals,dimension:diagonals.length};
+  return {vertices:[...graph.keys()],diagonals,dimension:polarJoins.length?null:diagonals.length,
+    ...(locked.length?{locked}:{}),...(polarJoins.length?{polarJoins}:{})};
 }
 function realizeSphereNetwork(plan,hint,fallback) {
   const directions=new Map();
@@ -1968,13 +1954,18 @@ function directionFibres(program, variableTargets=false, shared=false) {
     dimensions+=3;
     if(part.size===2)continue;
     const simple=[...part.values()].every(links=>links.size===2);
-    const fibre=simple?cycleFibre(part):networkFibre(part,root);
-    if(fibre){dimensions+=fibre.dimension;(simple?cycles:networks).push(fibre);continue;}
-    const closure=directionClosure(part);if(!closure)return null;
+    const fibre=networkFibre(part,root);
+    if(fibre) {
+      if(simple && fibre.dimension===0)fibre.boundary='shortest-semicircle';
+      if(fibre.dimension!==null)dimensions+=fibre.dimension;
+      (simple?cycles:networks).push(fibre);continue;
+    }
+    const closure=directionClosure(part,program.independent);if(!closure)return null;
     closures.push(closure);
   }
   const orbit=ids.length>1?3:ids.length?2:0;
-  return {kind:'spherical-fibre-certificate',dimension:Math.max(0,dimensions-orbit),
+  const dimension=networks.some(n=>n.dimension===null)?null:Math.max(0,dimensions-orbit);
+  return {kind:'spherical-fibre-certificate',dimension,
     rotationOrbit:orbit,parameterRegular,steps,redundant,...(cycles.length?{cycles}:{}),
     ...(closures.length?{closures}:{}),...(hinges.length?{hinges}:{}),...(networks.length?{networks}:{}),
     vertices:ids,domain:'relation-labelled-spherical-fibres'};
@@ -2033,9 +2024,47 @@ function convexMetricBranch(doc,compiled,solved) {
   return faces===2*count-4?{kind:'strict-convex-metric-shell',vertexCount:count,faces,domain:'current-open-branch'}:null;
 }
 
-// Structural proof is a relation-only query. Placement is attached by the
-// caller AFTER this result and cannot supply freedom, redundancy or uniqueness.
-function relativeDefinition(doc, compiled) {
+// A side sign selects a local sheet, never a new global equation. Only use
+// solved parent transforms: translations, seedFrame and view cancel entirely.
+function branchFibres(program,rows,solved) {
+  const axes=new Map(),guard=8*Math.sqrt(TOL);
+  const axis=id=>{
+    if(!axes.has(id)) {
+      let v=Z;
+      for(let e=solved.get(id);e.n.id;e=solved.get(e.n.parent))v=world(e.localFrame,v);
+      axes.set(id,v);
+    }
+    return axes.get(id);
+  };
+  const identities=[],forest=components(),profiles=new Map();
+  for(const [id,links] of program.graph) {
+    const peers=[...links.keys()].filter(a=>links.get(a).ticks!==undefined).sort((a,b)=>a-b);
+    for(let i=0;i<peers.length;i++)for(let j=i+1;j<peers.length;j++) {
+      const a=peers[i],b=peers[j],t=dot(cross(axis(a),axis(b)),axis(id));if(Math.abs(t)<=guard)continue;
+      // Same signed side and same two marked projections imply equality
+      // throughout a neighbourhood, even if the two references can move.
+      const sign=Math.sign(t),arc=p=>sign>0?links.get(p).ticks:HALF_TURN-links.get(p).ticks;
+      const key=[a,b,arc(a),arc(b)].join(':'),other=profiles.get(key);
+      if(!other)profiles.set(key,{id,sign});
+      else if(forest.join(id,other.id))identities.push({lines:pairIds(id,other.id),
+        angle:sign===other.sign?0:PI,derived:true,references:[a,b]});
+    }
+  }
+  // Never turn a failed inference on rounded data into a model conflict.
+  let local={...program};
+  if(identities.length)try {
+    local=directionRelations([...program.signed.keys()],[...rows,...identities]);
+  } catch(error) {if(error.code==='E-CONFLICT')return null;throw error;}
+  local.independent=peers=>{
+    for(let i=0;i<peers.length;i++)for(let j=i+1;j<peers.length;j++)
+      if(norm(cross(axis(peers[i]),axis(peers[j])))>guard)return [peers[i],peers[j]];
+  };
+  const cert=directionFibres(local);
+  if(cert?.dimension==null)return null;
+  cert.branch={domain:'current-open-branch',identities};return cert;
+}
+
+function relativeDefinition(doc, compiled, solved) {
   const bones=doc.nodes.filter(n=>n.id),refs=new Map([[0,{path:[]}]]);
   for(const n of bones)refs.set(n.id,{path:[...refs.get(n.parent).path,n.name]});
   const lengthInfo=relationLengths(doc,compiled,refs),lengthDof=lengthInfo.dof;
@@ -2044,7 +2073,7 @@ function relativeDefinition(doc, compiled) {
   const floating=new Set(compiled.freeAngles.flatMap(g=>g.terms.map(t=>angleKey(t.lines))));
   const rows=compiled.rows.filter(r=>!r.provisional && !floating.has(angleKey(r.lines)));
   const meridians=bones.filter(n=>n.b.kind==='dim'),gauge=clockGauge(doc);
-  let angularDof=null,proof='relative-domain-not-certified',certificate;
+  let angularDof=null,proof='relative-domain-not-certified',certificate,mobile=false;
   if(!bones.length)angularDof=0;
   else if((certificate=frameTreeFibres(doc))) {
     angularDof=certificate.dimension;proof='intrinsic-frame-tree';
@@ -2082,35 +2111,40 @@ function relativeDefinition(doc, compiled) {
         shared=reached.size===bones.length;
       }
       certificate=family && directionFibres(family,!!variable,shared);
+      if(certificate?.dimension==null && !variable && invariant && !meridians.length)
+        certificate=branchFibres(program,shapeRows,solved)??certificate;
       if(certificate) {
-        angularDof=certificate.dimension+compiled.freeAngles.length;proof='intrinsic-spherical-fibres';
+        mobile=certificate.dimension===null;
+        if(!mobile)angularDof=certificate.dimension+compiled.freeAngles.length;
+        proof='intrinsic-spherical-fibres';
       }
     }
-    if(angularDof===null && !variable) {
-      certificate=directionFibres(program)??directionClosure(program.graph);
+    if(angularDof===null && !mobile && !variable) {
+      // The unrestricted family above has already tested this same graph.
+      certificate=(!exact || compiled.finiteAngles.size?directionFibres(program):null)??directionClosure(program.graph);
       if(certificate && (certificate.dimension===0 || certificate.kind==='finite-fibre-direction-closure')) {
         angularDof=0;proof='intrinsic-gram-rigidity';
       }
     }
     // Legacy root latitude relations share one abstract carrier axis, not the
     // rendering Z direction. Forgetting that auxiliary axis projects its fibre.
-    if(angularDof===null && !variable && !meridians.length && rows.some(r=>r.lines.includes(0))) {
+    if(angularDof===null && !mobile && !variable && !meridians.length && rows.some(r=>r.lines.includes(0))) {
       const carrier=directionRelations([0,...bones.map(n=>n.id)],[...rows,...frameRelations(doc)]);
       const axis=carrier.signed.get(0).axis,physical=carrier.groups.get(axis).some(id=>id>0);
       const neighbours=carrier.graph.get(axis).size,projection=physical?0:Math.max(0,2-neighbours);
       certificate=directionFibres(carrier);
-      if(certificate){angularDof=Math.max(0,certificate.dimension-projection);proof='intrinsic-carrier-projection';}
+      if(certificate?.dimension!=null){angularDof=Math.max(0,certificate.dimension-projection);proof='intrinsic-carrier-projection';}
     }
     for(const ids of program.redundant) redundant.push({reason:'implied-angle',refs:ids.map(id=>refs.get(id))});
   }
   for(const {lines,...item} of certificate?.redundant??[])redundant.push({...item,refs:lines.map(id=>refs.get(id))});
-  const issues=angularDof===null?[{reason:proof,refs:bones.map(n=>refs.get(n.id))}]:[];
+  const issues=angularDof===null?[{reason:mobile?'polar-join-dimension':proof,refs:bones.map(n=>refs.get(n.id))}]:[];
   const dof=angularDof===null?null:lengthDof+angularDof;
-  const mobility=dof===0?'full':dof>0 || lengthDof>0?'under':'undetermined';
+  const mobility=dof===0?'full':mobile || dof>0 || lengthDof>0?'under':'undetermined';
   const state=!bones.length?'empty':redundant.length?'over':mobility;
-  const unique=dof===0 && (bones.length<=2 || certificate?.kind==='relative-frame-tree' || certificate?.vertices?.length===1);
-  const solution={existence:'satisfied',consistency:'consistent',uniqueness:unique?'unique':dof>0?'multiple':'undetermined',
-    cardinality:unique?'one':dof===null?'undetermined':dof>0?'continuous':'finite',proof,
+  const unique=dof===0 && !certificate?.branch && (bones.length<=2 || certificate?.kind==='relative-frame-tree' || certificate?.vertices?.length===1);
+  const solution={existence:'satisfied',consistency:'consistent',uniqueness:unique?'unique':mobile || dof>0?'multiple':'undetermined',
+    cardinality:unique?'one':mobile || dof>0?'continuous':dof===0 && !certificate?.branch?'finite':'undetermined',proof,
     equivalence:'common-rigid-motion',...(certificate?{certificate}:{})};
   return {state,mobility,dof,lengthDof,angularDof,redundant,issues,solution,equation:'consistent',scope:'relative-structure'};
 }
@@ -2244,7 +2278,7 @@ function createWorkbench(initial) {
       if(analysis.result.redundant.length) analysis.result.state='over';
       analysis.result.solution=solutionCertificate(doc,solved,analysis.result);
       analysis.result.equation='consistent'; // only verified accepted models reach this query
-      analysis.result={...relativeDefinition(doc,solved.compiled),placement:analysis.result};
+      analysis.result={...relativeDefinition(doc,solved.compiled,solved),placement:analysis.result};
       if(solved.compiled.couplings.length) {
         // Unreduced equations restrict a verified feasible set. They cannot
         // restore mobility to a subset already certified rigid. A positive

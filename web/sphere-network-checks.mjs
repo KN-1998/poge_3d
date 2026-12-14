@@ -122,10 +122,17 @@ test('[Sphere blocks/multiple joins] a folded separator is not silently counted 
   const {f,lines}=bipartite(5);
   // All five rays can rotate independently around coincident hub directions.
   // An interior-only count of one would miss this higher dimensional stratum.
-  assert.equal(f.ok('model.definition').dof,null);
+  const flexible=()=>{
+    const d=expectDefinition(f,{dof:4});assert.equal(d.angularDof,4);
+    assert.equal(d.mobility,'under');assert.equal(d.solution.cardinality,'continuous');
+    assert.ok(d.solution.certificate.branch.identities.length);
+    const summary=f.api.agent.inspect().state.definition;
+    assert.equal(summary.mobility,'under');assert.equal(summary.dof,4);assert.equal(summary.state,'under');
+  };
+  flexible();
   f.ok('dim.setAngle',lines[0],lines[2],Math.PI/3);
   expectDefinition(f,{dof:1});
-  f.ok('history.undo');assert.equal(f.ok('model.definition').dof,null);
+  f.ok('history.undo');flexible();
 });
 test('[Sphere blocks/mixed chain] separated polygon, shared edge and rigid block compose once',()=>{
   const edges=[...left,[1,4],[4,5],[5,0],...loop([4,6,7,8]),...wheel(8,[9,10,11,12])];
@@ -351,4 +358,71 @@ test('[Sphere network/signed-extension] incremental 5-to-6 and single submit hav
   assert.deepEqual(f.ok('model.normalForm'),g.ok('model.normalForm'));
   assert.equal(f.ok('model.definition').dof,0);
   for(const pair of angles) near(pairCosine(f,...pair),1/Math.sqrt(5));
+});
+const cases=[[[0,2,30],[1,2,30],[0,3,90],[1,3,30],[0,4,60],[1,4,60]],[[0,1,90],[0,2,30],[2,3,30],[3,1,30],[0,4,60],[4,5,60],[5,1,60]]];
+for(const [index,edges] of cases.entries())test('[Sphere proof/'+index+'] tight projection and independent continuations through the same separator',()=>{
+  for(const reverse of [false,true]) {
+    const f=fixture(),ids=Array.from({length:5+index},(_,i)=>i);
+    if(reverse)ids.reverse();
+    const lines=star(f,ids.map(i=>[Math.cos(i*.77),Math.sin(i*.77),.35])),bone=i=>lines[ids.indexOf(i)];
+    for(const [a,b,t] of reverse?[...edges].reverse():edges)f.ok('dim.setAngle',bone(a),bone(b),t*Math.PI/180);
+    const d=expectDefinition(f,{dof:index});
+    assert.equal(d.solution.certificate.networks[0].dimension,index);
+    assert.equal(f.api.snapshot().points.slice(1).every(p=>p.fixed),!index);
+    const saved=f.ok('file.save'),g=fixture();g.ok('file.open',saved);expectDefinition(g,{dof:index});
+    if(!index){
+      g.ok('dim.setAngle',bone(0),bone(3),89.999999*Math.PI/180);expectDefinition(g,{dof:1});
+      g.ok('history.undo');expectDefinition(g,{dof:0});
+      g.reject('E-CONFLICT','dim.setAngle',bone(0),bone(3),91*Math.PI/180);
+    }
+  }
+});
+
+// A subdivided K4: identical labels and even the same fifth ray, yet the
+// local dimension depends on which side of the first pair B occupies.
+test('[Sphere branch] same equations, isolated and moving assemblies',()=>{
+  for(const reversed of [false,true]) {
+    let normal;
+    for(const side of [1,-1]) {
+      const f=fixture(),q=Math.SQRT1_2,v=[[1,0,0],[0,1,0],[.5,.5,q],[.5,.5,side*q],[q,-q,0]];
+      const ids=reversed?[4,3,2,1,0]:[0,1,2,3,4],lines=star(f,ids.map(i=>v[i].map(x=>x*(i+1))));
+      const line=i=>lines[ids.indexOf(i)],dof=side===1?1:0;
+      const rows=[[0,1,90],[0,2,60],[1,2,60],[0,3,60],[1,3,60],[2,4,90],[3,4,90]];
+      const A=f.api.agent;A.describe({actions:['dim.setAngle']});const before=A.inspect();
+      const steps=(reversed?rows.toReversed():rows).map(([a,b,t])=>({action:'dim.setAngle',args:[line(a),line(b),t*Math.PI/180]}));
+      assert.ok(A.preview(steps).ok);assert.equal(A.inspect().revision,before.revision);
+      assert.ok(A.apply(steps,{ifRevision:before.revision}).ok);assert.equal(A.inspect().state.definition.dof,dof);
+      near(pairCosine(f,line(2),line(3)),dof);const d=expectDefinition(f,{dof});
+      if(!dof)assert.equal(d.solution.cardinality,'undetermined');
+      assert.equal(f.api.snapshot().points.slice(1).every(p=>p.fixed),!dof);
+      const form=f.ok('model.normalForm');if(normal)assert.deepEqual(form,normal);normal=form;
+      const g=fixture();g.ok('file.open',f.ok('file.save'));expectDefinition(g,{dof});
+      f.ok('history.undo');f.ok('history.redo');expectDefinition(f,{dof});
+    }
+  }
+});
+test('[Sphere branch] open and intersecting strata of the same orthogonal network',()=>{
+  for(const open of [true,false]) {
+    const f=fixture(),lines=star(f,[[1,0,0],open?[0,2,0]:[-2,0,0],[0,0,3],[0,0,-4],[0,0,5],[0,0,6]]);
+    for(const a of lines.slice(0,2))for(const b of lines.slice(2))f.ok('rel.perpendicular',a,b);
+    const d=f.ok('model.definition');assert.equal(d.mobility,'under');assert.equal(d.dof,open?1:null);
+    assert.equal(d.solution.cardinality,'continuous');
+    if(!open)assert.ok(d.solution.certificate.networks[0].polarJoins.length);
+  }
+});
+
+test('[Sphere branch] opposite signs and three independent tips on different parent chains',()=>{
+  for(const side of [1,-1]) {
+    const f=fixture(),q=Math.SQRT1_2,lines=star(f,[[1,0,0],[0,2,0],[1.5,1.5,3*q],[-2,-2,-4*side*q]]);
+    const rows=[[0,1,90],[0,2,60],[1,2,60],[0,3,120],[1,3,120]];
+    for(let i=0;i<3;i++) {
+      const p=lines[i%2][1],r=5+i,end=[r*q+(i%2?0:1),-r*q+(i%2?2:0),0];
+      const tip=[p,f.ok('draw.extend',p,end)];lines.push(tip);f.ok('dim.setLength',tip,r);
+      rows.push([2,i+4,90],[3,i+4,90]);
+    }
+    for(const [i,j,t] of rows)f.ok('dim.setAngle',lines[i],lines[j],t*Math.PI/180);
+    const dof=side===1?3:0,original=f.ok('file.save');expectDefinition(f,{dof});
+    assert.equal(f.ok('file.save'),original);const g=fixture();g.ok('file.open',original);expectDefinition(g,{dof});
+    near(pairCosine(g,lines[2],lines[3]),side===1?-1:0);
+  }
 });
