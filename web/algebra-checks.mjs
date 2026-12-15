@@ -143,9 +143,9 @@ test('[algebra/positive cycle] same graph and angles do not prove a negative cir
   f.ok('history.undo');assert.equal(radius(f),null);
 });
 
-test('[algebra/circuit] strict odd circuits lock a pendant radius; even circuits admit distinct continuous witnesses',()=>{
+test('[algebra/circuit] a signed lock reaches the pendant; inverse paths admit continuous witnesses',()=>{
   for(const n of [4,5,7])for(const scale of [.125,16]) {
-    const f=fixture(),r=scale===16?2:3,s=(r+Math.sqrt(52-3*r*r))/2;
+    const f=fixture(),r=3,s=(r+Math.sqrt(52-3*r*r))/2;
     const a=Math.acos((1+Math.cos(2*Math.PI/n))/2), radii=Array.from({length:n},(_,i)=>scale*(n===4?(i%2?s:r):3+i/10));
     const ls=star(f,radii.map((v,i)=>[Math.cos(2*Math.PI*i/n),Math.sin(2*Math.PI*i/n),1].map(x=>v*x/Math.SQRT2)),{lengths:false});
     const tail=[O,f.ok('draw.extend',O,[0,0,-scale])];f.ok('dim.setAngle',ls[0],tail,3*Math.PI/4);
@@ -155,11 +155,65 @@ test('[algebra/circuit] strict odd circuits lock a pendant radius; even circuits
       const j=(i+1)%n,x=radii[i],y=radii[j];
       dist(f,ls[i],ls[j],n===4?scale*Math.sqrt(13):Math.sqrt(x*x+y*y-2*x*y*Math.cos(a)));
     }
-    assert.equal(radius(f),n===4?null:0);
-    if(n===4)assert.notEqual(f.ok('model.definition').mobility,'full');
+    assert.equal(radius(f),n===4?1:0);
     f.ok('history.undo');assert.equal(radius(f),1);
-    f.ok('history.redo');assert.equal(radius(f),n===4?null:0);
+    f.ok('history.redo');assert.equal(radius(f),n===4?1:0);
+    if(n===4) {
+      assert.equal(f.ok('model.normalForm').radial.blocks[0].proof,'local-path-identity');
+      assert.equal(f.ok('model.definition').mobility,'under');
+      const p=points(f)[1];
+      for(const t of [2.5,2,3.1]) {
+        f.ok('edit.move',[ls[0][1]],p.map(x=>x*t/r),{scope:'follow'});
+        const {lengths}=geometry(f.api),u=(t+Math.sqrt(52-3*t*t))/2;
+        // Opposite radii need not be equal. The two roots sum to u; the
+        // undriven radius was above the projection u/2 and stays there.
+        [t,u,Math.max(t,u-t),u].forEach((v,i)=>near(lengths.get(i+1),v*scale));
+        assert.ok(lengths.get(3)>lengths.get(2)/2);
+        const tail=lengths.get(5)/scale;near(t*t+tail*tail+Math.SQRT2*t*tail,10+3*Math.SQRT2);
+        assert.equal(radius(f),1);
+      }
+    }
   }
+});
+
+test('[algebra/transport] a mixed inverse path through right angles survives reversal and reload',()=>{
+  for(const reverse of [true,false]) {
+    const f=fixture(),ls=star(f,[[0,0,3],[0,Math.sqrt(12),2],[0,5,0],[6,0,0],[0,-5,0],[0,-Math.sqrt(12),2]],{lengths:false});
+    const angles=[3,6,2,2,6,3],ds=[13,41-20*Math.sqrt(3),61,61,41-20*Math.sqrt(3),13];
+    for(let i=0;i<6;i++)f.ok('dim.setAngle',ls[i],ls[(i+1)%6],Math.PI/angles[i]);
+    for(let j=0;j<6;j++){const i=reverse?5-j:j;dist(f,ls[i],ls[(i+1)%6],Math.sqrt(ds[i]));}
+    const saved=f.ok('file.save');f.ok('file.open',saved);assert.equal(radius(f),1);
+    assert.equal(f.ok('model.normalForm').radial.blocks[0].proof,'local-path-identity');
+    f.ok('edit.move',[ls[3][1]],[6.01,0,0],{scope:'follow'});
+    const {lengths:r}=geometry(f.api);near(r.get(4),6.01);near(r.get(3),r.get(5));near(r.get(2),r.get(6));
+    near(r.get(3)**2+6.01**2,61);assert.equal(radius(f),1);
+  }
+});
+
+test('[algebra/transport-network] independent return paths share one parameter in either constraint order',()=>{
+  for(const reverse of [false,true]) {
+    const f=fixture(),angles=[50,60,75,105].map(a=>a*Math.PI/180),rs=[3.5,4,4.5,5];
+    const [a,b,...arms]=star(f,[[3,0,0],[0,3,0],...angles.map((theta,i)=>{
+      const c=Math.cos(theta);return [c,c,Math.sqrt(1-2*c*c)].map(x=>x*rs[i]);
+    })],{lengths:false});
+    const ds=angles.map((theta,i)=>Math.sqrt(9+rs[i]**2-6*rs[i]*Math.cos(theta)));
+    const pairs=arms.flatMap((arm,i)=>[a,b].map(end=>({arm,i,end})));if(reverse)pairs.reverse();
+    for(const {arm,i,end} of pairs)f.ok('dim.setAngle',end,arm,angles[i]);
+    for(const {arm,i,end} of pairs)dist(f,end,arm,ds[i]);
+    assert.equal(radius(f),1);assert.equal(f.ok('model.normalForm').radial.blocks[0].proof,'local-path-identity');
+    const r=3.05;f.ok('edit.move',[b[1]],[0,r,0],{scope:'follow'});
+    const {lengths}=geometry(f.api);near(lengths.get(1),r);near(lengths.get(2),r);
+    angles.forEach((theta,i)=>near(lengths.get(3+i),r*Math.cos(theta)+Math.sqrt(ds[i]**2-(r*Math.sin(theta))**2)));
+    assert.equal(radius(f),1);
+  }
+});
+
+test('[algebra/transport-guard] a balanced loop with different maps is not a motion certificate',()=>{
+  const f=fixture(),rs=[3,3.25,3.5,3.75];
+  const ls=star(f,rs.map((r,i)=>[Math.cos(i*Math.PI/2),Math.sin(i*Math.PI/2),1].map(x=>r*x/Math.SQRT2)),{lengths:false});
+  for(let i=0;i<4;i++)f.ok('dim.setAngle',ls[i],ls[(i+1)%4],Math.PI/3);
+  for(let i=0;i<4;i++){const j=(i+1)%4,x=rs[i],y=rs[j];dist(f,ls[i],ls[j],Math.sqrt(x*x+y*y-x*y));}
+  assert.equal(radius(f),null);
 });
 
 test('[algebra/chord-driver] either endpoint at 37 degrees drives the same equation in either construction order',()=>{

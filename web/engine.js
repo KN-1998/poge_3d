@@ -1590,7 +1590,7 @@ function squaredLengthSpace(doc, lengths, prefer, previous) {
       assert(coefficient>0,'E-CONFLICT',{reason:'positive-distance-on-equal-parallel-rays',related:row.points});
       if(!pins.has(a)) pins.set(a,[]); pins.get(a).push(value/coefficient);
     } else {
-      const edge={a,b,value}; graph.get(a).push(edge); graph.get(b).push(edge);
+      const edge={a,b,value,angle,d:row.value}; graph.get(a).push(edge); graph.get(b).push(edge);
     }
   }
   const visited=new Set(), blocks=[], redundant=[]; let dof=0;
@@ -1647,8 +1647,14 @@ function squaredLengthSpace(doc, lengths, prefer, previous) {
       expressions:[...values].sort((a,b)=>a[0]-b[0]).map(([id,v])=>({variable:id,...v})),excess});
   }
   const program={kind:'signed-affine-squared-lengths',dof,covered,redundant,blocks};
-  if(chords.length) linkRadialBlocks(program,chords,classes,lengths,previous,new Set(residualPaths.flatMap(ids=>ids.map(id=>owner.get(id)))));
+  if(chords.length) linkRadialBlocks(program,chords,graph,classes,lengths,previous,new Set(residualPaths.flatMap(ids=>ids.map(id=>owner.get(id)))));
   lengths.radial=program; return program;
+}
+
+function radialSides(r,s,angle) {
+  const c=cosine(angle),x=r-c*s,y=s-c*r;
+  if(Math.min(Math.abs(x),Math.abs(y))<=branchGuard*Math.max(r,s))return null;
+  return [Math.sign(x),Math.sign(y)];
 }
 
 // Compare two actual solutions of a chord: (r+r'-c(s+s'))Δr +
@@ -1657,26 +1663,48 @@ function squaredLengthSpace(doc, lengths, prefer, previous) {
 function radialSignLock(edges,parts,radius) {
   const parity=components();
   for(const {a,b,angle} of edges) {
-    const r=radius(a),s=radius(b),c=cosine(angle),x=r-c*s,y=s-c*r;
-    if(Math.min(Math.abs(x),Math.abs(y))<=branchGuard*Math.max(r,s))continue;
+    const sides=radialSides(radius(a),radius(b),angle);if(!sides)continue;
     const u=parts.get(a),v=parts.get(b),i=u.block.variables[0],j=v.block.variables[0];
-    const sign=-Math.sign(x)*Math.sign(y)*u.sign*v.sign;
+    const sign=-sides[0]*sides[1]*u.sign*v.sign;
     parity.join(i,sign*j);parity.join(-i,-sign*j);
     if(parity.find(i)===parity.find(-i))return true;
   }
   return false;
 }
 
+// On a strict side, a chord is an invertible map between open intervals.
+// Intern reduced words, installing the reverse step at the same time. Equal
+// words prove equal maps; differing words do NOT prove different maps.
+function radialIdentity(edges,graph,radius) {
+  const links=new Map(), words=new Map([[edges.values().next().value.a,0]]), steps=[new Map()];
+  for(const e of edges)for(const id of [e.a,e.b]) {
+    if(!links.has(id))links.set(id,[]);links.get(id).push(e);
+  }
+  // Include the original right-angle rows, not rounded block offsets.
+  for(const [a,u] of words)for(const e of [...graph.get(a),...(links.get(a)??[])]) {
+    const b=e.a===a?e.b:e.a, r=radius(a), s=radius(b), sides=radialSides(r,s,e.angle);
+    if(!sides || r<=EPS || s<=EPS)return false;
+    const [x,y]=sides, key=e.angle+':'+e.d+':', label=key+x+':'+y;
+    let v=steps[u].get(label);
+    if(v===undefined) {
+      v=steps.length;steps[u].set(label,v);steps.push(new Map([[key+y+':'+x,u]]));
+    }
+    if(words.has(b) && words.get(b)!==v)return false;
+    words.set(b,v);
+  }
+  return true;
+}
+
 // Contracted blocks expose one signed-affine parameter each. In a rooted
 // tree a strict chord lifts it analytically, not by searching assemblies.
 // Keep each whole substitution local until every positive interval checks.
-function linkRadialBlocks(program,chords,classes,lengths,previous,external) {
+function linkRadialBlocks(program,chords,graph,classes,lengths,previous,external) {
   const parts=new Map(), links=new Map(), anchors=new Map(), oldAngles=new Map();
   for(const block of program.blocks) {
     links.set(block,[]);
     for(const x of block.expressions) parts.set(x.variable,{block,...x});
   }
-  for(const b of previous?.compiled?.radial?.blocks??[])for(const j of b.joins??[])oldAngles.set(j.key,j.angle);
+  for(const b of previous?.compiled?.radial?.blocks??[])for(const j of b.closure??b.joins??[])oldAngles.set(j.key,j.angle);
   // Fixed pieces are boundaries, not bridges between unrelated subtrees.
   for(const e of chords) for(const to of [e.a,e.b]) {
     const {block}=parts.get(to);if(!block.dimension)continue;
@@ -1694,20 +1722,15 @@ function linkRadialBlocks(program,chords,classes,lengths,previous,external) {
       const from=parts.get(e.a).block===block?e.a:e.b, to=e.a===from?e.b:e.a, next=parts.get(to).block;
       if(next.dimension && !seen.has(next)){seen.add(next);pieces.push(next);plan.push({e,from,to});}
     }
-    const closed=edges.size!==plan.length, locked=fixed || closed;
-    const values=new Map(), joins=[], radius=id=>lengths.get(id).value;
+    const values=new Map(), joins=[], radius=id=>values.get(id)??lengths.get(id).value;
+    const closed=edges.size!==plan.length, locked=fixed || (closed && radialSignLock(edges,parts,radius));
+    const lift=!closed || !locked;
     let branch=closed, multiple=false;
-    // A pin gives at most two choices at each following block. Extra rows
-    // can only restrict this finite set. A sign lock is local only. In both
-    // cases verify the input assembly; do not pick a tree to solve a closure.
-    if(closed) {
-      if(!fixed && !radialSignLock(edges,parts,radius))continue;
-      if(![...edges].every(({a,b,d,angle})=>Math.abs(Math.hypot(radius(a)-radius(b)*cosine(angle),
-        radius(b)*sine(angle))-d)<=TOL*d))continue;
-      for(const b of pieces)for(const id of b.variables)values.set(id,radius(id));
-    } else for(const {e:{angle,d,key},from,to} of plan) {
+    // Locked closures certify only the supplied assembly. In a free closure
+    // the trial substitution is private until all paths are proved identical.
+    if(lift)for(const {e:{angle,d,key},from,to} of plan) {
       const {block,sign,offset}=parts.get(to);
-      const r=values.get(from)??lengths.get(from).value, h=r*cosine(angle), p=r*sine(angle);
+      const r=radius(from), h=r*cosine(angle), p=r*sine(angle);
       const gap=(d-p)*(d+p), minimum=h<=0?r:p;
       if(fixed && !branch)assert(d>=minimum-TOL*Math.max(d,r),'E-CONFLICT',
         {reason:'radial-chord-domain',related:key.split(':').map(Number),required:d,minimum});
@@ -1740,7 +1763,13 @@ function linkRadialBlocks(program,chords,classes,lengths,previous,external) {
       if(!block.variables.every(id=>values.get(id)>EPS && finite(values.get(id))) || Math.abs(values.get(to)-s)>TOL*s)break;
       joins.push({key,from,to,angle,d,side:Math.sign(s-h),...(a && b?{twoRoots:true}:{})});
     }
-    if(!closed && joins.length!==plan.length)continue;
+    if(lift && joins.length!==plan.length)continue;
+    if(closed) {
+      if(![...edges].every(({a,b,d,angle})=>Math.abs(Math.hypot(radius(a)-radius(b)*cosine(angle),
+        radius(b)*sine(angle))-d)<=TOL*d))continue;
+      if(!locked && !radialIdentity(edges,graph,radius))continue;
+      if(locked)for(const b of pieces)for(const id of b.variables)values.set(id,radius(id));
+    }
     const variables=pieces.flatMap(b=>b.variables).sort((a,b)=>a-b);
     // A merely local pin cannot enter a reduction assuming global constants.
     if(locked && branch && variables.some(id=>external.has(id)))continue;
@@ -1752,9 +1781,9 @@ function linkRadialBlocks(program,chords,classes,lengths,previous,external) {
     for(const b of pieces)replaced.add(b);
     program.dof-=pieces.length-Number(!locked);
     if(locked && branch)program.branch=true;
-    if(closed && !fixed)program.local=true;
+    if(closed && locked && !fixed)program.local=true;
     if(fixed && multiple)program.multiple=true;
-    const proof=fixed?'finite-propagation':'local-sign-lock';
+    const proof=fixed?'finite-propagation':locked?'local-sign-lock':'local-path-identity';
     merged.push({variables,dimension:locked?0:1,pieces,...(closed?{proof,closure:[...edges]}:{joins})});
   }
   if(merged.length) {
