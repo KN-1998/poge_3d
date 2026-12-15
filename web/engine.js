@@ -2333,11 +2333,59 @@ function directionFamily(program, groups) {
   return {...program,graph};
 }
 
+// Zero products cut out a union of coordinate subspaces of the PORTS.
+// A minimum cover must pass through the witness. See §4 for the alternating
+// path test: no enumeration of covers, zero patterns or assembly branches.
+function zeroProductCodimension(products,knownZero) {
+  const edges=[],graph=new Map(),left=new Set(),right=new Set(),mate=new Map();
+  for(const e of products.sort((a,b)=>a.size-b.size))
+    if(!edges.some(f=>[...f].every(v=>e.has(v))))edges.push(e);
+  let count=0;
+  for(const e of edges) {
+    if(!edges.some(f=>f!==e && [...e].some(v=>f.has(v)))){count++;continue;}
+    if(e.size!==2)return null;
+    for(const v of e) {
+      if(!graph.has(v))graph.set(v,new Set());
+      for(const w of e)if(v!==w)graph.get(v).add(w);
+    }
+  }
+  for(const v of graph.keys())if(!left.has(v) && !right.has(v)) {
+    const queue=[v];left.add(v);
+    for(const u of queue)for(const w of graph.get(u)) {
+      const side=left.has(u)?right:left;
+      if(side.has(w))continue;
+      if(left.has(w) || right.has(w))return null;
+      side.add(w);queue.push(w);
+    }
+  }
+  function augment(u,seen) {
+    for(const v of graph.get(u))if(!seen.has(v)) {
+      seen.add(v);
+      if(!mate.has(v) || augment(mate.get(v),seen)) {
+        mate.set(u,v);mate.set(v,u);return true;
+      }
+    }
+    return false;
+  }
+  for(const u of left)if(augment(u,new Set()))count++;
+  // Unmatched vertices cannot enter a cover of matching size. For matched
+  // endpoints an original edge itself excludes simultaneous nonzero values.
+  const permitted=v=>mate.has(v) && knownZero(v);
+  for(const source of left)if(!permitted(source)) {
+    const reached=new Set([source]);
+    for(const u of reached)for(const v of graph.get(u)) {
+      if(!permitted(v) && !(mate.has(source) && mate.has(v) && graph.get(source).has(v)))return null;
+      if(mate.has(v))reached.add(mate.get(v));
+    }
+  }
+  return count;
+}
+
 // A strict monomial scales independently iff its unit row belongs to
 // the row space of the exponent table restricted to strict ports (§4).
 // Find ALL such columns at once before choosing equation pivots.
-function portDimension(equations,ports,active,exact) {
-  if(!equations.length)return exact?ports.length:null;
+function portDimension(equations,ports,active,knownZero,exact) {
+  if(!equations.length)return exact?{dimension:ports.length}:null;
   const keys=[...new Set(equations.flatMap(e=>e.terms.map(([key])=>key)))];
   if(equations.length>64 || keys.length>128)return null;
   const exponents=new Map([...active].map(v=>[v,{value:0,terms:[]}]));
@@ -2351,23 +2399,32 @@ function portDimension(equations,ports,active,exact) {
   }
   const {columns,rows,rank}=affineReduce(equations,(a,b)=>Number(scales.has(b))-Number(scales.has(a)));
   if(rows.slice(rank).some(row=>row.get('')[0]))return null;
-  const used=new Set();
+  // Split off scalable pivots first. On the remaining strict binomials
+  // it is the exponent differences, not the number of rows, that count.
+  const products=[],ratios=[],strict=new Set(active);let cuts=0;
   for(const row of rows.slice(0,rank)) {
-    const terms=support(row,columns),key=terms[0];
-    if(scales.has(key))continue;
-    // A zero product is a union of hyperplanes, even at a crossing.
-    // Only disjoint supports form a product. A lone pure power is finite.
-    if(terms.length!==1 || row.get('')[0] && key!==key[0].repeat(key.length))return null;
-    const factors=new Set([...key].filter(v=>!active.has(v)));
-    if(!factors.size)return null;
-    for(const v of factors){if(used.has(v))return null;used.add(v);}
+    const terms=support(row,columns),[a,b='']=terms,constant=row.get('')[0];
+    if(terms.length===1 && !constant){products.push(a);continue;}
+    if(scales.has(a)){cuts++;continue;}
+    if(terms.length+(constant?1:0)!==2)return null;
+    if(constant)for(const v of a)strict.add(v);
+    ratios.push({terms:[...a+b].map((v,i)=>[v,i<a.length?1:-1]),value:0});
   }
-  return exact || rank===ports.length?ports.length-rank:null;
+  if(ratios.some(r=>r.terms.some(([v])=>!strict.has(v))))return null;
+  cuts+=affineReduce(ratios).rank;
+  const supports=products.map(key=>new Set([...key].filter(v=>!strict.has(v))));
+  if(supports.some(e=>!e.size))return null;
+  const zeros=zeroProductCodimension(supports,knownZero);
+  // Overlap after deleting supersets leaves a genuine motion even when
+  // the particular stratum is unknown. Never turn this into a count.
+  if(zeros===null)return exact?{dimension:null,variableCover:true}:null;
+  const dimension=ports.length-cuts-zeros;
+  return exact || dimension===0?{dimension}:null;
 }
 
 // One symbol per observable cosine, one generator per height. Sparse Z[x]
 // leaves use sorted words for monomials; higher levels are a+b*h, h²=r.
-function heightRing(limit,ports,active) {
+function heightRing(limit,ports,active,knownZero) {
   const multi=ports.length>1,strict=key=>[...key].every(v=>active.has(v));
   const term=(n,key='')=>new Map([[key,n]]),zero=new Map(),one=term(1n),two=term(2n),roots=[null],signs=new WeakMap();
   const pair=(k,a,b)=>b===zero?a:{k,a,b};
@@ -2482,28 +2539,36 @@ function heightRing(limit,ports,active) {
     if(e!==zero)equations.push({terms:[...e].filter(([key])=>key),value:-(e.get('')??0n)});
   }
   function dimension() {
-    if(!multi)return isolated?0:unknown || !lifts?null:1;
+    if(!multi)return !isolated && (unknown || !lifts)?null:{dimension:isolated?0:1};
     // With no closure left, one common inward scaling lifts every contact
     // whose radicand is a positive constant plus a homogeneous polynomial.
     const inward=r=>!equations.length && !r.k && r.get('')>0n && new Set([...r.keys()].map(v=>v.length)).size<=2;
     const liftsAll=roots.every((h,k)=>!k || h.side || forced.has(k) || inward(h.r));
-    return portDimension(equations,ports,active,exact && liftsAll);
+    return portDimension(equations,ports,active,knownZero,exact && liftsAll);
   }
   return {zero,one,two,plus,minus,times,sq,root,term,close,dimension};
 }
 
 // Construct a single two-reference order, not a search over assemblies.
 // Ports are shared angle groups, or a missing Gram entry for a fixed network.
-function jointDirectionFibre(graph,{triple,independent,nonzero},shared=0) {
+function jointDirectionFibre(graph,{triple,independent,nonzero,zeroInner},shared=0) {
   const limit={};
   if(shared>64)return null;
   try {
     const symbol=i=>String.fromCharCode(65+i),ports=Array.from({length:shared||1},(_,i)=>symbol(i)),active=new Set();
-    const marked=row=>row.parameter!==undefined;
+    const marked=row=>row.parameter!==undefined,readings=new Map();
+    function observe(key,a,b) {
+      if(nonzero(a,b))active.add(key);
+      else {
+        if(!readings.has(key))readings.set(key,[]);
+        readings.get(key).push([a,b]);
+      }
+    }
+    const knownZero=v=>readings.get(v)?.every(([a,b])=>zeroInner(a,2,b));
     let seed,port,best=0;
     for(const [i,links] of graph)for(const [j,row] of links)if(i<j) {
       if(marked(row)) {
-        if(nonzero(i,j))active.add(ports[row.parameter]);
+        observe(ports[row.parameter],i,j);
         if(!port || !independent(port))port=[i,j];
       }
       else {
@@ -2522,7 +2587,7 @@ function jointDirectionFibre(graph,{triple,independent,nonzero},shared=0) {
     }
     if(!port || !seed && !independent(port))return null;
     const [i,j]=seed??port,edge=graph.get(i).get(j),steps=[];
-    if(!shared && nonzero(i,j))active.add(ports[0]);
+    if(!shared)observe(ports[0],i,j);
     const known=new Set([i,j]),extra=new Map();
     while(known.size<graph.size) {
       let next,bridge;
@@ -2550,13 +2615,13 @@ function jointDirectionFibre(graph,{triple,independent,nonzero},shared=0) {
         next=bridge;
         const {id,pair:[,v]}=next;
         const parameter=ports.length;
-        ports.push(symbol(parameter));if(nonzero(id,v))active.add(ports[parameter]);
+        ports.push(symbol(parameter));observe(ports[parameter],id,v);
         extra.set(id,{parameter,sign:1});
       }
       const {id,pair}=next;
       steps.push({axis:id,references:pair,side:Math.sign(triple(id,...pair))});known.add(id);
     }
-    const {zero,one,two,plus,minus,times,sq,root,term,close,dimension}=heightRing(limit,ports,active);
+    const {zero,one,two,plus,minus,times,sq,root,term,close,dimension}=heightRing(limit,ports,active,knownZero);
     const targets=new Map([[0,two],[90e6,zero],[60e6,one]]);
     function twice(t) {
       if(t>HALF_TURN/2)return minus(zero,twice(HALF_TURN-t));
@@ -2601,7 +2666,7 @@ function jointDirectionFibre(graph,{triple,independent,nonzero},shared=0) {
       }
     }
     const d=dimension();
-    return d===null?null:{proof:'joint-height-fibre',dimension:d,port,shared:!!shared,portCount:ports.length,steps,checks};
+    return d && {proof:'joint-height-fibre',...d,port,shared:!!shared,portCount:ports.length,steps,checks};
   } catch(error) {if(error!==limit)throw error;return null;}
 }
 
@@ -2687,11 +2752,12 @@ function directionFibres(program, variableTargets=false, shared=false) {
     factor(part,root);
   }
   const orbit=ids.length>1?3:ids.length?2:0;
-  const polar=networks.some(n=>n.dimension===null);
+  const variableCover=networks.some(n=>n.variableCover) || cycles.some(n=>n.variableCover);
+  const varying=variableCover || networks.some(n=>n.dimension===null);
   // An unresolved factor can be held still while another factor moves.
-  if(unresolved.length && !polar && dimensions<=orbit)return null;
-  const dimension=polar || unresolved.length?null:Math.max(0,dimensions-orbit);
-  return {kind:'spherical-fibre-certificate',dimension,
+  if(unresolved.length && !varying && dimensions<=orbit)return null;
+  const dimension=varying || unresolved.length?null:Math.max(0,dimensions-orbit);
+  return {kind:'spherical-fibre-certificate',dimension,...(variableCover?{variableCover}:{}),
     rotationOrbit:orbit,parameterRegular,steps,redundant,...(cycles.length?{cycles}:{}),
     ...(closures.length?{closures}:{}),...(hinges.length?{hinges}:{}),...(networks.length?{networks}:{}),
     ...(separators.length?{separators}:{}),...(unresolved.length?{unresolved}:{}),...(metric.length?{metric}:{}),
@@ -2776,8 +2842,25 @@ function branchFibres(program,rows,solved,shared=0) {
     }
   };
   const nonzero=(a,b)=>Math.abs(inner(a,2,b))>branchGuard;
+  // Certify vanishing by structural zeros only, not floating cancellation
+  // or the branch guard. The other entries of a local frame are products
+  // of the four literal sine/cosine factors in its last column and middle row.
+  const vanished=new Map();
+  function zeroInner(a,i,b,j=2) {
+    if(a===b)return i!==j;
+    if(a<b)return zeroInner(b,j,a,i);
+    if(inner(a,i,b,j)!==0)return false;
+    const key=gramKey(a,b),index=3*i+j;
+    if(!vanished.has(key))vanished.set(key,[]);
+    const {localFrame:f,n}=solved.get(a);
+    return vanished.get(key)[index]??=f[i].every((c,k)=>{
+      const zero=i===1 || k===2 ? c===0 : f[2-i][2]===0 || f[1][1-k]===0;
+      return zero || zeroInner(n.parent,k,b,j);
+    });
+  }
+  const witness={independent,triple,nonzero,zeroInner};
   if(shared) {
-    const joint=jointDirectionFibre(program.graph,{independent,triple,nonzero},shared);
+    const joint=jointDirectionFibre(program.graph,witness,shared);
     return joint && {...joint,kind:joint.proof,branch:{domain:'current-open-branch'}};
   }
   const identities=[],forest=components(),profiles=new Map();
@@ -2799,7 +2882,7 @@ function branchFibres(program,rows,solved,shared=0) {
   if(identities.length)try {
     local=directionRelations([...program.signed.keys()],[...rows,...identities]);
   } catch(error) {if(error.code==='E-CONFLICT')return null;throw error;}
-  Object.assign(local,{independent,triple,nonzero});
+  Object.assign(local,witness);
   const cert=directionFibres(local);
   if(!cert)return null;
   // A quotient true only on this sheet cannot certify global redundancy.
@@ -2882,7 +2965,7 @@ function relativeDefinition(doc, compiled, solved) {
     for(const ids of program.redundant) redundant.push({reason:'implied-angle',refs:ids.map(id=>refs.get(id))});
   }
   for(const {lines,...item} of certificate?.redundant??[])redundant.push({...item,refs:lines.map(id=>refs.get(id))});
-  const issues=angularDof===null?[{reason:certificate?.unresolved?'partial-direction-product':mobile?'polar-join-dimension':proof,refs:bones.map(n=>refs.get(n.id))}]:[];
+  const issues=angularDof===null?[{reason:certificate?.variableCover?'variable-zero-cover':certificate?.unresolved?'partial-direction-product':mobile?'polar-join-dimension':proof,refs:bones.map(n=>refs.get(n.id))}]:[];
   const dof=angularDof===null?null:lengthDof+angularDof;
   const mobility=dof===0?'full':mobile || dof>0 || lengthDof>0?'under':'undetermined';
   const state=!bones.length?'empty':redundant.length?'over':mobility;

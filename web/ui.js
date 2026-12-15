@@ -61,6 +61,7 @@ const conflictReasons = {
   'equal-angle-equation-residual':'重建坐标未满足原始等角方程',
   'metric-implied-angle':'其余角度路径已同时确定此夹角的上下界',
   'partial-direction-product':'已证明部分结构可动；另有独立约束块的自由度尚未确定',
+  'variable-zero-cover':'已证明结构可动；零乘积关系在不同分支上的自由度可能不同，当前数量待判',
   'polar-join-dimension':'已证明可动；共享轴合并时扭转自由度会改变，不能给出统一数量',
   'relative-domain-not-certified':'此类坐标架约束的相对刚性尚未获得证明',
   'shared-length-dimensions':'等长组有多个相同的定长标注', 'implied-angle':'夹角已由同轴关系确定',

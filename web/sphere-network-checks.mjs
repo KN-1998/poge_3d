@@ -1003,18 +1003,26 @@ test('[Joint ports] opposite sheets cut a circle while coincident sheets leave t
     f.ok('history.undo');expectDefinition(f,{dof:2});
   }
 });
-function portProductFixture(x,y,reverse) {
-  const p=Math.sqrt(1-x*x),q=Math.sqrt(1-y*y);
-  const {f,lines}=angleFixture([...orthogonal,[x,0,p],[y,q,0],[x,0,-p],[y,-q,0]],
-    [...rightAngles,[1,3,90],[1,5,90],[2,4,90],[2,6,90],[3,4,x*y===0?90:60]],{reverse});
-  for(const i of [3,4])f.ok('rel.equalAngles',[[lines[0],lines[i]],[lines[0],lines[i+2]]]);
-  return {f,lines};
+function productGraph(values,edges,{reverse,chain,turn=0}={}) {
+  // Alternating planes: inner products on opposite shores are exactly xi*xj.
+  const vectors=[...orthogonal],rows=[...rightAngles],id=i=>3+2*i;
+  for(const [i,x] of values.entries())for(const s of [1,-1]) {
+    const h=s*Math.sqrt(1-x*x);
+    rows.push([i%2?2:1,vectors.length,90]);vectors.push(i%2?[x,h,0]:[x,0,h]);
+  }
+  for(const [i,j] of edges)rows.push([id(i),id(j),values[i]*values[j]===0?90:values[i]*values[j]>0?60:120]);
+  const c=Math.cos(turn),s=Math.sin(turn);
+  const {f,lines}=angleFixture(vectors.map(([x,y,z])=>[c*x+s*z,y,c*z-s*x]),rows,{reverse,chain});
+  const groups=values.map((_,i)=>[id(i),id(i)+1]);if(reverse)groups.reverse();
+  for(const group of groups)f.ok('rel.equalAngles',group.map(i=>[lines[0],lines[i]]));
+  values.forEach((x,i)=>near(pairCosine(f,lines[0],lines[id(i)]),x));
+  return {f,mirror:lines[4],lines:values.map((_,i)=>lines[id(i)])};
 }
 test('[Joint ports] product xy is one column, x² and xy together determine both readings',()=>{
   for(const reverse of [false,true])for(const x of [.8,Math.sqrt(.75)]) {
-    const {f,lines}=portProductFixture(x,.5/x,reverse);
-    expectDefinition(f,{dof:1});near(pairCosine(f,lines[3],lines[4]),.5);
-    if(x>.85){f.ok('dim.setAngle',lines[3],lines[5],Math.PI/3);isolatedShape(f);}
+    const {f,lines:[a,b],mirror}=productGraph([x,.5/x],[[0,1]],{reverse});
+    expectDefinition(f,{dof:1});near(pairCosine(f,a,b),.5);
+    if(x>.85){f.ok('dim.setAngle',a,mirror,Math.PI/3);isolatedShape(f);}
   }
 });
 test('[Joint ports] an unmarked bridge remains an observable, never a saved lock',()=>{
@@ -1030,18 +1038,39 @@ test('[Joint ports] an unmarked bridge remains an observable, never a saved lock
 // A product at zero has intersecting real branches, not a double lock.
 test('[Joint ports] xy=0 retains one dimension on either branch and at their crossing',()=>{
   for(const reverse of [false,true])for(const [x,y] of [[0,0],[0,.6],[-.4,0],[0,1e-7]]) {
-    const {f,lines}=portProductFixture(x,y,reverse);
-    near(pairCosine(f,lines[0],lines[3]),x);near(pairCosine(f,lines[0],lines[4]),y);
-    expectDefinition(f,{dof:1});f.ok('dim.removeAngle',lines[3],lines[4]);expectDefinition(f,{dof:2});
+    const {f,lines}=productGraph([x,y],[[0,1]],{reverse});
+    expectDefinition(f,{dof:1});f.ok('dim.removeAngle',...lines);expectDefinition(f,{dof:2});
     f.ok('history.undo');expectDefinition(f,{dof:1});
   }
 });
-test('[Joint ports] overlapping zero products cannot be counted as independent rows',()=>{
-  for(const reverse of [false,true]) {
-    const {f,lines}=angleFixture([...orthogonal,[0,0,1],[0,0,-1],[0,1,0],[0,-1,0],[0,1,0],[0,-1,0]],
-      [...rightAngles,[1,3,90],[1,4,90],[2,5,90],[2,6,90],[2,7,90],[2,8,90],[3,5,90],[3,7,90]],{reverse});
-    for(const i of [3,5,7])f.ok('rel.equalAngles',[[lines[0],lines[i]],[lines[0],lines[i+1]]]);
-    // xy=xz=0 contains the entire plane x=0; the other branch is a line.
-    const d=f.ok('model.definition');assert.ok(d.dof===null || d.dof===2);assert.notEqual(d.mobility,'full');
+test('[Joint ports] a shared zero changes local dimension, a near-zero must not select the crossing',()=>{
+  for(const opts of [{},{chain:true,reverse:true}])for(const [v,dof] of [
+    [[0,0,0],2],[[.5,0,0],2],[[0,.4,0],1],[[0,1e-7,0],null]
+  ]) {
+    // xy=yz=0 has a whole plane at y=0, but only the y-axis at y≠0.
+    const {f}=productGraph(v,[[0,1],[1,2]],opts);
+    const d=expectDefinition(f,{dof});assert.equal(d.solution.cardinality,'continuous');
+    if(dof===null)assert.equal(d.issues[0].reason,'variable-zero-cover');
+  }
+});
+const ringEdges=n=>Array.from({length:n},(_,i)=>[i,(i+1)%n]);
+test('[Joint ports] minimum cover must contain only current zeros, not every maximum matching works as a lock',()=>{
+  for(const [values,dof] of [
+    [[1e-7,0,0,0],2], // every minimal cover of K2,2 has size two
+    [[0,0,0,0,0,0],3],[[.5,0,0,-.3,0,0],2], // opposite nonzero readings force four zeros
+    [[1e-7,0,0,-1e-7,0,0],null],[[.8,.625,.8,.625,0,0],1]
+  ]) {
+    const {f}=productGraph(values,ringEdges(values.length),{reverse:true});
+    expectDefinition(f,{dof});const g=fixture();g.ok('file.open',f.ok('file.save'));expectDefinition(g,{dof});
+  }
+});
+test('[Joint ports] nonzero product loops have one alternating scaling until a square is pinned',()=>{
+  for(const opts of [{},{reverse:true,turn:.64},{chain:true,reverse:true}])for(const n of [4,6]) {
+    const x=Math.sqrt(.75),v=Array.from({length:n},(_,i)=>i%2?.5/x:i?-x:x);
+    const {f,lines,mirror}=productGraph(v,ringEdges(n),opts);
+    expectDefinition(f,{dof:1});const saved=f.ok('file.save');
+    f.ok('dim.setAngle',lines[0],mirror,(opts.chain?120:60)*Math.PI/180);isolatedShape(f);
+    f.ok('history.undo');expectDefinition(f,{dof:1});assert.equal(f.ok('file.save'),saved);
+    f.ok('history.redo');isolatedShape(f);
   }
 });
