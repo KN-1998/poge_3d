@@ -41,14 +41,14 @@ test('[algebra/signed chord] supplementary angle survives the pullback to an equ
   near(geometry(f.api).lengths.get(2),3,'supplementary chord');
 });
 
-test('[algebra/support] an unresolved chord cannot certify its own radius, but cannot freeze a separate block',()=>{
+test('[algebra/support] a transported non-right angle drives only the participating radii',()=>{
   const f=fixture(),[a,b,c]=star(f,[[3,0,0],[2,Math.sqrt(12),0],[6,0,0]]);
   f.ok('dim.remove',b,'r');f.ok('rel.parallel',a,c,'same');f.ok('dim.setAngle',b,c,Math.PI/3);
   dist(f,a,b,Math.sqrt(13));
-  const d=f.ok('model.definition');assert.equal(d.solution.cardinality,'undetermined');assert.equal(d.lengthDof,null);
-  f.ok('dim.remove',c,'r');const free=expectDefinition(f,{dof:null});
+  assert.equal(expectDefinition(f,{dof:0}).lengthDof,0);near(geometry(f.api).lengths.get(2),4);
+  f.ok('dim.remove',c,'r');const free=expectDefinition(f,{dof:1});
   assert.equal(free.solution.cardinality,'continuous');assert.equal(free.placement.solution.uniqueness,'multiple');
-  f.ok('history.undo');assert.equal(f.ok('model.definition').mobility,'undetermined');
+  f.ok('history.undo');expectDefinition(f,{dof:0});
 });
 
 for(const order of [[0,1,2],[2,0,1],[1,2,0]]) test(`[algebra/odd-cycle-${order.join('')}] whole radial cycle fixes scale without fixed lengths`,()=>{
@@ -83,13 +83,107 @@ test('[algebra/negative-scale] algebraically pinned but nonpositive radii reject
   f.reject('E-CONFLICT','dim.setSibDist',b[1],c[1],6);
 });
 
-test('[algebra/nonlinear-residual] genuinely nonlinear unequal-radius angle/distance remains explicit',()=>{
+test('[algebra/chord] lift the relation without turning the current branch into a dimension',()=>{
   const f=fixture(),[a,b]=star(f,[[3,0,0],[2,Math.sqrt(12),0]],{lengths:false});
-  f.ok('dim.setAngle',a,b,Math.PI/3);
-  const {point}=geometry(f.api);dist(f,a,b,norm(sub(point(1).position,point(2).position)));
-  const d=f.ok('model.definition');assert.equal(d.dof,null);assert.notEqual(d.mobility,'full');
-  assert.ok(d.issues.some(r=>r.reason==='coupled-length-angle-block'));
+  f.ok('dim.setAngle',a,b,Math.PI/3);dist(f,a,b,Math.sqrt(13));
+  assert.equal(expectDefinition(f,{dof:1}).lengthDof,1);
+  f.ok('dim.setLength',a,3);expectDefinition(f,{dof:0,unique:true});
+  assert.ok(f.api.snapshot().points.filter(p=>p.parent).every(p=>p.fixed));
+  dist(f,a,b,Math.sqrt(19));near(geometry(f.api).lengths.get(2),5);
+  assert.equal(geometry(f.api).doc.nodes[2].r.kind,'free');
   assert.ok(f.ok('model.normalForm').residuals.some(r=>r.kind==='angle-product'));
+  f.reject('E-CONFLICT','dim.setSibDist',a[1],b[1],2);
+  f.ok('dim.remove',a,'r');expectDefinition(f,{dof:1});
+  f.ok('history.undo');expectDefinition(f,{dof:0,unique:true});
+  f.ok('history.redo');expectDefinition(f,{dof:1});
+});
+
+test('[algebra/two roots] both isolated shapes survive edits, history and persistence without claiming uniqueness',()=>{
+  for(const s of [2,4]) {
+    const f=fixture(),[a,b]=star(f,[[6,0,0],[s/2,s*Math.sqrt(.75),0]],{lengths:false});
+    f.ok('dim.setLength',a,6);dist(f,a,b,Math.sqrt(28));f.ok('dim.setAngle',a,b,Math.PI/3);
+    const d=expectDefinition(f,{dof:0});assert.equal(d.solution.uniqueness,'multiple');
+    assert.equal(d.solution.cardinality,'finite');near(geometry(f.api).lengths.get(2),s);
+    dist(f,a,b,Math.sqrt(31));near(geometry(f.api).lengths.get(2),2*s-3);
+    f.ok('history.undo');near(geometry(f.api).lengths.get(2),s);
+    f.ok('history.redo');f.ok('file.open',f.ok('file.save'));near(geometry(f.api).lengths.get(2),2*s-3);
+    assert.equal(expectDefinition(f,{dof:0}).solution.uniqueness,'multiple');
+  }
+});
+
+test('[algebra/fold] path signs turn mother/child addition into the same included-angle chord',()=>{
+  const f=fixture(),u=f.ok('draw.start',[3,0,0]),v=f.ok('draw.extend',u,[1,Math.sqrt(12),0]);
+  f.ok('dim.setAngle',[O,u],[u,v],Math.PI/3);f.ok('dim.setDistance',O,v,Math.sqrt(13));
+  expectDefinition(f,{dof:1});f.ok('dim.setLength',[O,u],3);expectDefinition(f,{dof:0});
+  f.ok('dim.setDistance',v,O,Math.sqrt(19));near(geometry(f.api).lengths.get(2),5);
+});
+
+test('[algebra/strict domain] a negative cycle is locally locked, two boundaries are finite, tangency stays unresolved',()=>{
+  const f=fixture(),[a,b,c]=star(f,[[3,0,0],[2,Math.sqrt(12),0],[2.5,2.5/Math.sqrt(3),5*Math.sqrt(2/3)]],{lengths:false});
+  for(const [u,v] of [[a,b],[b,c],[c,a]])f.ok('dim.setAngle',u,v,Math.PI/3);
+  dist(f,a,b,Math.sqrt(13));dist(f,b,c,Math.sqrt(21));assert.equal(radius(f),1);
+  dist(f,a,c,Math.sqrt(19));const locked=expectDefinition(f,{dof:0});
+  assert.equal(locked.solution.cardinality,'undetermined');
+  assert.equal(locked.solution.uniqueness,'undetermined');
+  f.ok('file.open',f.ok('file.save'));expectDefinition(f,{dof:0});
+  f.ok('dim.removeDistance',a[1],c[1]);expectDefinition(f,{dof:1});
+  f.ok('dim.setLength',c,5);assert.equal(radius(f),0);
+  f.ok('dim.setLength',a,3);assert.equal(expectDefinition(f,{dof:0}).solution.cardinality,'finite');
+  const g=fixture(),[u,v]=star(g,[[6,0,0],[1.5,Math.sqrt(6.75),0]],{lengths:false});
+  g.ok('dim.setLength',u,6);g.ok('dim.setAngle',u,v,Math.PI/3);dist(g,u,v,Math.sqrt(27));
+  assert.equal(radius(g),null);assert.notEqual(g.ok('model.definition').solution.uniqueness,'unique');
+});
+
+test('[algebra/positive cycle] same graph and angles do not prove a negative circuit on another branch',()=>{
+  const f=fixture(),[a,b,c]=star(f,[[2.25,0,0],[2,Math.sqrt(12),0],[2.5,2.5/Math.sqrt(3),5*Math.sqrt(2/3)]],{lengths:false});
+  for(const [u,v] of [[a,b],[b,c],[c,a]])f.ok('dim.setAngle',u,v,Math.PI/3);
+  dist(f,a,b,Math.sqrt(12.0625));dist(f,b,c,Math.sqrt(21));dist(f,a,c,Math.sqrt(18.8125));
+  const d=f.ok('model.definition');assert.equal(d.dof,null);assert.equal(d.mobility,'undetermined');
+  f.ok('dim.setLength',c,5);expectDefinition(f,{dof:0});
+  f.ok('history.undo');assert.equal(radius(f),null);
+});
+
+test('[algebra/circuit] strict odd circuits lock a pendant radius; even circuits admit distinct continuous witnesses',()=>{
+  for(const n of [4,5,7])for(const scale of [.125,16]) {
+    const f=fixture(),r=scale===16?2:3,s=(r+Math.sqrt(52-3*r*r))/2;
+    const a=Math.acos((1+Math.cos(2*Math.PI/n))/2), radii=Array.from({length:n},(_,i)=>scale*(n===4?(i%2?s:r):3+i/10));
+    const ls=star(f,radii.map((v,i)=>[Math.cos(2*Math.PI*i/n),Math.sin(2*Math.PI*i/n),1].map(x=>v*x/Math.SQRT2)),{lengths:false});
+    const tail=[O,f.ok('draw.extend',O,[0,0,-scale])];f.ok('dim.setAngle',ls[0],tail,3*Math.PI/4);
+    dist(f,ls[0],tail,Math.hypot(radii[0]+scale/Math.SQRT2,scale/Math.SQRT2));
+    for(let i=0;i<n;i++)f.ok('dim.setAngle',ls[i],ls[(i+1)%n],a);
+    for(let i=n-1;i>=0;i--) {
+      const j=(i+1)%n,x=radii[i],y=radii[j];
+      dist(f,ls[i],ls[j],n===4?scale*Math.sqrt(13):Math.sqrt(x*x+y*y-2*x*y*Math.cos(a)));
+    }
+    assert.equal(radius(f),n===4?null:0);
+    if(n===4)assert.notEqual(f.ok('model.definition').mobility,'full');
+    f.ok('history.undo');assert.equal(radius(f),1);
+    f.ok('history.redo');assert.equal(radius(f),n===4?null:0);
+  }
+});
+
+test('[algebra/chord-driver] either endpoint at 37 degrees drives the same equation in either construction order',()=>{
+  for(const reverse of [true,false])for(const drive of [0,1]) {
+    const f=fixture(),angle=37*Math.PI/180,v=[[3,0,0],[4*Math.cos(angle),4*Math.sin(angle),0]];
+    const ls=star(f,reverse?v.toReversed():v,{lengths:false});if(reverse)ls.reverse();
+    f.ok('dim.setAngle',...ls,angle);dist(f,...ls,Math.sqrt(25-24*Math.cos(angle)));
+    const target=v[drive].map(x=>.98*x);f.ok('edit.move',[ls[drive][1]],target,{scope:'follow'});
+    points(f)[reverse?2-drive:drive+1].forEach((x,i)=>near(x,target[i]));
+    expectDefinition(f,{dof:1});const saved=f.ok('file.save');f.ok('file.open',saved);assert.equal(f.ok('file.save'),saved);
+  }
+});
+
+test('[algebra/chord-block] transport a pin across a signed square block and an equal class in both orders',()=>{
+  for(const reverse of [false,true]) {
+    const f=fixture(),[u,v,w,t]=star(f,[[3,0,0],[2,Math.sqrt(12),0],[0,0,3],[0,0,-3]],{lengths:false});
+    f.ok('dim.setAngle',u,v,Math.PI/3);right(f,v,w);right(f,u,w);
+    f.ok('rel.parallel',w,t,'opposite');f.ok('rel.equalLength',w,t);
+    const pairs=[[u,v,Math.sqrt(13)],[v,w,5]];if(reverse)pairs.reverse();
+    for(const pair of pairs)dist(f,...pair);expectDefinition(f,{dof:1});
+    f.ok('dim.setLength',u,3);dist(f,v,w,Math.sqrt(41));expectDefinition(f,{dof:0});
+    const {lengths}=geometry(f.api);[3,4,5,5].forEach((r,i)=>near(lengths.get(i+1),r));
+    f.ok('dim.remove',u,'r');expectDefinition(f,{dof:1});
+  }
 });
 
 for(const drive of [0,1]) test(`[algebra/radial-driver-${drive}] either endpoint drives the common radial equation`,()=>{

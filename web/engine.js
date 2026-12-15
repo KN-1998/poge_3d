@@ -985,7 +985,7 @@ function evaluate(model, continuity, targets, prefer) {
   const nodes = new Map(model.nodes.map(n => [n.id, n]));
   const lengths = lengthGroups(model,nodes,targets);
   const legacy = model.format !== FORMAT;
-  if(!legacy) squaredLengthSpace(model,lengths,prefer);
+  if(!legacy) squaredLengthSpace(model,lengths,prefer,continuity?.cache);
   if (targets && !legacy) {
     // Exact moves supply the entire proposed witness. Compile every direction
     // from that witness before checking relationships, never against old axes.
@@ -1536,7 +1536,7 @@ function constraintNormalForm(doc, cache) {
 // connected graph in this domain has x_i=s_i*t+c_i, s_i=+/-1.
 // Signed cycle parity, pins and positivity determine its ENTIRE solution set.
 // No shape candidates, convergence, or current-pose differential rank is used.
-function squaredLengthSpace(doc, lengths, prefer) {
+function squaredLengthSpace(doc, lengths, prefer, previous) {
   const square=value=>{const x=value*value;assert(finite(x),'E-RANGE',{reason:'squared-length-arithmetic-range',value});return x;};
   const nodes=new Map(doc.nodes.map(n=>[n.id,n])), bones=doc.nodes.filter(n=>n.id), classes=new Map(), owner=new Map(), angles=new Map();
   for(const n of bones) {
@@ -1560,16 +1560,27 @@ function squaredLengthSpace(doc, lengths, prefer) {
     const angle=a.axis===b.axis?0:axes.graph.get(a.axis).get(b.axis)?.angle;
     return angle===undefined || a.sign===b.sign?angle:supplement(angle);
   }
-  const graph=new Map([...classes.keys()].map(id=>[id,[]])), pins=new Map(), covered=new Set();
+  const graph=new Map([...classes.keys()].map(id=>[id,[]])), pins=new Map(), covered=new Set(), chords=[];
   for(const [id,members] of classes) {
     const fixed=members.find(n=>n.r.kind==='dim');
     if(fixed) pins.set(id,[square(fixed.r.value)]);
   }
+  // Every two-term path has the same chord equation. A folded mother path
+  // adds its two vectors, so use the supplementary included angle.
+  const residualPaths=[];
   for(const row of doc.distances??[]) {
-    if(!row.points.every(id=>id && nodes.get(id).parent===nodes.get(row.points[0]).parent)) continue;
-    const key=angleKey(row.points), angle=fixedAngle(row.points,key); if(angle===undefined) continue;
-    const [a,b]=row.points.map(id=>owner.get(id)), value=square(row.value);
-    if(a!==b && angle!==PI/2) continue;
+    const path=pathBetween(id=>nodes.get(id),row.points), key=angleKey(row.points);
+    if(path.length===1) {
+      const id=owner.get(path[0].id);if(!pins.has(id)) pins.set(id,[]);pins.get(id).push(square(row.value));
+      covered.add(key);continue;
+    }
+    const lines=path.map(t=>t.id), fixed=path.length===2?fixedAngle(lines,angleKey(lines)):undefined;
+    if(fixed===undefined){residualPaths.push(lines);continue;}
+    const angle=path[0].sign===path[1].sign?supplement(fixed):fixed;
+    const [a,b]=lines.map(id=>owner.get(id)), value=square(row.value);
+    if(a!==b && angle!==PI/2) {
+      chords.push({a,b,key,angle,d:row.value});continue;
+    }
     covered.add(key);
     if(a===b) {
       const coefficient=2*(1-cosine(angle));
@@ -1581,11 +1592,6 @@ function squaredLengthSpace(doc, lengths, prefer) {
     } else {
       const edge={a,b,value}; graph.get(a).push(edge); graph.get(b).push(edge);
     }
-  }
-  for(const row of doc.distances??[]) {
-    const path=pathBetween(id=>nodes.get(id),row.points);if(path.length!==1) continue;
-    const id=owner.get(path[0].id);if(!pins.has(id)) pins.set(id,[]);pins.get(id).push(square(row.value));
-    covered.add(angleKey(row.points));
   }
   const visited=new Set(), blocks=[], redundant=[]; let dof=0;
   const driver=owner.get(prefer?.drive);
@@ -1641,7 +1647,120 @@ function squaredLengthSpace(doc, lengths, prefer) {
       expressions:[...values].sort((a,b)=>a[0]-b[0]).map(([id,v])=>({variable:id,...v})),excess});
   }
   const program={kind:'signed-affine-squared-lengths',dof,covered,redundant,blocks};
+  if(chords.length) linkRadialBlocks(program,chords,classes,lengths,previous,new Set(residualPaths.flatMap(ids=>ids.map(id=>owner.get(id)))));
   lengths.radial=program; return program;
+}
+
+// Compare two actual solutions of a chord: (r+r'-c(s+s'))Δr +
+// (s+s'-c(r+r'))Δs = 0. Strict signs persist on a neighbourhood.
+// A negative cycle forces zero change. A balanced graph proves nothing.
+function radialSignLock(edges,parts,radius) {
+  const parity=components();
+  for(const {a,b,angle} of edges) {
+    const r=radius(a),s=radius(b),c=cosine(angle),x=r-c*s,y=s-c*r;
+    if(Math.min(Math.abs(x),Math.abs(y))<=branchGuard*Math.max(r,s))continue;
+    const u=parts.get(a),v=parts.get(b),i=u.block.variables[0],j=v.block.variables[0];
+    const sign=-Math.sign(x)*Math.sign(y)*u.sign*v.sign;
+    parity.join(i,sign*j);parity.join(-i,-sign*j);
+    if(parity.find(i)===parity.find(-i))return true;
+  }
+  return false;
+}
+
+// Contracted blocks expose one signed-affine parameter each. In a rooted
+// tree a strict chord lifts it analytically, not by searching assemblies.
+// Keep each whole substitution local until every positive interval checks.
+function linkRadialBlocks(program,chords,classes,lengths,previous,external) {
+  const parts=new Map(), links=new Map(), anchors=new Map(), oldAngles=new Map();
+  for(const block of program.blocks) {
+    links.set(block,[]);
+    for(const x of block.expressions) parts.set(x.variable,{block,...x});
+  }
+  for(const b of previous?.compiled?.radial?.blocks??[])for(const j of b.joins??[])oldAngles.set(j.key,j.angle);
+  // Fixed pieces are boundaries, not bridges between unrelated subtrees.
+  for(const e of chords) for(const to of [e.a,e.b]) {
+    const {block}=parts.get(to);if(!block.dimension)continue;
+    const from=to===e.a?e.b:e.a;
+    links.get(block).push(e);
+    if(!parts.get(from).block.dimension)anchors.set(block,{e,from,to});
+  }
+  const seen=new Set(), replaced=new Set(), merged=[];
+  // Anchor first; otherwise use the driver, then canonical variable order.
+  for(const start of [...anchors.keys(),...program.blocks]) if(links.get(start).length && !seen.has(start)) {
+    const fixed=anchors.has(start), pieces=[start], edges=new Set(), plan=fixed?[anchors.get(start)]:[];
+    seen.add(start);
+    for(const block of pieces)for(const e of links.get(block))if(!edges.has(e)) {
+      edges.add(e);
+      const from=parts.get(e.a).block===block?e.a:e.b, to=e.a===from?e.b:e.a, next=parts.get(to).block;
+      if(next.dimension && !seen.has(next)){seen.add(next);pieces.push(next);plan.push({e,from,to});}
+    }
+    const closed=edges.size!==plan.length, locked=fixed || closed;
+    const values=new Map(), joins=[], radius=id=>lengths.get(id).value;
+    let branch=closed, multiple=false;
+    // A pin gives at most two choices at each following block. Extra rows
+    // can only restrict this finite set. A sign lock is local only. In both
+    // cases verify the input assembly; do not pick a tree to solve a closure.
+    if(closed) {
+      if(!fixed && !radialSignLock(edges,parts,radius))continue;
+      if(![...edges].every(({a,b,d,angle})=>Math.abs(Math.hypot(radius(a)-radius(b)*cosine(angle),
+        radius(b)*sine(angle))-d)<=TOL*d))continue;
+      for(const b of pieces)for(const id of b.variables)values.set(id,radius(id));
+    } else for(const {e:{angle,d,key},from,to} of plan) {
+      const {block,sign,offset}=parts.get(to);
+      const r=values.get(from)??lengths.get(from).value, h=r*cosine(angle), p=r*sine(angle);
+      const gap=(d-p)*(d+p), minimum=h<=0?r:p;
+      if(fixed && !branch)assert(d>=minimum-TOL*Math.max(d,r),'E-CONFLICT',
+        {reason:'radial-chord-domain',related:key.split(':').map(Number),required:d,minimum});
+      if(!(gap>TOL*Math.max(r,d)**2))break; // tangency is not a strict chart
+      const far=h+(h<0?-1:1)*Math.sqrt(gap), other=(r-d)*(r+d)/far;
+      const parameter=s=>sign*(s*s-offset), [lo,hi]=block.interval;
+      // The domain includes EPS. A root on (or rounded across) a boundary
+      // is not proof that the OTHER root is the only legal assembly.
+      const valid=s=>{
+        const guard=64*Number.EPSILON;
+        if(!finite(s*s) || Math.abs(s-EPS)<=guard*Math.max(r,d,EPS))return null;
+        if(s<EPS)return false;
+        const t=parameter(s);
+        for(const bound of block.interval)if(bound!==null &&
+          Math.abs(t-bound)<=guard*Math.max(s*s,Math.abs(offset),Math.abs(bound)))return null;
+        return (lo===null || t>lo) && (hi===null || t<hi);
+      };
+      const a=valid(far), b=valid(other);if(a===null || b===null || (!a && !b))break;
+      let s=a?far:other;
+      if(a && b) {
+        // Keep the old side when the parent projection crosses the old child.
+        const side=oldAngles.has(key) && previous.has(to) && previous.has(from)?
+          previous.get(to).values[0]-previous.get(from).values[0]*cosine(oldAngles.get(key)):lengths.get(to).value-h;
+        if(!side)break;
+        s=side>0?far:other;branch=true;
+        if(links.get(block).length===1)multiple=true;
+      }
+      const t=parameter(s);
+      for(const x of block.expressions)values.set(x.variable,Math.sqrt(x.sign*t+x.offset));
+      if(!block.variables.every(id=>values.get(id)>EPS && finite(values.get(id))) || Math.abs(values.get(to)-s)>TOL*s)break;
+      joins.push({key,from,to,angle,d,side:Math.sign(s-h),...(a && b?{twoRoots:true}:{})});
+    }
+    if(!closed && joins.length!==plan.length)continue;
+    const variables=pieces.flatMap(b=>b.variables).sort((a,b)=>a-b);
+    // A merely local pin cannot enter a reduction assuming global constants.
+    if(locked && branch && variables.some(id=>external.has(id)))continue;
+    for(const [id,value] of values)for(const n of classes.get(id)) {
+      const old=lengths.get(n.id);
+      lengths.set(n.id,{...old,fixed:locked,value:Math.abs(value-old.value)<=EPS?old.value:value});
+    }
+    for(const e of edges)program.covered.add(e.key);
+    for(const b of pieces)replaced.add(b);
+    program.dof-=pieces.length-Number(!locked);
+    if(locked && branch)program.branch=true;
+    if(closed && !fixed)program.local=true;
+    if(fixed && multiple)program.multiple=true;
+    const proof=fixed?'finite-propagation':'local-sign-lock';
+    merged.push({variables,dimension:locked?0:1,pieces,...(closed?{proof,closure:[...edges]}:{joins})});
+  }
+  if(merged.length) {
+    program.kind='chord-linked-squared-lengths';
+    program.blocks=program.blocks.filter(b=>!replaced.has(b)).concat(merged);
+  }
 }
 
 function lengthDefinition(doc, cache) {
@@ -3077,9 +3196,9 @@ function relativeDefinition(doc, compiled, solved) {
   const continuous=mobile || dof>0 || lengthDof>0;
   const mobility=dof===0?'full':continuous?'under':'undetermined';
   const state=!bones.length?'empty':redundant.length?'over':mobility;
-  const unique=dof===0 && !certificate?.branch && (bones.length<=2 || certificate?.kind==='relative-frame-tree' || certificate?.vertices?.length===1);
-  const solution={existence:'satisfied',consistency:'consistent',uniqueness:unique?'unique':continuous?'multiple':'undetermined',
-    cardinality:unique?'one':continuous?'continuous':dof===0 && !certificate?.branch?'finite':'undetermined',
+  const unique=dof===0 && !certificate?.branch && !compiled.radial?.branch && (bones.length<=2 || certificate?.kind==='relative-frame-tree' || certificate?.vertices?.length===1);
+  const solution={existence:'satisfied',consistency:'consistent',uniqueness:unique?'unique':continuous || compiled.radial?.multiple?'multiple':'undetermined',
+    cardinality:unique?'one':continuous?'continuous':dof===0 && !certificate?.branch && !compiled.radial?.local?'finite':'undetermined',
     proof:angularDof===null && !mobile && continuous?'free-parameter':proof,
     equivalence:'common-rigid-motion',...(certificate?{certificate}:{})};
   return {state,mobility,dof,lengthDof,angularDof,redundant,issues,solution,equation:'consistent',scope:'relative-structure'};
@@ -3116,6 +3235,9 @@ function solutionCertificate(doc, cache, definition) {
   const sphere=cache.sphere;
   if (definition.lengthDof>0 || definition.dof>0) {
     uniqueness='multiple'; cardinality='continuous'; proof='free-parameter';
+  } else if (cache.compiled.radial?.branch) {
+    if(cache.compiled.radial.multiple)uniqueness='multiple';
+    proof='radial-branch';
   } else if (sphere && !definition.issues.length) {
     const fibers=[...sphere.spaces.values()];
     if (fibers.every(s=>s.dof===0 && s.branches!==null)) {
