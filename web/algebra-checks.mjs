@@ -9,6 +9,48 @@ const dist=(f,a,b,d)=>f.ok('dim.setSibDist',a[1],b[1],d);
 const points=f=>f.api.snapshot().points.map(p=>p.position);
 const options={objective:'sum-squared-displacement'};
 
+test('[algebra/signed quotient] a right angle transported through either parallel direction fixes the same radius',()=>{
+  for(const sign of [1,-1])for(const first of [false,true]) {
+    const f=fixture(),[a,b,c]=star(f,[[3,0,0],[0,4,0],[sign*6,0,0]]);
+    f.ok('dim.remove',b,'r');f.ok('rel.parallel',a,c,sign===1?'same':'opposite');
+    if(first)dist(f,a,b,5);
+    right(f,c,b);if(!first)dist(f,a,b,5);
+    assert.equal(expectDefinition(f,{dof:0}).placement.dof,3);
+    f.ok('file.open',f.ok('file.save'));expectDefinition(f,{dof:0});
+    f.ok('dim.removeAngle',b,c);assert.equal(expectDefinition(f,{dof:1}).lengthDof,1);
+    f.ok('history.undo');expectDefinition(f,{dof:0});
+    f.ok('dim.remove',c,'r');assert.equal(expectDefinition(f,{dof:1}).lengthDof,1);
+  }
+});
+
+test('[algebra/bridges] strict moving edges lift as a forest, not across a cycle or a pole',()=>{
+  const f=fixture(),[a,b,c]=star(f,[[3,0,0],[0,4,0],[0,0,12]],{lengths:false});
+  dist(f,a,b,5);dist(f,b,c,Math.sqrt(160));
+  assert.equal(expectDefinition(f,{dof:4}).lengthDof,3);
+  dist(f,c,a,Math.sqrt(153));const cycle=f.ok('model.definition');
+  assert.equal(cycle.dof,null);assert.ok(cycle.issues.some(r=>r.reason==='coupled-length-distance-block'));
+  f.ok('history.undo');expectDefinition(f,{dof:4});
+  const g=fixture(),[u,v]=star(g,[[1,0,0],[-2,0,0]],{lengths:false});
+  dist(g,u,v,3);assert.equal(g.ok('model.definition').dof,null);
+});
+
+test('[algebra/signed chord] supplementary angle survives the pullback to an equal-length class',()=>{
+  const f=fixture(),[a,b,c]=star(f,[[3,0,0],[1.5,Math.sqrt(6.75),0],[-6,0,0]],{lengths:false});
+  f.ok('dim.setLength',c,6);f.ok('rel.parallel',a,c,'opposite');f.ok('dim.setAngle',b,c,2*Math.PI/3);
+  f.ok('rel.equalLength',a,b);dist(f,a,b,3);expectDefinition(f,{dof:0});
+  near(geometry(f.api).lengths.get(2),3,'supplementary chord');
+});
+
+test('[algebra/support] an unresolved chord cannot certify its own radius, but cannot freeze a separate block',()=>{
+  const f=fixture(),[a,b,c]=star(f,[[3,0,0],[2,Math.sqrt(12),0],[6,0,0]]);
+  f.ok('dim.remove',b,'r');f.ok('rel.parallel',a,c,'same');f.ok('dim.setAngle',b,c,Math.PI/3);
+  dist(f,a,b,Math.sqrt(13));
+  const d=f.ok('model.definition');assert.equal(d.solution.cardinality,'undetermined');assert.equal(d.lengthDof,null);
+  f.ok('dim.remove',c,'r');const free=expectDefinition(f,{dof:null});
+  assert.equal(free.solution.cardinality,'continuous');assert.equal(free.placement.solution.uniqueness,'multiple');
+  f.ok('history.undo');assert.equal(f.ok('model.definition').mobility,'undetermined');
+});
+
 for(const order of [[0,1,2],[2,0,1],[1,2,0]]) test(`[algebra/odd-cycle-${order.join('')}] whole radial cycle fixes scale without fixed lengths`,()=>{
   const f=fixture(),ls=star(f,[[3,0,0],[0,4,0],[0,0,12]],{lengths:false});
   const edges=[[0,1,5],[0,2,Math.sqrt(153)],[1,2,Math.sqrt(160)]];

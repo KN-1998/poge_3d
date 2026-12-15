@@ -509,6 +509,16 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
       rows.set(angleKey([a,b]),{lines:pairIds(a,b),angle,value,source:'gram-span',derived:true,provisional:false});
     }
   }
+  // For fixed radii a distance supplies an angle. It stays a free radial
+  // product only if these angles lift along strict bridges (§4).
+  const moving=[...rows.values()].filter(r=>r.source==='sibling-distance' && r.provisional);
+  if(moving.length) {
+    const forest=components(),tied=new Set(doc.equalAngles?.flatMap(g=>g.terms.map(t=>angleKey(t.lines))));
+    for(const row of rows.values())if(!row.provisional)forest.join(...row.lines);
+    if(couplings.length || endpointRows.length || doc.nodes.some(n=>n.id && n.b.kind==='dim') ||
+      moving.some(r=>tied.has(angleKey(r.lines)) || Math.abs(sine(r.angle))<=branchGuard || !forest.join(...r.lines)))
+      for(const {lines} of moving)couplings.push({reason:'coupled-length-distance-block',lines});
+  }
   const compiledNodes=doc.nodes.map(n=>{
     const row=n.id && rows.get(angleKey([n.parent,n.id]));
     return row?{...n,a:param(row.angle,'dim')}:n;
@@ -1433,7 +1443,7 @@ function directionDependencies(program,id,peers) {
       support.every((a,i)=>support.every((b,j)=>j<=i || program.graph.get(a).get(b)?.input));
   });
   return rows.length?[{reason:'dependent-reference-directions',
-    lines:[id,...new Set(rows.flatMap(r=>r.terms.map(([key])=>Number(key))))],excess:affineReduce(rows).rank}]:[];
+    lines:[id,...new Set(rows.flatMap(r=>r.terms.map(([key])=>Number(key))).sort((a,b)=>a-b))],excess:affineReduce(rows).rank}]:[];
 }
 
 // A fixed reference Gram, not their approximate rendered axes, chooses the
@@ -1533,11 +1543,22 @@ function squaredLengthSpace(doc, lengths, prefer) {
     const id=lengths.get(n.id)?.group?.[0]??n.id;
     owner.set(n.id,id); if(!classes.has(id)) classes.set(id,[]); classes.get(id).push(n);
   }
-  for(const row of directionEquations(doc)) angles.set(angleKey(row.lines),row.angle);
+  for(const row of directionEquations(doc)) angles.set(angleKey(row.lines),row);
   for(const g of doc.equalAngles??[]) {
     const pin=g.terms.find(t=>angles.has(angleKey(t.lines)));
-    const value=g.zero?PI/2:pin?(pin.sign===1?angles.get(angleKey(pin.lines)):supplement(angles.get(angleKey(pin.lines)))):null;
-    if(value!==null) for(const t of g.terms) angles.set(angleKey(t.lines),t.sign===1?value:supplement(value));
+    const angle=pin && angles.get(angleKey(pin.lines)).angle;
+    const value=g.zero?PI/2:pin?(pin.sign===1?angle:supplement(angle)):null;
+    if(value!==null) for(const {lines,sign} of g.terms) angles.set(angleKey(lines),{lines,angle:sign===1?value:supplement(value)});
+  }
+  // Pull fixed products back through the signed quotient, never through a measured pose.
+  let axes;
+  function fixedAngle(points,key) {
+    if(angles.has(key))return angles.get(key).angle;
+    if(axes===undefined)axes=[...angles.values()].some(r=>pole(r.angle))?directionRelations(nodes.keys(),angles.values()):null;
+    if(!axes)return;
+    const [a,b]=points.map(id=>axes.signed.get(id));
+    const angle=a.axis===b.axis?0:axes.graph.get(a.axis).get(b.axis)?.angle;
+    return angle===undefined || a.sign===b.sign?angle:supplement(angle);
   }
   const graph=new Map([...classes.keys()].map(id=>[id,[]])), pins=new Map(), covered=new Set();
   for(const [id,members] of classes) {
@@ -1546,7 +1567,7 @@ function squaredLengthSpace(doc, lengths, prefer) {
   }
   for(const row of doc.distances??[]) {
     if(!row.points.every(id=>id && nodes.get(id).parent===nodes.get(row.points[0]).parent)) continue;
-    const key=angleKey(row.points), angle=angles.get(key); if(angle===undefined) continue;
+    const key=angleKey(row.points), angle=fixedAngle(row.points,key); if(angle===undefined) continue;
     const [a,b]=row.points.map(id=>owner.get(id)), value=square(row.value);
     if(a!==b && angle!==PI/2) continue;
     covered.add(key);
@@ -2156,6 +2177,7 @@ function tightDirectionGraph(graph) {
     }
     if(upper && lower && graph.get(ids[i]).get(ids[j]).input)redundant.push({reason:'metric-implied-angle',lines:pairIds(ids[i],ids[j])});
   }
+  redundant.sort(orderPairs); // component traversal must not reorder existing diagnostics
   const completed=new Map(ids.map(id=>[id,new Map(graph.get(id))]));
   for(const {lines,ticks} of forced) {
     const [a,b]=lines,edge={lines,ticks,angle:tickAngle(ticks),derived:true};
@@ -2553,7 +2575,7 @@ function heightRing(limit,ports,active,knownZero) {
 // The incidence components, not individual blocks or the whole drawing, are
 // the independent factors of the local relation (§4).
 function directionPortProduct(network,witness,shared) {
-  const incidence=components(),blocks=directionBlocks(network),factors=new Map(),unresolved=[];
+  const incidence=components(),blocks=directionBlocks(network),factors=new Map(),unresolved=[],redundant=[];
   let offset=2*network.size-3;
   for(const {graph} of blocks) {
     offset-=2*graph.size-3;
@@ -2574,9 +2596,12 @@ function directionPortProduct(network,witness,shared) {
   }
   for(const {graph} of blocks) {
     const factor=factors.get(incidence.find(graph));
-    if(factor)factor.graphs.push(graph.size===network.size?network:new Map([...graph].sort(([a],[b])=>a-b)));
-    else if(graph.size>2) {
-      const fixed=directionFibres({...witness,graph,groups:graph});
+    if(!factor && graph.size===2)continue;
+    const block=graph.size===network.size?network:new Map([...graph].sort(([a],[b])=>a-b));
+    if(factor)factor.graphs.push(block);
+    else {
+      const fixed=directionFibres({...witness,graph:block,groups:block});
+      if(fixed)redundant.push(...fixed.redundant);
       if(fixed?.dimension==null)unresolved.push([...graph.keys()]);
       else offset+=fixed.dimension;
     }
@@ -2595,6 +2620,7 @@ function directionPortProduct(network,witness,shared) {
     if(!dimension && !cert.variableCover)return null;
     cert.unresolved=unresolved;
   }
+  if(redundant.length)cert.redundant=redundant;
   if(offset)cert.blockOffset=offset;
   cert.dimension=unresolved.length || cert.variableCover?null:dimension;
   return cert;
@@ -2972,7 +2998,8 @@ function relativeDefinition(doc, compiled, solved) {
   const redundant=[...lengthInfo.redundant,...compiled.redundant.map(({lines,...proof})=>
     ({...proof,refs:[...new Set(lines)].map(id=>refs.get(id))}))];
   const floating=new Set(compiled.freeAngles.flatMap(g=>g.terms.map(t=>angleKey(t.lines))));
-  const rows=compiled.rows.filter(r=>!r.provisional && !floating.has(angleKey(r.lines)));
+  const pending=compiled.couplings.length>0 && compiled.rows.some(r=>r.provisional);
+  const rows=compiled.rows.filter(r=>!(pending && r.provisional) && !floating.has(angleKey(r.lines)));
   const meridians=bones.filter(n=>n.b.kind==='dim'),gauge=clockGauge(doc);
   let angularDof=null,proof='relative-domain-not-certified',certificate,mobile=false;
   if(!bones.length)angularDof=0;
@@ -2982,7 +3009,7 @@ function relativeDefinition(doc, compiled, solved) {
     const invariant=bones.every(n=>n.parent || n.a.kind==='free' && n.b.kind==='free');
     const shapeRows=[...rows.filter(r=>!r.lines.includes(0)),...frameRelations(doc)];
     const program=directionRelations(bones.map(n=>n.id),shapeRows);
-    const variable=compiled.freeAngles.length || compiled.rows.some(r=>r.provisional);
+    const variable=compiled.freeAngles.length || pending;
     // An oriented meridian not discharged as a common clock can constrain
     // shape. Dropping it proves only a superset: zero survives, positive DOF not.
     const pinnedRoots=bones.every(n=>n.parent || n.a.kind==='free' && n.b.kind==='free' || n.a.kind==='dim' && n.b.kind==='dim');
@@ -2999,7 +3026,7 @@ function relativeDefinition(doc, compiled, solved) {
         angularDof=0;proof='intrinsic-finite-direction-gram';
       }
     }
-    if(angularDof===null && exact && !compiled.finiteAngles.size && !compiled.rows.some(r=>r.provisional)) {
+    if(angularDof===null && exact && !compiled.finiteAngles.size && !pending) {
       const family=variable?directionFamily(program,compiled.freeAngles):program;
       // A connected, purely one-parameter chordal graph with maximal
       // triangles has the same continuous fibres throughout its PSD interval:
@@ -3040,15 +3067,33 @@ function relativeDefinition(doc, compiled, solved) {
     for(const ids of program.redundant) redundant.push({reason:'implied-angle',refs:ids.map(id=>refs.get(id))});
   }
   for(const {lines,...item} of certificate?.redundant??[])redundant.push({...item,refs:lines.map(id=>refs.get(id))});
-  const issues=angularDof===null?[{reason:certificate?.variableCover?'variable-zero-cover':certificate?.unresolved?'partial-direction-product':mobile?'polar-join-dimension':proof,refs:bones.map(n=>refs.get(n.id))}]:[];
+  const issues=[];
+  if(angularDof===null) {
+    const reason=certificate?.variableCover?'variable-zero-cover':certificate?.unresolved?'partial-direction-product':mobile?'polar-join-dimension':proof;
+    const ids=reason==='partial-direction-product'?[...new Set(certificate.unresolved.flat())]:bones.map(n=>n.id);
+    issues.push({reason,refs:ids.map(id=>refs.get(id))});
+  }
   const dof=angularDof===null?null:lengthDof+angularDof;
-  const mobility=dof===0?'full':mobile || dof>0 || lengthDof>0?'under':'undetermined';
+  const continuous=mobile || dof>0 || lengthDof>0;
+  const mobility=dof===0?'full':continuous?'under':'undetermined';
   const state=!bones.length?'empty':redundant.length?'over':mobility;
   const unique=dof===0 && !certificate?.branch && (bones.length<=2 || certificate?.kind==='relative-frame-tree' || certificate?.vertices?.length===1);
-  const solution={existence:'satisfied',consistency:'consistent',uniqueness:unique?'unique':mobile || dof>0?'multiple':'undetermined',
-    cardinality:unique?'one':mobile || dof>0?'continuous':dof===0 && !certificate?.branch?'finite':'undetermined',proof,
+  const solution={existence:'satisfied',consistency:'consistent',uniqueness:unique?'unique':continuous?'multiple':'undetermined',
+    cardinality:unique?'one':continuous?'continuous':dof===0 && !certificate?.branch?'finite':'undetermined',
+    proof:angularDof===null && !mobile && continuous?'free-parameter':proof,
     equivalence:'common-rigid-motion',...(certificate?{certificate}:{})};
   return {state,mobility,dof,lengthDof,angularDof,redundant,issues,solution,equation:'consistent',scope:'relative-structure'};
+}
+
+// A residual can restrict a block only if its path uses a length in that
+// block. Equal lengths share one variable, including across distant branches.
+function independentRadius(doc,compiled) {
+  if(!compiled.radial?.dof)return false;
+  const nodes=new Map(doc.nodes.map(n=>[n.id,n])),used=new Set();
+  for(const {points} of doc.distances??[])if(!compiled.radial.covered.has(angleKey(points)))
+    for(const {id} of pathBetween(i=>nodes.get(i),points))used.add(id);
+  for(const g of doc.equalLengths??[])if(g.some(id=>used.has(id)))used.add(g[0]);
+  return compiled.radial.blocks.some(b=>b.dimension && !b.variables.some(id=>used.has(id)));
 }
 
 function relationLengths(doc,compiled,refs) {
@@ -3187,8 +3232,8 @@ function createWorkbench(initial) {
         // subset dimension, however, is not the restricted set's dimension.
         const issues=solved.compiled.couplings.map(({lines,reason})=>({reason,
           refs:[...new Set(lines)].map(id=>solved.get(id).ref)}));
-        const relative=analysis.result;
-        if(relative.dof!==0 && solved.compiled.couplings.some(r=>r.reason==='unreduced-endpoint-distance-block')) {
+        const relative=analysis.result,free=independentRadius(doc,solved.compiled);
+        if(!free && relative.dof!==0 && solved.compiled.couplings.some(r=>r.reason==='unreduced-endpoint-distance-block')) {
           const certificate=convexMetricBranch(doc,solved.compiled,solved);
           if(certificate) {
             Object.assign(relative,{dof:0,lengthDof:0,angularDof:0,mobility:'full',state:relative.redundant.length?'over':'full',issues:[]});
@@ -3197,9 +3242,11 @@ function createWorkbench(initial) {
         }
         for(const result of [analysis.result,analysis.result.placement]) {
           if(result.dof===0) continue;
-          Object.assign(result,{dof:null,lengthDof:null,angularDof:null,mobility:'undetermined',
-            state:result.redundant.length?'over':'undetermined',issues:[...result.issues,...issues]});
-          Object.assign(result.solution,{uniqueness:'undetermined',cardinality:'undetermined',proof:'coupled-relation-domain-not-certified'});
+          const mobility=free?'under':'undetermined';
+          Object.assign(result,{dof:null,lengthDof:null,angularDof:null,mobility,
+            state:result.redundant.length?'over':mobility,issues:[...result.issues,...issues]});
+          Object.assign(result.solution,free?{uniqueness:'multiple',cardinality:'continuous',proof:'free-parameter'}:
+            {uniqueness:'undetermined',cardinality:'undetermined',proof:'coupled-relation-domain-not-certified'});
           delete result.solution.certificate;
         }
       }

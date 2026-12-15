@@ -93,5 +93,33 @@ check((await snap()).definition.dof===null,'removing support invalidates the cer
 await run('history.undo');check((await snap()).definition.dof===0,'undo restores the relation proof');
 const saved2=await run('file.save');await run('file.open',saved2);
 check((await snap()).definition.dof===0,'serialized relations reconstruct the same certificate');
+// Releasing a radius proves motion even when the angular dimension is not known.
+await run('file.new');
+const freeRadius=await page.evaluate(O=>{
+  const A=Poge3D.agent,step=(action,...args)=>({action,args}),line=i=>[O,{$from:i}];
+  A.describe({actions:['draw.start','draw.extend','dim.setLength','dim.setAngle','dim.remove']});
+  const initial=A.inspect(),t=60.00000004*Math.PI/180,d=Math.cos(t),b=(1-d+Math.sqrt((1-d)*(1+3*d)))/2,c=1-d-b;
+  const vectors=[[1,0,0],[0,1,0],[0,0,1],[d,b,c],[c,d,b],[b,c,d]];
+  const steps=vectors.map((v,i)=>i?step('draw.extend',O,v.map(x=>x*(i+1))):step('draw.start',v));
+  for(let i=0;i<6;i++)steps.push(step('dim.setLength',line(i),i+1));
+  for(let i=0;i<3;i++) {
+    for(const j of [0,3])steps.push(step('dim.setAngle',line(i+j),line((i+1)%3+j),Math.PI/2));
+    steps.push(step('dim.setAngle',line(i),line(i+3),t));
+  }
+  if(!A.preview(steps).ok)throw Error('assembly preview');
+  const made=A.apply(steps,{ifRevision:initial.revision}),before=A.inspect();
+  if(!made.ok || before.state.definition.mobility!=='undetermined')throw Error('uncertified angular block');
+  const release=[step('dim.remove',[O,made.data.steps[3].data],'r')],pre=A.preview(release);
+  const clean=A.inspect().revision===before.revision;
+  if(!pre.ok || !clean || !A.apply(release,{ifRevision:before.revision}).ok)throw Error('radius release');
+  return [pre.data.definition,A.inspect({since:before.revision}).delta.definition,A.inspect().state.definition];
+},O);
+check(freeRadius.every(d=>d.mobility==='under' && d.dof===null && d.solution.uniqueness==='multiple'),'preview, incremental and snapshot agree on the free radius');
+await tick();
+check((await page.locator('#definition').innerText()).includes('自由度待判') &&
+  (await page.locator('#definition').getAttribute('title')).includes('连续可动'),'UI distinguishes motion from a known dimension');
+await run('history.undo');check((await snap()).definition.solution.uniqueness==='undetermined','undo discards the independent motion proof');
+await run('history.redo');await run('file.open',await run('file.save'));
+check((await snap()).definition.solution.cardinality==='continuous','reload restores continuous motion without guessing DOF');
 check(errors.length===0,'no page runtime errors');
 return {checks,measured,errors};

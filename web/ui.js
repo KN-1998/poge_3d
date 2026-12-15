@@ -59,6 +59,7 @@ const conflictReasons = {
   'uncertified-reference-shape':'参考方向间的形状尚未获得独立性证明',
   'distance-equation-residual':'重建坐标未满足原始距离方程',
   'equal-angle-equation-residual':'重建坐标未满足原始等角方程',
+  'dependent-reference-directions':'参考方向线性相关，部分夹角已由其余关系确定',
   'metric-implied-angle':'其余角度路径已同时确定此夹角的上下界',
   'partial-direction-product':'已证明部分结构可动；另有独立约束块的自由度尚未确定',
   'variable-zero-cover':'已证明结构可动；零乘积关系在不同分支上的自由度可能不同，当前数量待判',
@@ -426,7 +427,8 @@ function renderPanels() {
   $('viewName').textContent = ({ '3d': '三维视图', base: '基面视图', zero: '零位面视图' })[state.view.mode];
   for (const [name, on] of Object.entries(state.display)) $(name).checked = on;
   const {state:definition,mobility,dof,redundant,issues,solution}=state.definition;
-  $('definition').textContent = definitionNames[definition] + (definition==='empty' || dof===null ? '' : ` · ${dof} 个内部自由度`);
+  $('definition').textContent = definitionNames[definition] + (definition==='empty' ? '' :
+    dof!==null ? ` · ${dof} 个内部自由度` : mobility==='under' ? ' · 自由度待判' : '');
   const solutionText={one:'构型唯一',finite:'内部形状仅有离散可能；不据此宣称全局唯一',continuous:'存在连续可动范围',undetermined:'解集结构尚待判定'};
   $('definition').title = [`相对结构：${definitionNames[mobility]}`, `世界位姿自由度：${state.definition.placement.dof ?? "未判定"}（不等于内部变形）`, `方程：当前构型满足约束；${solutionText[solution.cardinality]}`, ...[...redundant,...issues].map(item=>
     `${item.refs.map(refPath).join('、')}：${conflictReasons[item.reason] ?? item.reason}`)].join('\n');
