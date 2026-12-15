@@ -2096,27 +2096,64 @@ function radialSignLock(edges,parts,radius) {
   return false;
 }
 
-// On a strict side, a chord is an invertible map between open intervals.
-// Intern reduced words, installing the reverse step at the same time. Equal
-// words prove equal maps; differing words do NOT prove different maps.
-function radialIdentity(edges,graph,radius) {
-  const links=new Map(), words=new Map([[edges.values().next().value.a,0]]), steps=[new Map()];
-  for(const e of edges)for(const id of [e.a,e.b]) {
-    if(!links.has(id))links.set(id,[]);links.get(id).push(e);
+// A strict chord acts by z' = sign*z + offset in a scalar chart. For an
+// oblique chord z=acos(r sin(angle)/d), z'=x*(angle-y*z). Compare exact
+// angle labels, never computed phases, sines or rounded block offsets.
+function radialStep(pool,prev,{angle,d},[x,y]) {
+  let chart,offset,sign=-x*y;
+  if(pole(angle)) {chart=1;offset=rational(y*d);}
+  else if(angle===PI/2) {chart=2;offset=qSquare(d);}
+  else {
+    const t=angleTicks(angle);
+    chart=d+':'+(t===undefined?'raw:'+angle:Math.min(t,HALF_TURN-t));
+    offset=rational(x*(t??1));
   }
-  // Include the original right-angle rows, not rounded block offsets.
-  for(const [a,u] of words)for(const e of [...graph.get(a),...(links.get(a)??[])]) {
+  if(prev.chart===chart) {
+    offset=qAdd(offset,sign===1?prev.offset:qNeg(prev.offset));
+    sign*=prev.sign;prev=prev.prev;
+    if(sign===1 && !offset[0])return prev;
+  }
+  const key=prev.id+'|'+chart+'|'+sign+'|'+qText(offset);
+  if(!pool.has(key))pool.set(key,{id:pool.size+1,prev,chart,sign,offset});
+  return pool.get(key);
+}
+
+function radialPathProof(edges,graph,radius) {
+  const links=new Map(), pool=new Map(), seen=new Set();
+  const incident=id=>{
+    if(!links.has(id))links.set(id,new Set(graph.get(id)));
+    return links.get(id);
+  };
+  for(const e of edges){incident(e.a).add(e);incident(e.b).add(e);}
+  const words=new Map([[links.keys().next().value,{id:0}]]);
+  let same=true;
+  for(const [a,u] of words)for(const e of incident(a)) {
+    if(seen.has(e))continue;seen.add(e);
     const b=e.a===a?e.b:e.a, r=radius(a), s=radius(b), sides=radialSides(r,s,e.angle);
-    if(!sides || r<=EPS || s<=EPS)return false;
-    const [x,y]=sides, key=e.angle+':'+e.d+':', label=key+x+':'+y;
-    let v=steps[u].get(label);
-    if(v===undefined) {
-      v=steps.length;steps[u].set(label,v);steps.push(new Map([[key+y+':'+x,u]]));
-    }
-    if(words.has(b) && words.get(b)!==v)return false;
-    words.set(b,v);
+    if(!sides || r<=EPS || s<=EPS)return null;
+    const v=radialStep(pool,u,e,sides);
+    if(!words.has(b))words.set(b,v);
+    else if(words.get(b)!==v)same=false;
   }
-  return true;
+  if(same)return 'local-path-identity';
+  // Strict pendant maps extend both ways. Only the 2-core needs a converse;
+  // deleting edge objects rather than endpoint pairs preserves parallel edges.
+  const leaves=[];
+  for(const [a,list] of links)if(list.size===1)leaves.push(a);
+  for(const a of leaves) {
+    const e=links.get(a).values().next().value,b=e.a===a?e.b:e.a;
+    seen.delete(e);links.get(b).delete(e);
+    if(links.get(b).size===1)leaves.push(b);
+  }
+  // Only affine/power germs have the converse here (Panazzolo, Thm 1.7).
+  // Nonidentity isolates an EXISTING solution; a small residual is not one.
+  for(const {a,b,angle,d} of seen) {
+    const r=radius(a),s=radius(b);
+    if(!pole(angle) && angle!==PI/2)return null;
+    const sum=angle===PI/2?qAdd(qSquare(r),qSquare(s)):qSquare(qAdd(rational(r),rational(angle===PI?s:-s)));
+    if(qAdd(sum,qNeg(qSquare(d)))[0])return null;
+  }
+  return 'local-power-lock';
 }
 
 // Contracted blocks expose one signed-affine parameter each. In a rooted
@@ -2147,7 +2184,9 @@ function linkRadialBlocks(program,chords,graph,classes,lengths,previous,external
       if(next.dimension && !seen.has(next)){seen.add(next);pieces.push(next);plan.push({e,from,to});}
     }
     const values=new Map(), joins=[], radius=id=>values.get(id)??lengths.get(id).value;
-    const closed=edges.size!==plan.length, locked=fixed || (closed && radialSignLock(edges,parts,radius));
+    const closed=edges.size!==plan.length;
+    let proof=fixed?'finite-propagation':closed && radialSignLock(edges,parts,radius)?'local-sign-lock':null;
+    let locked=!!proof;
     const satisfied=()=>[...edges].every(({a,b,d,angle})=>Math.abs(Math.hypot(radius(a)-radius(b)*cosine(angle),
       radius(b)*sine(angle))-d)<=TOL*d);
     // A single prescribed radius is an evaluation of the same local map.
@@ -2192,24 +2231,32 @@ function linkRadialBlocks(program,chords,graph,classes,lengths,previous,external
       joins.push({key,from,to,angle,d,side:Math.sign(s-h),...(a && b?{twoRoots:true}:{})});
     }
     if(lift && joins.length!==plan.length)continue;
+    // Certify the witness we actually publish, not a rounded intermediate
+    // from lifting a different root. The exact equations still decide equality.
+    for(const [id,v] of values) {
+      const old=lengths.get(id).value;
+      if(Math.abs(v-old)<=EPS)values.set(id,old);
+    }
     if(closed) {
-      if(!satisfied() || (lift && !radialIdentity(edges,graph,radius)))continue;
+      if(!satisfied())continue;
+      if(lift) {
+        const path=radialPathProof(edges,graph,radius);
+        if(!path || (fixed && path!=='local-path-identity'))continue;
+        if(!fixed){proof=path;locked=path==='local-power-lock';}
+      }
       if(locked)for(const b of pieces)for(const id of b.variables)values.set(id,radius(id));
     }
     const variables=pieces.flatMap(b=>b.variables).sort((a,b)=>a-b);
     // A merely local pin cannot enter a reduction assuming global constants.
     if(locked && branch && variables.some(id=>external.has(id)))continue;
-    for(const [id,value] of values)for(const n of classes.get(id)) {
-      const old=lengths.get(n.id);
-      lengths.set(n.id,{...old,fixed:locked,value:Math.abs(value-old.value)<=EPS?old.value:value});
-    }
+    for(const [id,value] of values)for(const n of classes.get(id))
+      lengths.set(n.id,{...lengths.get(n.id),fixed:locked,value});
     for(const e of edges)program.covered.add(e.key);
     for(const b of pieces)replaced.add(b);
     program.dof-=pieces.length-Number(!locked);
     if(locked && branch)program.branch=true;
     if(closed && locked && !fixed)program.local=true;
     if(fixed && multiple)program.multiple=true;
-    const proof=fixed?'finite-propagation':locked?'local-sign-lock':'local-path-identity';
     merged.push({variables,dimension:locked?0:1,pieces,...(closed?{proof,closure:[...edges]}:{joins})});
   }
   if(merged.length) {

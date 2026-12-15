@@ -227,6 +227,83 @@ test('[algebra/transport-pin] changing a dimension evaluates the map; contradict
   f.ok('history.undo');f.ok('dim.setLength',ls[0],3.2);near(geometry(f.api).lengths.get(3),3.2);
 });
 
+// Measure actual positions after each operation via fixture. Tests vary the
+// driver and graph order independently of the implementation's spanning tree.
+test('[algebra/path-sum] unequal offsets close exactly; a decimal near miss does not',()=>{
+  for(const sign of [-1,1])for(const delta of [0,1e-12]) {
+    const f=fixture(),rs=[3,4,5,6],l=star(f,rs.map((r,i)=>[i%2?sign*r:r,0,0]),{lengths:false});
+    for(let i=0;i<3;i++)f.ok('dim.setAngle',l[i],l[i+1],sign<0?Math.PI:0);
+    const ds=sign<0?[7,9,11,9]:[1,1,1,3];
+    for(let i=3;i>0;i--)dist(f,l[i],l[(i+1)%4],ds[i]);
+    if(delta && sign>0){f.reject('E-SOLVE','dim.setSibDist',l[0][1],l[1][1],ds[0]+delta);continue;}
+    dist(f,l[0],l[1],ds[0]+delta);
+    if(delta){assert.equal(radius(f),null);continue;}
+    assert.equal(radius(f),1);
+    f.ok('edit.move',[l[1][1]],[sign*4.25,0,0],{scope:'follow'});
+    const {lengths}=geometry(f.api);rs.forEach((r,i)=>near(lengths.get(i+1),r+.25*(i%2?1:sign)));
+    f.ok('dim.setLength',l[2],5);assert.equal(radius(f),0);near(geometry(f.api).lengths.get(1),3);
+    f.ok('dim.remove',l[2],'r');assert.equal(radius(f),1);
+  }
+});
+
+test('[algebra/path-square] unequal right chords cancel inside two oblique maps',()=>{
+  // 5² - 20² + 40² - 35² = 0; neither pair consists of inverse edges.
+  const f=fixture(),l=star(f,[[3,0,0],[0,4,0],[Math.sqrt(384),0,0],[0,Math.sqrt(1216),0],[0,0,3],[2,Math.sqrt(8),2]],{lengths:false});
+  for(let i=0;i<6;i++)f.ok('dim.setAngle',l[i],l[(i+1)%6],Math.PI/(i<4?2:3));
+  [5,20,40,35,Math.sqrt(13),Math.sqrt(13)].forEach((d,i)=>dist(f,l[i],l[(i+1)%6],d));
+  assert.equal(radius(f),1);f.ok('edit.move',[l[1][1]],[0,3.9,0],{scope:'follow'});
+  const {lengths}=geometry(f.api);near(lengths.get(2),3.9);near(lengths.get(1),lengths.get(5));
+  near(lengths.get(3)**2,400-3.9**2);assert.equal(radius(f),1);
+});
+
+test('[algebra/path-phase] supplementary angles share a scale without an inverse pair',()=>{
+  const rad=a=>a*Math.PI/180,angle=[45,135,45,45],direction=[0,45,-90,-45];
+  for(const reverse of [false,true]) {
+    const lengths=t=>[t,45+t,90-t,45-t].map(a=>5*Math.SQRT2*Math.cos(rad(a)));
+    const f=fixture(),l=star(f,lengths(10).map((r,i)=>[r*Math.cos(rad(direction[i])),r*Math.sin(rad(direction[i])),0]),{lengths:false});
+    for(let i=0;i<4;i++)f.ok('dim.setAngle',l[i],l[(i+1)%4],rad(angle[i]));
+    for(const i of reverse?[3,2,1,0]:[0,1,2,3])dist(f,l[i],l[(i+1)%4],5);
+    assert.equal(radius(f),1);f.ok('file.open',f.ok('file.save'));
+    const rs=lengths(12),driver=reverse?2:0;
+    f.ok('dim.setLength',l[driver],rs[driver]);assert.equal(radius(f),0);
+    const measured=geometry(f.api).lengths;rs.forEach((r,i)=>near(measured.get(i+1),r));
+    f.ok('history.undo');assert.equal(radius(f),1);f.ok('history.redo');assert.equal(radius(f),0);
+  }
+});
+
+test('[algebra/path-lock] external tangency isolates a positive cycle, but a nearby inconsistent target proves nothing',()=>{
+  // r²+s²=25, (9-r)²+(12-s)²=100: equality in the triangle inequality
+  // forces (3,4), even though the two first-order conditions are dependent.
+  for(const k of [.125,16])for(const delta of [0,1e-12]) {
+    const f=fixture(),l=star(f,[[3,0,0],[0,4,0],[0,-8,0],[-6,0,0]].map(p=>p.map(x=>x*k)),{lengths:false});
+    right(f,l[0],l[1]);f.ok('rel.parallel',l[1],l[2],'opposite');f.ok('rel.parallel',l[3],l[0],'opposite');
+    for(const i of k<1?[0,1,2,3]:[3,2,1,0])dist(f,l[i],l[(i+1)%4],[5,12,10,9+delta][i]*k);
+    if(delta){assert.equal(radius(f),null);continue;}
+    expectDefinition(f,{dof:0});assert.equal(f.ok('model.normalForm').radial.blocks[0].proof,'local-power-lock');
+    f.ok('history.undo');assert.equal(radius(f),1);f.ok('history.redo');expectDefinition(f,{dof:0});
+    f.ok('file.open',f.ok('file.save'));expectDefinition(f,{dof:0});
+  }
+});
+
+test('[algebra/path-core] changing the root and adding an oblique tree cannot unlock a longer mixed circuit',()=>{
+  const dirs=[[1,0,0],[0,1,0],[0,-1,0],[-1,0,0]],rs=[3,4,8,6,9,12,16,12];
+  for(const reverse of [false,true]) {
+    const f=fixture(),p=rs.map((r,i)=>dirs[i%4].map(x=>x*r)),tail=[1,0,Math.sqrt(3)];
+    const l=star(f,reverse?[tail,...p.reverse()]:[...p,tail],{lengths:false});if(reverse)l.reverse();
+    right(f,l[0],l[1]);
+    for(let i=2;i<8;i++)f.ok('rel.parallel',l[i],l[Number(i%4===1 || i%4===2)],i%4<2?'same':'opposite');
+    f.ok('dim.setAngle',l[0],l[8],Math.PI/3);
+    if(reverse)dist(f,l[8],l[0],Math.sqrt(7));
+    for(let i=0;i<8;i++) {
+      const j=(i+1)%8;dist(f,l[i],l[j],i%2?rs[i]+rs[j]:Math.hypot(rs[i],rs[j]));
+    }
+    if(!reverse){assert.equal(radius(f),1);dist(f,l[8],l[0],Math.sqrt(7));}
+    assert.equal(radius(f),0);assert.equal(f.ok('model.normalForm').radial.blocks[0].proof,'local-power-lock');
+    assert.notEqual(f.ok('model.definition').solution.uniqueness,'unique');
+    f.ok('history.undo');assert.equal(radius(f),1);f.ok('history.redo');assert.equal(radius(f),0);
+  }
+});
+
 test('[algebra/transport-guard] a balanced loop with different maps is not a motion certificate',()=>{
   const f=fixture(),rs=[3,3.25,3.5,3.75];
   const ls=star(f,rs.map((r,i)=>[Math.cos(i*Math.PI/2),Math.sin(i*Math.PI/2),1].map(x=>r*x/Math.SQRT2)),{lengths:false});
