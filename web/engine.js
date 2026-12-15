@@ -2333,23 +2333,35 @@ function directionFamily(program, groups) {
   return {...program,graph};
 }
 
-// Each column is one monomial, NOT an independent geometric variable.
-// Pivot monomials may scale independently iff their exponents are independent
-// modulo the free columns on the strict ports (relative rigidity, §4).
-function portDimension(equations,ports,strict,exact) {
+// A strict monomial scales independently iff its unit row belongs to
+// the row space of the exponent table restricted to strict ports (§4).
+// Find ALL such columns at once before choosing equation pivots.
+function portDimension(equations,ports,active,exact) {
   if(!equations.length)return exact?ports.length:null;
-  if(equations.length>64 || new Set(equations.flatMap(e=>e.terms.map(([key])=>key))).size>128)return null;
-  const {columns,rows,rank}=affineReduce(equations,(a,b)=>Number(strict(b))-Number(strict(a)));
+  const keys=[...new Set(equations.flatMap(e=>e.terms.map(([key])=>key)))];
+  if(equations.length>64 || keys.length>128)return null;
+  const exponents=new Map([...active].map(v=>[v,{value:0,terms:[]}]));
+  for(const key of keys)for(const v of key)exponents.get(v)?.terms.push([key,1]);
+  const table=affineReduce([...exponents.values()]);
+  const support=(row,columns)=>columns.filter(c=>row.get(c)?.[0]);
+  const scales=new Set();
+  for(const row of table.rows) {
+    const terms=support(row,table.columns);
+    if(terms.length===1 && [...terms[0]].every(v=>active.has(v)))scales.add(terms[0]);
+  }
+  const {columns,rows,rank}=affineReduce(equations,(a,b)=>Number(scales.has(b))-Number(scales.has(a)));
   if(rows.slice(rank).some(row=>row.get('')[0]))return null;
-  const pivots=new Set(rows.slice(0,rank).map(row=>columns.find(c=>row.get(c)?.[0])));
-  if(ports.every(v=>rows.some(row=>{
-    const terms=columns.filter(c=>row.get(c)?.[0]);
-    return terms.length===1 && terms[0]===v.repeat(terms[0].length);
-  })))return 0;
-  if(![...pivots].every(strict))return null;
-  const exponentRank=keys=>affineReduce(keys.map(c=>({value:0,
-    terms:[...c].filter(strict).map(v=>[v,1])}))).rank;
-  if(exponentRank(columns)!==rank+exponentRank(columns.filter(c=>!pivots.has(c))))return null;
+  const used=new Set();
+  for(const row of rows.slice(0,rank)) {
+    const terms=support(row,columns),key=terms[0];
+    if(scales.has(key))continue;
+    // A zero product is a union of hyperplanes, even at a crossing.
+    // Only disjoint supports form a product. A lone pure power is finite.
+    if(terms.length!==1 || row.get('')[0] && key!==key[0].repeat(key.length))return null;
+    const factors=new Set([...key].filter(v=>!active.has(v)));
+    if(!factors.size)return null;
+    for(const v of factors){if(used.has(v))return null;used.add(v);}
+  }
   return exact || rank===ports.length?ports.length-rank:null;
 }
 
@@ -2475,7 +2487,7 @@ function heightRing(limit,ports,active) {
     // whose radicand is a positive constant plus a homogeneous polynomial.
     const inward=r=>!equations.length && !r.k && r.get('')>0n && new Set([...r.keys()].map(v=>v.length)).size<=2;
     const liftsAll=roots.every((h,k)=>!k || h.side || forced.has(k) || inward(h.r));
-    return portDimension(equations,ports,strict,exact && liftsAll);
+    return portDimension(equations,ports,active,exact && liftsAll);
   }
   return {zero,one,two,plus,minus,times,sq,root,term,close,dimension};
 }

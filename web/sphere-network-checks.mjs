@@ -1003,12 +1003,16 @@ test('[Joint ports] opposite sheets cut a circle while coincident sheets leave t
     f.ok('history.undo');expectDefinition(f,{dof:2});
   }
 });
+function portProductFixture(x,y,reverse) {
+  const p=Math.sqrt(1-x*x),q=Math.sqrt(1-y*y);
+  const {f,lines}=angleFixture([...orthogonal,[x,0,p],[y,q,0],[x,0,-p],[y,-q,0]],
+    [...rightAngles,[1,3,90],[1,5,90],[2,4,90],[2,6,90],[3,4,x*y===0?90:60]],{reverse});
+  for(const i of [3,4])f.ok('rel.equalAngles',[[lines[0],lines[i]],[lines[0],lines[i+2]]]);
+  return {f,lines};
+}
 test('[Joint ports] product xy is one column, x² and xy together determine both readings',()=>{
   for(const reverse of [false,true])for(const x of [.8,Math.sqrt(.75)]) {
-    const y=.5/x,p=Math.sqrt(1-x*x),q=Math.sqrt(1-y*y);
-    const {f,lines}=angleFixture([...orthogonal,[x,0,p],[y,q,0],[x,0,-p],[y,-q,0]],
-      [...rightAngles,[1,3,90],[1,5,90],[2,4,90],[2,6,90],[3,4,60]],{reverse});
-    for(const i of [3,4])f.ok('rel.equalAngles',[[lines[0],lines[i]],[lines[0],lines[i+2]]]);
+    const {f,lines}=portProductFixture(x,.5/x,reverse);
     expectDefinition(f,{dof:1});near(pairCosine(f,lines[3],lines[4]),.5);
     if(x>.85){f.ok('dim.setAngle',lines[3],lines[5],Math.PI/3);isolatedShape(f);}
   }
@@ -1020,5 +1024,24 @@ test('[Joint ports] an unmarked bridge remains an observable, never a saved lock
     // 4 axes minus a common rotation and two independent opposite-edge equalities.
     const d=expectDefinition(f,{dof:3});assert.equal(d.solution.certificate.portCount,3);
     assert.equal(geometry(f.api).doc.pairs?.length??0,0);
+  }
+});
+
+// A product at zero has intersecting real branches, not a double lock.
+test('[Joint ports] xy=0 retains one dimension on either branch and at their crossing',()=>{
+  for(const reverse of [false,true])for(const [x,y] of [[0,0],[0,.6],[-.4,0],[0,1e-7]]) {
+    const {f,lines}=portProductFixture(x,y,reverse);
+    near(pairCosine(f,lines[0],lines[3]),x);near(pairCosine(f,lines[0],lines[4]),y);
+    expectDefinition(f,{dof:1});f.ok('dim.removeAngle',lines[3],lines[4]);expectDefinition(f,{dof:2});
+    f.ok('history.undo');expectDefinition(f,{dof:1});
+  }
+});
+test('[Joint ports] overlapping zero products cannot be counted as independent rows',()=>{
+  for(const reverse of [false,true]) {
+    const {f,lines}=angleFixture([...orthogonal,[0,0,1],[0,0,-1],[0,1,0],[0,-1,0],[0,1,0],[0,-1,0]],
+      [...rightAngles,[1,3,90],[1,4,90],[2,5,90],[2,6,90],[2,7,90],[2,8,90],[3,5,90],[3,7,90]],{reverse});
+    for(const i of [3,5,7])f.ok('rel.equalAngles',[[lines[0],lines[i]],[lines[0],lines[i+1]]]);
+    // xy=xz=0 contains the entire plane x=0; the other branch is a line.
+    const d=f.ok('model.definition');assert.ok(d.dof===null || d.dof===2);assert.notEqual(d.mobility,'full');
   }
 });
