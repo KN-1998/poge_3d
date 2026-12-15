@@ -1724,10 +1724,14 @@ function linkRadialBlocks(program,chords,graph,classes,lengths,previous,external
     }
     const values=new Map(), joins=[], radius=id=>values.get(id)??lengths.get(id).value;
     const closed=edges.size!==plan.length, locked=fixed || (closed && radialSignLock(edges,parts,radius));
-    const lift=!closed || !locked;
+    const satisfied=()=>[...edges].every(({a,b,d,angle})=>Math.abs(Math.hypot(radius(a)-radius(b)*cosine(angle),
+      radius(b)*sine(angle))-d)<=TOL*d);
+    // A single prescribed radius is an evaluation of the same local map.
+    // Do not silently choose a driver between independent fixed boundaries.
+    const lift=!closed || !locked || (fixed && !satisfied());
+    if(closed && lift && fixed && [...edges].some(e=>[e.a,e.b].some(id=>
+      id!==plan[0].from && !parts.get(id).block.dimension)))continue;
     let branch=closed, multiple=false;
-    // Locked closures certify only the supplied assembly. In a free closure
-    // the trial substitution is private until all paths are proved identical.
     if(lift)for(const {e:{angle,d,key},from,to} of plan) {
       const {block,sign,offset}=parts.get(to);
       const r=radius(from), h=r*cosine(angle), p=r*sine(angle);
@@ -1765,9 +1769,7 @@ function linkRadialBlocks(program,chords,graph,classes,lengths,previous,external
     }
     if(lift && joins.length!==plan.length)continue;
     if(closed) {
-      if(![...edges].every(({a,b,d,angle})=>Math.abs(Math.hypot(radius(a)-radius(b)*cosine(angle),
-        radius(b)*sine(angle))-d)<=TOL*d))continue;
-      if(!locked && !radialIdentity(edges,graph,radius))continue;
+      if(!satisfied() || (lift && !radialIdentity(edges,graph,radius)))continue;
       if(locked)for(const b of pieces)for(const id of b.variables)values.set(id,radius(id));
     }
     const variables=pieces.flatMap(b=>b.variables).sort((a,b)=>a-b);

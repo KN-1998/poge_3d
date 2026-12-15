@@ -205,7 +205,26 @@ test('[algebra/transport-network] independent return paths share one parameter i
     const {lengths}=geometry(f.api);near(lengths.get(1),r);near(lengths.get(2),r);
     angles.forEach((theta,i)=>near(lengths.get(3+i),r*Math.cos(theta)+Math.sqrt(ds[i]**2-(r*Math.sin(theta))**2)));
     assert.equal(radius(f),1);
+    f.ok('dim.setLength',a,r);assert.equal(radius(f),0);
+    f.ok('dim.setLength',a,3);assert.equal(radius(f),0);
+    const updated=geometry(f.api).lengths;[3,3,...rs].forEach((v,i)=>near(updated.get(i+1),v));
+    f.ok('history.undo');near(geometry(f.api).lengths.get(2),r);
+    f.ok('history.redo');near(geometry(f.api).lengths.get(2),3);
+    f.ok('dim.remove',a,'r');assert.equal(radius(f),1);
   }
+});
+
+test('[algebra/transport-pin] changing a dimension evaluates the map; contradictory pins are atomic',()=>{
+  const f=fixture(),ls=star(f,[3,4,3,4].map((r,i)=>[Math.cos(i*Math.PI/2),Math.sin(i*Math.PI/2),1].map(x=>r*x/Math.SQRT2)),{lengths:false});
+  for(let i=0;i<4;i++)f.ok('dim.setAngle',ls[i],ls[(i+1)%4],Math.PI/3);
+  for(let i=3;i>=0;i--)dist(f,ls[i],ls[(i+1)%4],Math.sqrt(13));
+  f.ok('dim.setLength',ls[0],3);f.ok('dim.setLength',ls[0],3.1);
+  const u=(3.1+Math.sqrt(52-3*3.1**2))/2, {lengths}=geometry(f.api);
+  [3.1,u,3.1,u].forEach((v,i)=>near(lengths.get(i+1),v));assert.equal(radius(f),0);
+  f.ok('dim.setLength',ls[2],3.1);const saved=f.ok('file.save');
+  const result=f.api.run('dim.setLength',ls[0],3.2);assert.equal(result.ok,false);
+  assert.equal(f.ok('file.save'),saved);assert.equal(radius(f),0);
+  f.ok('history.undo');f.ok('dim.setLength',ls[0],3.2);near(geometry(f.api).lengths.get(3),3.2);
 });
 
 test('[algebra/transport-guard] a balanced loop with different maps is not a motion certificate',()=>{
