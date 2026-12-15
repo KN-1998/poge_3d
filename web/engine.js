@@ -2549,13 +2549,65 @@ function heightRing(limit,ports,active,knownZero) {
   return {zero,one,two,plus,minus,times,sq,root,term,close,dimension};
 }
 
+// Cut axes separate rotations; shared scalars can still couple distant blocks.
+// The incidence components, not individual blocks or the whole drawing, are
+// the independent factors of the local relation (§4).
+function directionPortProduct(network,witness,shared) {
+  const incidence=components(),blocks=directionBlocks(network),factors=new Map(),unresolved=[];
+  let offset=2*network.size-3;
+  for(const {graph} of blocks) {
+    offset-=2*graph.size-3;
+    let regular=false;
+    for(const [i,links] of graph)for(const [j,row] of links)if(i<j) {
+      if(row.parameter!==undefined)incidence.join(graph,row.parameter);
+      // Fixed poles were already quotiented. A purely variable block must
+      // also exhibit a nonparallel pair before we count a relative twist.
+      regular ||= row.parameter===undefined || witness.independent([i,j]);
+    }
+    if(!regular)return null;
+  }
+  for(let p=0;p<shared;p++) {
+    const key=incidence.find(p);
+    if(key===p)return null; // no observable edge for this parameter
+    if(!factors.has(key))factors.set(key,{graphs:[],parameters:[]});
+    factors.get(key).parameters.push(p);
+  }
+  for(const {graph} of blocks) {
+    const factor=factors.get(incidence.find(graph));
+    if(factor)factor.graphs.push(graph.size===network.size?network:new Map([...graph].sort(([a],[b])=>a-b)));
+    else if(graph.size>2) {
+      const fixed=directionFibres({...witness,graph,groups:graph});
+      if(fixed?.dimension==null)unresolved.push([...graph.keys()]);
+      else offset+=fixed.dimension;
+    }
+  }
+  const cert={proof:'joint-height-fibre',shared:true,portCount:shared,steps:[],checks:0};
+  let dimension=offset;
+  for(const {graphs,parameters} of factors.values()) {
+    const d=jointDirectionFibre(graphs,witness,parameters);
+    if(!d){for(const g of graphs)unresolved.push([...g.keys()]);continue;}
+    cert.port??=d.port;cert.portCount+=d.portCount-parameters.length;
+    cert.steps.push(...d.steps);cert.checks+=d.checks;
+    if(d.variableCover)cert.variableCover=true;
+    dimension+=d.dimension??0;
+  }
+  if(unresolved.length) {
+    if(!dimension && !cert.variableCover)return null;
+    cert.unresolved=unresolved;
+  }
+  if(offset)cert.blockOffset=offset;
+  cert.dimension=unresolved.length || cert.variableCover?null:dimension;
+  return cert;
+}
+
 // Construct a single two-reference order, not a search over assemblies.
 // Ports are shared angle groups, or a missing Gram entry for a fixed network.
-function jointDirectionFibre(network,witness,shared=0) {
-  const {triple,independent,nonzero,zeroInner}=witness,limit={};
-  if(shared>64)return null;
+function jointDirectionFibre(graphs,witness,parameters=[]) {
+  const {triple,independent,nonzero,zeroInner}=witness,limit={},shared=parameters.length;
+  if(shared>64 || !graphs.length)return null;
   try {
     const symbol=i=>String.fromCharCode(65+i),ports=Array.from({length:shared||1},(_,i)=>symbol(i)),active=new Set();
+    const labels=new Map(parameters.map((p,i)=>[p,ports[i]]));
     const marked=row=>row.parameter!==undefined,readings=new Map();
     function observe(key,a,b) {
       if(nonzero(a,b))active.add(key);
@@ -2565,29 +2617,19 @@ function jointDirectionFibre(network,witness,shared=0) {
       }
     }
     const knownZero=v=>readings.get(v)?.every(([a,b])=>zeroInner(a,2,b));
-    // Blocks share scalar parameters, not a frame. Glue only along cut
-    // axes, counting each relative rotation once, including isolated arms.
-    const blocks=shared?directionBlocks(network):[{graph:network}],plans=[];
-    let offset=2*network.size-3;
-    for(const {graph:part} of blocks) {
-      offset-=2*part.size-3;
-      if(shared && ![...part.values()].some(links=>[...links.values()].some(marked))) {
-        if(part.size===2)continue;
-        const fixed=directionFibres({...witness,graph:part,groups:part});
-        if(fixed?.dimension==null)return null;
-        offset+=fixed.dimension;continue;
-      }
-      const graph=part.size===network.size?network:new Map([...part].sort(([a],[b])=>a-b));
+    const plans=[];let checks=0,interior=true,encodable=true;
+    for(const graph of graphs) {
       let seed,port,best=0;
       for(const [i,links] of graph)for(const [j,row] of links)if(i<j) {
+        checks++;
         if(marked(row)) {
-          observe(ports[row.parameter],i,j);
+          observe(labels.get(row.parameter),i,j);
           if(!port || !independent(port))port=[i,j];
         }
         else {
           // Doubling modulo 180° reaches 0° or ±60° exactly iff the
           // microdegree label is divisible by the odd part of 60,000,000.
-          if(row.ticks===undefined || row.ticks%(60e6/256))return null;
+          if(row.ticks===undefined || row.ticks%(60e6/256))encodable=false;
           if(shared && independent([i,j])) {
             const score=Number(row.ticks===90e6)+(shared>1?2*(links.size+graph.get(j).size):0);
             if(!seed || score>=best){seed=[i,j];best=score;}
@@ -2627,15 +2669,30 @@ function jointDirectionFibre(network,witness,shared=0) {
           // A missing Gram entry is an observable port, never a captured value.
           next=bridge;
           const {id,pair:[,v]}=next;
-          const parameter=ports.length;
-          ports.push(symbol(parameter));observe(ports[parameter],id,v);
-          extra.set(id,{parameter,sign:1});
+          const key=symbol(ports.length);
+          ports.push(key);observe(key,id,v);extra.set(id,key);
         }
-        const {id,pair}=next;
-        steps.push({axis:id,references:pair,side:Math.sign(triple(id,...pair))});known.add(id);
+        const {id,pair}=next,side=Math.sign(triple(id,...pair));
+        if(interior && !side) {
+          // A contact can open by a common inward motion if its local Gram
+          // is affine in the ports and positive definite at zero (§4).
+          const [u,v]=pair,base=graph.get(u).get(v);
+          if(!base)interior=false;
+          else {
+            const fixed=[base,graph.get(id).get(u),graph.get(id).get(v)].filter(r=>!marked(r));
+            interior=fixed.length===3 || fixed.reduce((s,r)=>s+Math.abs(r.angle-PI/2),0)<PI/2-branchGuard;
+          }
+        }
+        steps.push({axis:id,references:pair,side});known.add(id);
       }
+      // Only actual edges used by the seed and the two projections are spent.
+      checks-=Number(!!shared)+2*steps.length-extra.size;
       plans.push({graph,seed,port,steps,extra});
     }
+    const cert={proof:'joint-height-fibre',port:plans[0].port,shared:!!shared,portCount:ports.length,
+      steps:plans.flatMap(p=>p.steps),checks};
+    if(!checks && interior)return {...cert,dimension:ports.length};
+    if(!encodable)return null;
     const {zero,one,two,plus,minus,times,sq,root,term,close,dimension}=heightRing(limit,ports,active,knownZero);
     const targets=new Map([[0,two],[90e6,zero],[60e6,one]]);
     function twice(t) {
@@ -2643,7 +2700,7 @@ function jointDirectionFibre(network,witness,shared=0) {
       if(!targets.has(t))targets.set(t,root(plus(two,twice(2*t)),1));
       return targets.get(t);
     }
-    const target=row=>marked(row)?term(BigInt(2*row.sign),ports[row.parameter]):twice(row.ticks);
+    const target=row=>marked(row)?term(BigInt(2*row.sign),labels.get(row.parameter)):twice(row.ticks);
     // Only scaled Gram entries G and oriented volumes T cross a step.
     // T(P,R,S) uses the mixed Gram minor, not coordinates of P,R,S.
     const axes=new Map(),put=(id,m,data)=>axes.set(id,{order:axes.size,m,dots:new Map(),volumes:new Map(),...data});
@@ -2664,15 +2721,14 @@ function jointDirectionFibre(network,witness,shared=0) {
       if(!volumes.has(key))volumes.set(key,combine(p,T(u,b,c),T(v,b,c),minus(times(G(u,b),G(v,c)),times(G(u,c),G(v,b)))));
       return volumes.get(key);
     }
-    let checks=0;
     for(const {graph,seed,port,steps,extra} of plans) {
       const [i,j]=seed??port,edge=graph.get(i).get(j);
       axes.clear();
       put(i,one);put(j,seed?two:one);
-      axes.get(j).dots.set(i,seed?target(edge):term(BigInt(edge?.sign??1),ports[edge?.parameter??0]));
+      axes.get(j).dots.set(i,seed?target(edge):term(BigInt(edge?.sign??1),edge?labels.get(edge.parameter):ports[0]));
       for(const {axis:id,references:[u,v],side} of steps) {
         const links=graph.get(id),m=axes.get(u).m,n=axes.get(v).m;
-        const A=times(m,target(links.get(u))),B=times(n,target(links.get(v)??extra.get(id)));
+        const A=times(m,target(links.get(u))),B=times(n,extra.has(id)?term(2n,extra.get(id)):target(links.get(v)));
         const aa=sq(m),bb=sq(n),c=G(u,v),k=minus(times(aa,bb),sq(c));
         const f=minus(times(bb,A),times(c,B)),g=minus(times(aa,B),times(c,A));
         const h=root(minus(times(term(4n),k),plus(times(A,f),times(B,g))),side);
@@ -2680,15 +2736,12 @@ function jointDirectionFibre(network,witness,shared=0) {
         put(id,w,{u,v,f,g,h,dots:new Map([[u,times(k,A)],[v,times(k,B)]])});
         for(const other of links.keys())if(other!==u && other!==v && axes.has(other)) {
           const e=minus(times(two,G(id,other)),times(times(w,axes.get(other).m),target(links.get(other))));
-          close(e);checks++;
+          close(e);
         }
       }
     }
     const d=dimension();
-    if(!d)return null;
-    if(d.dimension!==null)d.dimension+=offset;
-    return {proof:'joint-height-fibre',...d,port:plans[0].port,shared:!!shared,portCount:ports.length,
-      steps:plans.flatMap(p=>p.steps),checks,...(offset?{blockOffset:offset}:{})};
+    return d && {...cert,...d};
   } catch(error) {if(error!==limit)throw error;return null;}
 }
 
@@ -2741,7 +2794,7 @@ function directionFibres(program, variableTargets=false, shared=false) {
       // Keep the original incidence for the cross proof. A derived same-side
       // diagonal is not a new restriction and must not hide the bipartition.
       fibre=crossFibre(part);
-      if(!fibre && program.triple)fibre=jointDirectionFibre(part,program);
+      if(!fibre && program.triple)fibre=jointDirectionFibre([part],program);
       if(!fibre) {
         if(tight)factor(tight.graph,part.keys().next().value,false);
         else unresolved.push([...part.keys()]);
@@ -2882,7 +2935,7 @@ function branchFibres(program,rows,solved,shared=0) {
   }
   const witness={independent,triple,nonzero,zeroInner};
   if(shared) {
-    const joint=jointDirectionFibre(program.graph,witness,shared);
+    const joint=directionPortProduct(program.graph,witness,shared);
     return joint && {...joint,kind:joint.proof,branch:{domain:'current-open-branch'}};
   }
   const identities=[],forest=components(),profiles=new Map();

@@ -1108,3 +1108,38 @@ test('[Joint blocks] adding an unconnected arm, a bridge or a fixed block preser
     expectDefinition(f,{dof:3});const g=fixture();g.ok('file.open',f.ok('file.save'));expectDefinition(g,{dof:3});
   }
 });
+test('[Joint blocks] a locked reading leaves independent contact motion, even about a common axis',()=>{
+  for(const hinge of [false,true])for(const reverse of [false,true])for(const angle of [60,90,60.00000004]) {
+    const p=Array(3).fill(1/Math.sqrt(3)),t=angle*Math.PI/180;
+    const a=hinge?0:4,b=hinge?4:5;
+    const vectors=[...orthogonal,p,...(hinge?[]:[orthogonal[0]]),[Math.cos(t),Math.sin(t),0],[Math.cos(t/2),Math.sin(t/2),0]];
+    const {f,lines}=angleFixture(vectors,[...rightAngles,[a,b,angle]],{reverse});
+    // 3x²=1 is isolated. y=cos(t/2) is at the end of an interval, not isolated.
+    const groups=[[0,1,2].map(i=>[lines[i],lines[3]]),[a,b].map(i=>[lines[i],lines[b+1]])];
+    if(reverse)groups.reverse();
+    for(const group of groups)f.ok('rel.equalAngles',group);
+    const dof=hinge?2:4;expectDefinition(f,{dof});
+    const g=fixture();g.ok('file.open',f.ok('file.save'));expectDefinition(g,{dof});
+  }
+});
+test('[Joint blocks] a mixed block links both remote readings transitively, not a third independent one',()=>{
+  for(const reverse of [false,true]) {
+    const p=Array(3).fill(1/Math.sqrt(3)),v=[...orthogonal,p,...orthogonal,p,...orthogonal.slice(0,2),p];
+    const {f,lines}=angleFixture(v,[...rightAngles,[4,5,90],[4,6,90],[5,6,90],[8,9,90]],{reverse});
+    // 3x²=1; x²+2y²=1. The last two projections see y or a separate z.
+    const x=[[0,3],[1,3],[2,3],[4,7]],y=[[5,7],[6,7]],z=[[8,10],[9,10]];
+    const mark=g=>f.ok('rel.equalAngles',g.map(([i,j])=>[lines[i],lines[j]]));
+    for(const g of reverse?[z,y,x]:[x,y,z])mark(g);
+    expectDefinition(f,{dof:7});mark([y[0],z[0]]);expectDefinition(f,{dof:6});
+    f.ok('history.undo');expectDefinition(f,{dof:7});
+  }
+});
+test('[Joint blocks] an unproved closure cannot suppress the motion of a separate axis',()=>{
+  const {f,lines}=coupledFrames(60.00000004,{});
+  const p=[O,f.ok('draw.extend',O,[1,1,1])];f.ok('dim.setLength',p,Math.sqrt(3));
+  f.ok('rel.equalAngles',[[lines[0],p],[lines[1],p]]);
+  const d=f.ok('model.definition');assert.equal(d.mobility,'undetermined');assert.equal(d.dof,null);
+  const a=[O,f.ok('draw.extend',O,[3,1,4])];f.ok('dim.setLength',a,Math.sqrt(26));
+  const under=expectDefinition(f,{dof:null});assert.equal(under.issues[0].reason,'partial-direction-product');
+  assert.equal(under.solution.cardinality,'continuous');
+});
