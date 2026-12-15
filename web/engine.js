@@ -2551,8 +2551,8 @@ function heightRing(limit,ports,active,knownZero) {
 
 // Construct a single two-reference order, not a search over assemblies.
 // Ports are shared angle groups, or a missing Gram entry for a fixed network.
-function jointDirectionFibre(graph,{triple,independent,nonzero,zeroInner},shared=0) {
-  const limit={};
+function jointDirectionFibre(network,witness,shared=0) {
+  const {triple,independent,nonzero,zeroInner}=witness,limit={};
   if(shared>64)return null;
   try {
     const symbol=i=>String.fromCharCode(65+i),ports=Array.from({length:shared||1},(_,i)=>symbol(i)),active=new Set();
@@ -2565,61 +2565,76 @@ function jointDirectionFibre(graph,{triple,independent,nonzero,zeroInner},shared
       }
     }
     const knownZero=v=>readings.get(v)?.every(([a,b])=>zeroInner(a,2,b));
-    let seed,port,best=0;
-    for(const [i,links] of graph)for(const [j,row] of links)if(i<j) {
-      if(marked(row)) {
-        observe(ports[row.parameter],i,j);
-        if(!port || !independent(port))port=[i,j];
+    // Blocks share scalar parameters, not a frame. Glue only along cut
+    // axes, counting each relative rotation once, including isolated arms.
+    const blocks=shared?directionBlocks(network):[{graph:network}],plans=[];
+    let offset=2*network.size-3;
+    for(const {graph:part} of blocks) {
+      offset-=2*part.size-3;
+      if(shared && ![...part.values()].some(links=>[...links.values()].some(marked))) {
+        if(part.size===2)continue;
+        const fixed=directionFibres({...witness,graph:part,groups:part});
+        if(fixed?.dimension==null)return null;
+        offset+=fixed.dimension;continue;
       }
-      else {
-        // Doubling modulo 180° reaches 0° or ±60° exactly iff the
-        // microdegree label is divisible by the odd part of 60,000,000.
-        if(row.ticks===undefined || row.ticks%(60e6/256))return null;
-        if(shared && independent([i,j])) {
-          const score=Number(row.ticks===90e6)+(shared>1?2*(links.size+graph.get(j).size):0);
-          if(!seed || score>=best){seed=[i,j];best=score;}
+      const graph=part.size===network.size?network:new Map([...part].sort(([a],[b])=>a-b));
+      let seed,port,best=0;
+      for(const [i,links] of graph)for(const [j,row] of links)if(i<j) {
+        if(marked(row)) {
+          observe(ports[row.parameter],i,j);
+          if(!port || !independent(port))port=[i,j];
         }
-      }
-    }
-    if(!shared)for(const [i,links] of graph)for(const j of graph.keys())if(i<j && !links.has(j)) {
-      let count=0;for(const id of links.keys())if(graph.get(j).has(id))count++;
-      if(count>best && independent([i,j])){best=count;port=[i,j];}
-    }
-    if(!port || !seed && !independent(port))return null;
-    const [i,j]=seed??port,edge=graph.get(i).get(j),steps=[];
-    if(!shared)observe(ports[0],i,j);
-    const known=new Set([i,j]),extra=new Map();
-    while(known.size<graph.size) {
-      let next,bridge;
-      for(const [id,links] of graph)if(!known.has(id)) {
-        const refs=[...known].filter(k=>links.has(k));
-        if(ports.length===1)refs.sort((a,b)=>Number(marked(links.get(a)))-Number(marked(links.get(b))));
-        // Prefer a transverse pair without branching on possible assemblies.
-        const u=refs.find(k=>independent([id,k]));
-        const v=u!==undefined?refs.find(k=>k!==u && triple(id,u,k)):undefined;
-        const pair=v!==undefined?[u,v]:independent(refs);
-        if(!pair) {
-          if(!bridge && u!==undefined) {
-            const other=[...known].find(k=>!links.has(k) && triple(id,u,k));
-            if(other!==undefined)bridge={id,pair:[u,other]};
+        else {
+          // Doubling modulo 180° reaches 0° or ±60° exactly iff the
+          // microdegree label is divisible by the odd part of 60,000,000.
+          if(row.ticks===undefined || row.ticks%(60e6/256))return null;
+          if(shared && independent([i,j])) {
+            const score=Number(row.ticks===90e6)+(shared>1?2*(links.size+graph.get(j).size):0);
+            if(!seed || score>=best){seed=[i,j];best=score;}
           }
-          continue;
         }
-        const cost=pair.filter(k=>marked(links.get(k))).length;
-        if(!next || cost<next.cost)next={id,pair,cost};
-        if(!cost)break;
       }
-      if(!next) {
-        if(!bridge || ports.length>=64)return null;
-        // A missing Gram entry is an observable port, never a captured value.
-        next=bridge;
-        const {id,pair:[,v]}=next;
-        const parameter=ports.length;
-        ports.push(symbol(parameter));observe(ports[parameter],id,v);
-        extra.set(id,{parameter,sign:1});
+      if(!shared)for(const [i,links] of graph)for(const j of graph.keys())if(i<j && !links.has(j)) {
+        let count=0;for(const id of links.keys())if(graph.get(j).has(id))count++;
+        if(count>best && independent([i,j])){best=count;port=[i,j];}
       }
-      const {id,pair}=next;
-      steps.push({axis:id,references:pair,side:Math.sign(triple(id,...pair))});known.add(id);
+      if(!port || !seed && !independent(port))return null;
+      const [i,j]=seed??port,steps=[];
+      if(!shared)observe(ports[0],i,j);
+      const known=new Set([i,j]),extra=new Map();
+      while(known.size<graph.size) {
+        let next,bridge;
+        for(const [id,links] of graph)if(!known.has(id)) {
+          const refs=[...known].filter(k=>links.has(k));
+          if(ports.length===1)refs.sort((a,b)=>Number(marked(links.get(a)))-Number(marked(links.get(b))));
+          // Prefer a transverse pair without branching on possible assemblies.
+          const u=refs.find(k=>independent([id,k]));
+          const v=u!==undefined?refs.find(k=>k!==u && triple(id,u,k)):undefined;
+          const pair=v!==undefined?[u,v]:independent(refs);
+          if(!pair) {
+            if(!bridge && u!==undefined) {
+              const other=[...known].find(k=>!links.has(k) && triple(id,u,k));
+              if(other!==undefined)bridge={id,pair:[u,other]};
+            }
+            continue;
+          }
+          const cost=pair.filter(k=>marked(links.get(k))).length;
+          if(!next || cost<next.cost)next={id,pair,cost};
+          if(!cost)break;
+        }
+        if(!next) {
+          if(!bridge || ports.length>=64)return null;
+          // A missing Gram entry is an observable port, never a captured value.
+          next=bridge;
+          const {id,pair:[,v]}=next;
+          const parameter=ports.length;
+          ports.push(symbol(parameter));observe(ports[parameter],id,v);
+          extra.set(id,{parameter,sign:1});
+        }
+        const {id,pair}=next;
+        steps.push({axis:id,references:pair,side:Math.sign(triple(id,...pair))});known.add(id);
+      }
+      plans.push({graph,seed,port,steps,extra});
     }
     const {zero,one,two,plus,minus,times,sq,root,term,close,dimension}=heightRing(limit,ports,active,knownZero);
     const targets=new Map([[0,two],[90e6,zero],[60e6,one]]);
@@ -2632,8 +2647,6 @@ function jointDirectionFibre(graph,{triple,independent,nonzero,zeroInner},shared
     // Only scaled Gram entries G and oriented volumes T cross a step.
     // T(P,R,S) uses the mixed Gram minor, not coordinates of P,R,S.
     const axes=new Map(),put=(id,m,data)=>axes.set(id,{order:axes.size,m,dots:new Map(),volumes:new Map(),...data});
-    put(i,one);put(j,seed?two:one);
-    axes.get(j).dots.set(i,seed?target(edge):term(BigInt(edge?.sign??1),ports[edge?.parameter??0]));
     const combine=(p,A,B,N)=>plus(plus(times(p.f,A),times(p.g,B)),times(p.h,N));
     function G(a,b) {
       const p=axes.get(a);
@@ -2652,21 +2665,30 @@ function jointDirectionFibre(graph,{triple,independent,nonzero,zeroInner},shared
       return volumes.get(key);
     }
     let checks=0;
-    for(const {axis:id,references:[u,v],side} of steps) {
-      const links=graph.get(id),m=axes.get(u).m,n=axes.get(v).m;
-      const A=times(m,target(links.get(u))),B=times(n,target(links.get(v)??extra.get(id)));
-      const aa=sq(m),bb=sq(n),c=G(u,v),k=minus(times(aa,bb),sq(c));
-      const f=minus(times(bb,A),times(c,B)),g=minus(times(aa,B),times(c,A));
-      const h=root(minus(times(term(4n),k),plus(times(A,f),times(B,g))),side);
-      const w=times(two,k);
-      put(id,w,{u,v,f,g,h,dots:new Map([[u,times(k,A)],[v,times(k,B)]])});
-      for(const other of links.keys())if(other!==u && other!==v && axes.has(other)) {
-        const e=minus(times(two,G(id,other)),times(times(w,axes.get(other).m),target(links.get(other))));
-        close(e);checks++;
+    for(const {graph,seed,port,steps,extra} of plans) {
+      const [i,j]=seed??port,edge=graph.get(i).get(j);
+      axes.clear();
+      put(i,one);put(j,seed?two:one);
+      axes.get(j).dots.set(i,seed?target(edge):term(BigInt(edge?.sign??1),ports[edge?.parameter??0]));
+      for(const {axis:id,references:[u,v],side} of steps) {
+        const links=graph.get(id),m=axes.get(u).m,n=axes.get(v).m;
+        const A=times(m,target(links.get(u))),B=times(n,target(links.get(v)??extra.get(id)));
+        const aa=sq(m),bb=sq(n),c=G(u,v),k=minus(times(aa,bb),sq(c));
+        const f=minus(times(bb,A),times(c,B)),g=minus(times(aa,B),times(c,A));
+        const h=root(minus(times(term(4n),k),plus(times(A,f),times(B,g))),side);
+        const w=times(two,k);
+        put(id,w,{u,v,f,g,h,dots:new Map([[u,times(k,A)],[v,times(k,B)]])});
+        for(const other of links.keys())if(other!==u && other!==v && axes.has(other)) {
+          const e=minus(times(two,G(id,other)),times(times(w,axes.get(other).m),target(links.get(other))));
+          close(e);checks++;
+        }
       }
     }
     const d=dimension();
-    return d && {proof:'joint-height-fibre',...d,port,shared:!!shared,portCount:ports.length,steps,checks};
+    if(!d)return null;
+    if(d.dimension!==null)d.dimension+=offset;
+    return {proof:'joint-height-fibre',...d,port:plans[0].port,shared:!!shared,portCount:ports.length,
+      steps:plans.flatMap(p=>p.steps),checks,...(offset?{blockOffset:offset}:{})};
   } catch(error) {if(error!==limit)throw error;return null;}
 }
 

@@ -1074,3 +1074,37 @@ test('[Joint ports] nonzero product loops have one alternating scaling until a s
     f.ok('history.redo');isolatedShape(f);
   }
 });
+
+test('[Joint blocks] two projection relations share their reading, not their relative orientation',()=>{
+  for(const hinge of [false,true])for(const shared of [false,true])for(const pin of [false,true]) {
+    // 3x²=1 on a full triad pins the other reading only if the group crosses blocks.
+    const x=pin?1/Math.sqrt(3):.42,p=[x,x,Math.sqrt(1-2*x*x)];
+    const vectors=[...orthogonal,p,...orthogonal.slice(hinge?1:0),p];
+    const [a,b,c,d]=hinge?[0,4,5,6]:[4,5,6,7];
+    const {f,lines}=angleFixture(vectors,[...rightAngles,[a,b,90],[b,c,90],[a,c,90]],{reverse:pin});
+    const groups=[(pin?[0,1,2]:[0,1]).map(i=>[lines[i],lines[3]]),[a,b].map(i=>[lines[i],lines[d]])];
+    for(const g of shared?[groups.flat()]:groups)f.ok('rel.equalAngles',g);
+    const dof=(hinge?1:3)+(shared?1:2)-Number(pin);
+    const cert=expectDefinition(f,{dof}).solution.certificate;
+    assert.equal(cert.portCount,shared?1:2);assert.equal(cert.blockOffset,hinge?1:3);
+    if(hinge && shared && pin) {
+      f.ok('dim.setAngle',lines[1],lines[c],Math.PI/2);isolatedShape(f);
+      f.ok('history.undo');expectDefinition(f,{dof:1});
+    }
+  }
+});
+test('[Joint blocks] adding an unconnected arm, a bridge or a fixed block preserves the existing fibre',()=>{
+  for(const opts of [{},{chain:true,reverse:true}]) {
+    const {f,lines}=productGraph([.8,.625,.8,.625],ringEdges(4),opts);
+    const arm=[O,f.ok('draw.extend',O,[3,1,4])];
+    assert.equal(expectDefinition(f,{dof:4}).lengthDof,1);
+    f.ok('dim.setLength',arm,Math.sqrt(26));expectDefinition(f,{dof:3});
+    // A fixed bridge does not need to be on the algebraic angle grid.
+    f.ok('dim.setAngle',arm,lines[0],Math.acos(pairCosine(f,arm,lines[0])));expectDefinition(f,{dof:2});
+    const a=[O,f.ok('draw.extend',O,[1,-3,0])],b=[O,f.ok('draw.extend',O,[6,2,-5])];
+    for(const line of [a,b])f.ok('dim.setLength',line,line===a?Math.sqrt(10):Math.sqrt(65));
+    for(const pair of [[arm,a],[a,b],[b,arm]])f.ok('rel.perpendicular',...pair);
+    // The attached triangle is rigid, but can still spin about the arm.
+    expectDefinition(f,{dof:3});const g=fixture();g.ok('file.open',f.ok('file.save'));expectDefinition(g,{dof:3});
+  }
+});
