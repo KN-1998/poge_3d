@@ -662,7 +662,8 @@ function setAngleGroups(doc, groups) {
       }
     }
     const entries=keys.map(k=>({...terms.get(k),sign:seen.get(k)})).sort(orderPairs);
-    if(entries.length>1 || zero) result.push({terms:entries,...(zero?{zero:true}:{})});
+    const reference=groups.findLast(g=>g.reference && keys.includes(angleKey(g.reference)))?.reference;
+    if(entries.length>1 || zero) result.push({terms:entries,...(zero?{zero:true}:{}),...(reference?{reference}:{})});
   }
   if(result.length) doc.equalAngles=result; else delete doc.equalAngles;
 }
@@ -733,6 +734,12 @@ function sharedAngleDomain(group,axes) {
 
 // One compiler feeds reconstruction, definition and diagnostics. Derived angular
 // targets are an evaluation of expressions, NEVER dimensions written to the file.
+function inputFrames(doc) {
+  const frames=new Map([[0,doc.seedFrame ?? I]]);
+  for(const n of doc.nodes) if(n.id) frames.set(n.id,relative(frames.get(n.parent),n.a.value,n.b.value));
+  return frames;
+}
+const chordCos=(a,b,d)=>clamp((a*a+b*b-d*d)/(2*a*b),-1,1);
 function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(n=>[n.id,n]))), targets, angleReference) {
   const nodes=new Map(doc.nodes.map(n=>[n.id,n])), rows=new Map(), freeAngles=[], finiteAngles=new Set(), redundant=[], couplings=[];
   redundant.push(...(lengths.radial?.redundant??[]));
@@ -760,10 +767,9 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
     const [a,b]=points.map(length), lo=Math.abs(a-b), hi=a+b, provisional=!points.every(fixedLength);
     assert(value>=lo-TOL && value<=hi+TOL,provisional?'E-SOLVE':'E-CONFLICT',
       {reason:provisional?'coupled-length-distance-block':'triangle-inequality',related:points,required:value,range:[lo,hi]});
-    put(points,Math.acos(clamp((a*a+b*b-value*value)/(2*a*b),-1,1)),'sibling-distance',provisional);
+    put(points,Math.acos(chordCos(a,b,value)),'sibling-distance',provisional);
   }
-  const frames=new Map([[0,doc.seedFrame ?? I]]);
-  if(doc.equalAngles?.length) for(const n of doc.nodes) if(n.id) frames.set(n.id,relative(frames.get(n.parent),n.a.value,n.b.value));
+  const frames=doc.equalAngles?.length?inputFrames(doc):null;
   const fixedAxes=()=>{
     const poles=[...rows.values()].filter(r=>!r.provisional && r.source!=='equal-angle' && pole(r.angle));
     return poles.length?directionRelations(nodes.keys(),poles).signed:null;
@@ -782,9 +788,8 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
     if(excess && !derived) redundant.push({reason:'equal-angle-fixed-values',lines:group.terms.flatMap(t=>t.lines),excess});
     const reference=angleReference && group.terms.find(t=>angleKey(t.lines)===angleKey(angleReference.lines));
     const signedAngle=(angle,sign)=>sign===1?angle:supplement(angle);
-    const first=group.terms[0];
-    const preferred=reference?signedAngle(angleReference.angle,reference.sign):
-      signedAngle(siblingAngle(...first.lines.map(id=>frames.get(id)[2])),first.sign);
+    const first=group.terms.find(t=>group.reference && angleKey(t.lines)===angleKey(group.reference))??group.terms[0];
+    const preferred=signedAngle(siblingAngle(...first.lines.map(id=>frames.get(id)[2])),first.sign);
     const hard=group.zero?PI/2:fixed[0]?.value;
     const value=hard ?? pins[0]?.value ?? preferred;
     const {boundary:domain,low,high}=sharedAngleDomain(group,derived?fixedAxes():inputAxes), isFree=hard===undefined && !pins.length;
@@ -1048,13 +1053,15 @@ function sphereProgram(doc, prefer, equations=directionEquations(doc)) {
   // Fixed world directions have a known mutual shape without adding dimensions.
   const connected=(a,b)=>graph.get(a).has(b) || anchors.has(a) && anchors.has(b);
   const live=new Map([...graph].map(([id,links])=>[id,new Map(links)])), plan=[];
-  const drive=signed.get(prefer?.drive)?.axis, first=signed.get(prefer?.first)?.axis;
+  const first=signed.get(prefer?.first)?.axis;
+  const rank=new Map((doc.drives??[]).map((id,i)=>[signed.get(id).axis,i+1]).reverse());
+  if(prefer?.drive)rank.set(signed.get(prefer.drive).axis,0);
   // Retain the reference edge as late as the graph permits. This is placement
   // preference, not a pair of world-direction locks.
   const reference=new Set(prefer?.angleReference?.lines.map(id=>signed.get(id).axis));
   const depth=id=>{let d=0; for(let n=nodes.get(id);n?.id;n=nodes.get(n.parent)) d++;return d;};
   const queue=[...groups.keys()].filter(id=>!anchors.has(id)).sort((a,b)=>
-    Number(a===drive)-Number(b===drive) || Number(reference.has(a))-Number(reference.has(b)) || Number(b===first)-Number(a===first) || depth(b)-depth(a) || b-a);
+    (rank.get(b)??Infinity)-(rank.get(a)??Infinity) || Number(reference.has(a))-Number(reference.has(b)) || Number(b===first)-Number(a===first) || depth(b)-depth(a) || b-a);
   for (let i=0;i<queue.length;i++) {
     const id=queue[i], links=live.get(id); if (!links) continue;
     const peers=[...links.keys()];
@@ -1075,7 +1082,7 @@ function sphereProgram(doc, prefer, equations=directionEquations(doc)) {
 }
 
 // Direction reconstruction precedes parent-frame/endpoint reconstruction.
-function solveSpheres(program, doc, continuity, prefer) {
+function solveSpheres(program, doc, prefer) {
   const {plan,anchors,signed,groups,frames,equations}=program;
   const axes=new Map(anchors), spaces=new Map(), fixed=new Map([...anchors.keys()].map(id=>[id,true]));
   const nodes=new Map(doc.nodes.map(n=>[n.id,n]));
@@ -1091,16 +1098,19 @@ function solveSpheres(program, doc, continuity, prefer) {
       }
     }
     let witness=new Map([...anchors,...block.map(id=>[id,raw(id)])]);
-    if(!satisfiesDirections(graph,witness)) {
+    const handle=[prefer?.drive,...doc.drives??[]].find(id=>members.has(signed.get(id)?.axis));
+    const input=nodes.get(handle), aim=input?.aim?
+      world(frames.get(input.parent),direction(...input.aim)):null;
+    if(aim || !satisfiesDirections(graph,witness)) {
       const pending={reason:'uneliminated-direction-block',related:block.flatMap(id=>groups.get(id))};
       assert(floating,'E-SOLVE',pending);
-      const driver=signed.get(prefer?.drive),drive=members.has(driver?.axis)?driver.axis:null;
+      const driver=signed.get(handle), drive=driver?.axis??null;
       const reference=prefer?.angleReference?.lines.map(id=>signed.get(id).axis).find(id=>members.has(id));
-      const previous=new Map(block.map(id=>[id,continuity?.cache.get(id)?.f[2]??raw(id)]));
-      const fallback=id=>(continuity?.cache.get(id)?.f??frames.get(id))[0];
+      const previous=new Map(block.map(id=>[id,raw(id)]));
+      const fallback=id=>frames.get(id)[0];
       const parts=directionBlocks(graph,drive??reference??block[0]);
       witness=new Map();
-      if(drive!=null)witness.set(drive,mul(raw(prefer.drive),driver.sign));
+      if(drive!=null)witness.set(drive,mul(aim??raw(handle),driver.sign));
       for(const {graph:part,root} of parts) {
         // When only one relation changes, retain the shared direction rather
         // than dragging the unedited branch along with the selected edge.
@@ -1141,12 +1151,30 @@ function solveSpheres(program, doc, continuity, prefer) {
       members.find(k=>nodes.get(k).a.kind==='dim' || doc.nodes.some(n=>n.parent===k)) ?? members[0];
     const source=rows.map(r=>[X,Y,axes.get(r.base)]), metric=sphericalMetric(program,id,rows);
     const space=angularSpace(freeNode(id),rows,source,false,program.hemispheres.get(id),metric);
-    const n=nodes.get(chosen), prev=continuity?.cache.get(chosen), sign=signed.get(chosen).sign;
-    const unchanged=prev && (prefer?.angleReference || prev.n.a.value===n.a.value && prev.n.b.value===n.b.value);
-    const hint=mul(unchanged?prev.f[2]:raw(chosen),sign);
+    const sign=signed.get(chosen).sign;
+    let hint=mul(raw(chosen),sign);
+    // A released annotation can orient a free circle/sphere, never a discrete branch.
+    if(space.dof)for(const row of doc.placement??[]) {
+      const [a,b]=row.lines.map(k=>signed.get(k));
+      if(a.axis!==id && b.axis!==id)continue;
+      const peer=axes.get(a.axis===id?b.axis:a.axis);
+      if(!peer)continue;
+      const target=a.sign*b.sign*(row.sides?chordCos(...row.sides):cosine(row.angle));
+      if(Math.abs(dot(hint,peer)-target)<=32*Number.EPSILON)break;
+      if(space.dof===2) {
+        hint=angularSpace(freeNode(id),[{angle:Math.acos(target)}],[[X,Y,peer]],false).pick(hint,frames.get(chosen)[0]);
+      } else {
+        const {normal,center}=space, lateral=sub(peer,mul(normal,dot(normal,peer))), w=norm(lateral);
+        if(w<=EPS)continue;
+        const u=mul(lateral,1/w), v=cross(normal,u), r=Math.sqrt(Math.max(0,1-dot(center,center)));
+        const x=clamp((target-dot(center,peer))/w,-r,r);
+        hint=add(center,add(mul(u,x),mul(v,Math.sign(dot(hint,v)||1)*Math.sqrt(Math.max(0,r*r-x*x)))));
+      }
+      break;
+    }
     // At an equal-distance tie, retain the segment's own zero-plane phase,
     // rather than selecting an unrelated global axis (which can hide a line).
-    const fallback=(unchanged?prev.f:frames.get(chosen))[0];
+    const fallback=frames.get(chosen)[0];
     // Projecting an already satisfied tangent intersection can turn a rounding
     // error of order epsilon into a spurious displacement of order sqrt(epsilon).
     // Reuse the witness only for placement, never as a proof of dependence.
@@ -1386,7 +1414,8 @@ function lengthGroups(doc, nodes, targets) {
   const result = new Map();
   for (const group of doc.equalLengths ?? []) {
     const members=group.map(id=>nodes.get(id)), fixed=members.filter(n=>n.r.kind==='dim');
-    const value=(fixed[0] ?? members[0]).r.value;
+    const driver=doc.drives?.find(id=>group.includes(id));
+    const value=(fixed[0] ?? nodes.get(driver) ?? members[0]).r.value;
     assert(fixed.every(n=>n.r.value===value),'E-CONFLICT',{reason:'unequal-fixed-lengths',related:group,
       values:fixed.map(n=>({node:n.id,value:n.r.value}))});
     let target;
@@ -1404,12 +1433,13 @@ function setGroups(doc, groups) {
   groups=groups.filter(g=>g.length>1).map(g=>g.sort((a,b)=>a-b)).sort((a,b)=>a[0]-b[0]);
   if (groups.length) doc.equalLengths=groups; else delete doc.equalLengths;
 }
-function evaluate(model, continuity, targets, prefer) {
+function evaluate(model, targets, prefer) {
   const cache = new Map(), pending = new Map(), wait = new Map(), ready = [];
+  if(!prefer && model.drives)prefer={drive:model.drives[0]};
   const nodes = new Map(model.nodes.map(n => [n.id, n]));
   const lengths = lengthGroups(model,nodes,targets);
   const legacy = model.format !== FORMAT;
-  if(!legacy) squaredLengthSpace(model,lengths,prefer,continuity?.cache);
+  if(!legacy) squaredLengthSpace(model,lengths,prefer);
   if (targets && !legacy) {
     // Exact moves supply the entire proposed witness. Compile every direction
     // from that witness before checking relationships, never against old axes.
@@ -1429,7 +1459,7 @@ function evaluate(model, continuity, targets, prefer) {
   const compiled=compileConstraints(model,lengths,targets,prefer?.angleReference), solveDoc=compiled.document;
   if(prefer?.angleReference) prefer.conditionalAngle=compiled.freeAngles.length>0 || compiled.rows.some(r=>r.provisional);
   const solveNodes=new Map(solveDoc.nodes.map(n=>[n.id,n]));
-  const program=sphereProgram(solveDoc,prefer,compiled.rows), spheres=program && solveSpheres(program,solveDoc,continuity,prefer);
+  const program=sphereProgram(solveDoc,prefer,compiled.rows), spheres=program && solveSpheres(program,solveDoc,prefer);
   const {rows,bounds} = spheres ? {rows:new Map(),bounds:new Map()} : directionalRows(solveDoc,solveNodes,prefer);
   const equations = n => legacy ? n.angles ?? [] : rows.get(n.id) ?? [];
   for (const n of model.nodes) {
@@ -1464,13 +1494,7 @@ function evaluate(model, continuity, targets, prefer) {
       assert(!range || range[0]<=range[1]+TOL,'E-CONFLICT',{node:n.id,reason:'disjoint-polar-bands',range});
       const polar = range ? clamp(n.a.value,...range) : n.a.value;
       let hint = direction(polar,n.b.value);
-      const previous = continuity?.cache.get(n.id);
       if (legacy && basis) hint=phaseDirection(basis,n.phase);
-      else if (basis && previous &&
-          previous.n.a.value===n.a.value && previous.n.b.value===n.b.value) {
-        // Project the previous endpoint, not its old azimuth in a rotating basis.
-        hint=local(parent.f,sub(previous.p,parent.p));
-      }
       let d = spheres ? local(parent.f,spheres.directions.get(n.id)) : space.pick(hint, basis?.[0] ?? hint);
       const target = targets?.get(n.id);
       if (target) {
@@ -1482,17 +1506,16 @@ function evaluate(model, continuity, targets, prefer) {
         conflict(r >= EPS, 'coincident-parent');
         const lengthError = Math.abs(r-rValue);
         conflict(!fixedR || lengthError <= TOL * Math.max(1, r), 'fixed-length', { required: r, available:rValue });
-        if (!fixedR && lengthError>EPS) { rValue=r; n.r=param(r); }
+        if (!fixedR) rValue=r;
         const want = mul(delta, 1/r);
         if (norm(sub(want, d)) > EPS) {
           d = space.pick(want, d);
           conflict(norm(sub(want, d)) <= TOL, 'fixed-direction', { required: want, available: d });
-          writeDirection(n,d);
         }
       }
       // Already-satisfying directions keep their exact chart values. Repeated
       // normalize/project/atan2 conversions must not drift an unrelated support.
-      const own=direction(n.a.value,n.b.value), unchanged=norm(sub(d,own))<=EPS;
+      const own=direction(n.a.value,n.b.value), unchanged=norm(sub(d,own))<=4*Number.EPSILON;
       if(unchanged) d=own;
       const [a,b]=unchanged?[n.a.value,n.b.value]:anglesOf(d,n.b.value);
       const values = [rValue, n.a.kind === 'dim' ? n.a.value : a, n.b.kind === 'dim' ? n.b.value : b];
@@ -1587,6 +1610,10 @@ function validateDocument(input) {
       assert(['free', 'dim'].includes(kind) && finite(value) && (slot === 'r' ? value >= EPS : value >= 0 && (slot === 'a' ? value <= PI : value < TAU)), 'E-FORMAT', { slot });
       clean[slot] = param(value, kind);
     }
+    if(n.aim!==undefined) {
+      assert(vector(n.aim,2) && n.aim[0]>=0 && n.aim[0]<=PI && n.aim[1]>=0 && n.aim[1]<TAU,'E-FORMAT',{slot:'aim'});
+      clean.aim=[...n.aim];
+    }
     if (n.angles !== undefined) {
       assert(doc.format === V2 && Array.isArray(n.angles) && n.angles.length && finite(n.phase) && n.phase >= 0 && n.phase < TAU, 'E-FORMAT', { slot: 'angles' });
       const seen = new Set();
@@ -1620,6 +1647,21 @@ function validateDocument(input) {
     }
   }
   clean.format=FORMAT;
+  if(doc.drives!==undefined) {
+    assert(Array.isArray(doc.drives) && doc.drives.length && new Set(doc.drives).size===doc.drives.length &&
+      doc.drives.every(id=>id && parents.has(id)),'E-FORMAT',{slot:'drives'});
+    clean.drives=[...doc.drives];
+  }
+  if(doc.placement!==undefined) {
+    assert(Array.isArray(doc.placement),'E-FORMAT',{slot:'placement'});
+    clean.placement=doc.placement.map(row=>{
+      const {lines,angle,sides}=row??{};
+      assert(Array.isArray(lines) && lines.length===2 && lines.every(id=>id && parents.has(id)) && lines[0]!==lines[1] &&
+        (sides===undefined?finite(angle) && angle>=0 && angle<=PI:vector(sides,3) && sides.every(r=>r>=EPS) && finite(chordCos(...sides))),
+        'E-FORMAT',{slot:'placement'});
+      return {lines:[...lines],...(sides?{sides:[...sides]}:{angle})};
+    });
+  }
   const seen=new Set();
   setPairs(clean,pairs.map(row => {
     assert(Array.isArray(row?.lines) && row.lines.length===2,'E-FORMAT',{slot:'pairs'});
@@ -1656,7 +1698,10 @@ function validateDocument(input) {
       assert(Array.isArray(g?.terms) && g.terms.length>0 && (g.zero===undefined || g.zero===true),'E-FORMAT',{slot:'equalAngles'});
       for(const t of g.terms) assert(Array.isArray(t?.lines) && t.lines.length===2 && t.lines.every(id=>id && parents.has(id)) &&
         t.lines[0]!==t.lines[1] && (t.sign===1 || t.sign===-1),'E-FORMAT',{slot:'equalAngles'});
-      return {terms:g.terms.map(t=>({lines:pairIds(...t.lines),sign:t.sign})),...(g.zero?{zero:true}:{})};
+      if(g.reference!==undefined)assert(Array.isArray(g.reference) && g.reference.length===2 &&
+        g.terms.some(t=>serialize(t.lines)===serialize(g.reference)),'E-FORMAT',{slot:'angle-reference'});
+      return {terms:g.terms.map(t=>({lines:pairIds(...t.lines),sign:t.sign})),...(g.zero?{zero:true}:{}),
+        ...(g.reference?{reference:pairIds(...g.reference)}:{})};
     });
     setAngleGroups(clean,groups);
   }
@@ -1960,7 +2005,7 @@ function constraintNormalForm(doc, cache) {
 // connected graph in this domain has x_i=s_i*t+c_i, s_i=+/-1.
 // Signed cycle parity, pins and positivity determine its ENTIRE solution set.
 // No shape candidates, convergence, or current-pose differential rank is used.
-function squaredLengthSpace(doc, lengths, prefer, previous) {
+function squaredLengthSpace(doc, lengths, prefer) {
   const square=value=>{const x=value*value;assert(finite(x),'E-RANGE',{reason:'squared-length-arithmetic-range',value});return x;};
   const nodes=new Map(doc.nodes.map(n=>[n.id,n])), bones=doc.nodes.filter(n=>n.id), classes=new Map(), owner=new Map(), angles=new Map();
   for(const n of bones) {
@@ -2018,8 +2063,11 @@ function squaredLengthSpace(doc, lengths, prefer, previous) {
     }
   }
   const visited=new Set(), blocks=[], redundant=[]; let dof=0;
+  const priority=new Map((doc.drives??[]).map((id,i)=>[owner.get(id),i+1]).reverse());
   const driver=owner.get(prefer?.drive);
-  for(const start of [...classes.keys()].sort((a,b)=>Number(b===driver)-Number(a===driver)||a-b)) if(!visited.has(start)) {
+  if(driver)priority.set(driver,0);
+  const order=id=>priority.get(id)??Infinity;
+  for(const start of [...classes.keys()].sort((a,b)=>Number(pins.has(b))-Number(pins.has(a)) || (pins.has(a)?0:order(a)-order(b)) || a-b)) if(!visited.has(start)) {
     const values=new Map([[start,{sign:1,offset:0}]]), ids=[start], edges=new Set(); visited.add(start);
     let fixed=null, pinCount=0;
     const related=()=>ids.flatMap(id=>classes.get(id).map(n=>n.id));
@@ -2062,7 +2110,7 @@ function squaredLengthSpace(doc, lengths, prefer, previous) {
       assert(x>=EPS**2,'E-CONFLICT',{reason:'no-positive-lengths',related:related()});
       for(const n of classes.get(id)) {
         const old=lengths.get(n.id), value=Math.sqrt(x);
-        lengths.set(n.id,{...old,value:Math.abs(value-(old?.value??n.r.value))<=EPS?(old?.value??n.r.value):value,
+        lengths.set(n.id,{...old,value:n.r.kind==='dim'?n.r.value:old?.fixed?old.value:value,
           fixed:fixed!==null});
       }
     }
@@ -2071,7 +2119,7 @@ function squaredLengthSpace(doc, lengths, prefer, previous) {
       expressions:[...values].sort((a,b)=>a[0]-b[0]).map(([id,v])=>({variable:id,...v})),excess});
   }
   const program={kind:'signed-affine-squared-lengths',dof,covered,redundant,blocks};
-  if(chords.length) linkRadialBlocks(program,chords,graph,classes,lengths,previous,new Set(residualPaths.flatMap(ids=>ids.map(id=>owner.get(id)))));
+  if(chords.length) linkRadialBlocks(program,chords,graph,classes,lengths,order,new Set(residualPaths.flatMap(ids=>ids.map(id=>owner.get(id)))));
   lengths.radial=program; return program;
 }
 
@@ -2159,13 +2207,12 @@ function radialPathProof(edges,graph,radius) {
 // Contracted blocks expose one signed-affine parameter each. In a rooted
 // tree a strict chord lifts it analytically, not by searching assemblies.
 // Keep each whole substitution local until every positive interval checks.
-function linkRadialBlocks(program,chords,graph,classes,lengths,previous,external) {
-  const parts=new Map(), links=new Map(), anchors=new Map(), oldAngles=new Map();
+function linkRadialBlocks(program,chords,graph,classes,lengths,order,external) {
+  const parts=new Map(), links=new Map(), anchors=new Map();
   for(const block of program.blocks) {
     links.set(block,[]);
     for(const x of block.expressions) parts.set(x.variable,{block,...x});
   }
-  for(const b of previous?.compiled?.radial?.blocks??[])for(const j of b.closure??b.joins??[])oldAngles.set(j.key,j.angle);
   // Fixed pieces are boundaries, not bridges between unrelated subtrees.
   for(const e of chords) for(const to of [e.a,e.b]) {
     const {block}=parts.get(to);if(!block.dimension)continue;
@@ -2175,7 +2222,10 @@ function linkRadialBlocks(program,chords,graph,classes,lengths,previous,external
   }
   const seen=new Set(), replaced=new Set(), merged=[];
   // Anchor first; otherwise use the driver, then canonical variable order.
-  for(const start of [...anchors.keys(),...program.blocks]) if(links.get(start).length && !seen.has(start)) {
+  // Start a closed chain on a junction, not on a dangling, possibly irrational lift.
+  const priority=b=>order(b.expressions.find(x=>x.sign===1 && x.offset===0 && order(x.variable)<Infinity)?.variable);
+  const roots=program.blocks.toSorted((a,b)=>priority(a)-priority(b) || links.get(b).length-links.get(a).length);
+  for(const start of [...anchors.keys(),...roots]) if(links.get(start).length && !seen.has(start)) {
     const fixed=anchors.has(start), pieces=[start], edges=new Set(), plan=fixed?[anchors.get(start)]:[];
     seen.add(start);
     for(const block of pieces)for(const e of links.get(block))if(!edges.has(e)) {
@@ -2189,11 +2239,8 @@ function linkRadialBlocks(program,chords,graph,classes,lengths,previous,external
     let locked=!!proof;
     const satisfied=()=>[...edges].every(({a,b,d,angle})=>Math.abs(Math.hypot(radius(a)-radius(b)*cosine(angle),
       radius(b)*sine(angle))-d)<=TOL*d);
-    // A single prescribed radius is an evaluation of the same local map.
-    // Do not silently choose a driver between independent fixed boundaries.
+    // All fixed boundaries must pass the same edge and path checks below.
     const lift=!closed || !locked || (fixed && !satisfied());
-    if(closed && lift && fixed && [...edges].some(e=>[e.a,e.b].some(id=>
-      id!==plan[0].from && !parts.get(id).block.dimension)))continue;
     let branch=closed, multiple=false;
     if(lift)for(const {e:{angle,d,key},from,to} of plan) {
       const {block,sign,offset}=parts.get(to);
@@ -2218,9 +2265,8 @@ function linkRadialBlocks(program,chords,graph,classes,lengths,previous,external
       const a=valid(far), b=valid(other);if(a===null || b===null || (!a && !b))break;
       let s=a?far:other;
       if(a && b) {
-        // Keep the old side when the parent projection crosses the old child.
-        const side=oldAngles.has(key) && previous.has(to) && previous.has(from)?
-          previous.get(to).values[0]-previous.get(from).values[0]*cosine(oldAngles.get(key)):lengths.get(to).value-h;
+        // Only the originally drawn side selects a discrete assembly.
+        const side=lengths.get(to).value-h;
         if(!side)break;
         s=side>0?far:other;branch=true;
         if(links.get(block).length===1)multiple=true;
@@ -2231,12 +2277,6 @@ function linkRadialBlocks(program,chords,graph,classes,lengths,previous,external
       joins.push({key,from,to,angle,d,side:Math.sign(s-h),...(a && b?{twoRoots:true}:{})});
     }
     if(lift && joins.length!==plan.length)continue;
-    // Certify the witness we actually publish, not a rounded intermediate
-    // from lifting a different root. The exact equations still decide equality.
-    for(const [id,v] of values) {
-      const old=lengths.get(id).value;
-      if(Math.abs(v-old)<=EPS)values.set(id,old);
-    }
     if(closed) {
       if(!satisfied())continue;
       if(lift) {
@@ -4063,7 +4103,7 @@ function createWorkbench(initial) {
     const entry = segment(ref), change = dimension(draft, entry, 'r', v);
     if (entry.n.id === 1 && entry.n.r.kind === 'free') {
       // Calibrate the first segment without shifting its screen endpoints.
-      const ratio = v / entry.n.r.value;
+      const ratio = v / entry.values[0];
       const scale = view.scale / ratio, center = mul(view.center, ratio);
       if (finite(scale) && scale > 0 && vector(center, 3)) { change.nextView = { ...view, scale, center }; change.calibration=ratio; }
     }
@@ -4076,9 +4116,6 @@ function createWorkbench(initial) {
     const group=[...(a.lengthGroup ?? [a.n.id]),...(b.lengthGroup ?? [b.n.id])];
     const groups=(draft.equalLengths ?? []).filter(g=>!g.includes(a.n.id) && !g.includes(b.n.id));
     setGroups(draft,[...groups,group]);
-    // An existing first group supplies the seed, not a new radius equation.
-    const value=(a.fixedR || a.lengthGroup && !b.fixedR ? a : b).values[0];
-    for (const n of draft.nodes) if (group.includes(n.id) && n.r.kind==='free') n.r=param(value);
     return {};
   });
   command('rel.detachLength', ['line:BoneRef'], 'null', (draft,line)=>{
@@ -4110,11 +4147,24 @@ function createWorkbench(initial) {
     const {kind, value, constrained} = anglePair(a, b);
     return {kind, value, constrained};
   });
+  function clearPlacement(draft,affected) {
+    if(!draft.placement)return;
+    draft.placement=draft.placement.filter(row=>!row.lines.some(affected));
+    if(!draft.placement.length)delete draft.placement;
+  }
+  function releasePlacement(draft,lines,input) {
+    // Keep only explicit user operands, not a measured angle or a solved pose.
+    const frames=inputFrames(draft), angle=input.sides?Math.acos(chordCos(...input.sides)):input.angle;
+    if(Math.abs(siblingAngle(...lines.map(id=>frames.get(id)[2]))-angle)<=64*Number.EPSILON)return;
+    clearPlacement(draft,id=>lines.includes(id));
+    draft.placement=[{lines,...input},...draft.placement??[]];
+  }
   function setAngle(draft, first, second, v) {
     const {kind, child, slot, a, lines, relation} = anglePair(first,second);
     assert(finite(v) && (kind==='zero' || v>=0 && v<=PI),'E-RANGE',{slot:'angle'});
     if (child) return dimension(draft,child,slot,kind==='fold'? supplement(v) : v);
     if (relation?.angle===v) return {data:{kind}};
+    clearPlacement(draft,id=>lines.includes(id));
     setPairs(draft,[...(draft.pairs ?? []).filter(r=>r.lines[0]!==lines[0] || r.lines[1]!==lines[1]),{lines,angle:v}]);
     return {prefer:{first:a.n.id,lines},data:{kind}};
   }
@@ -4123,6 +4173,7 @@ function createWorkbench(initial) {
     assert(a!==b,'E-PRECOND',{need:'distinct-points'});
     assert(finite(value) && value>=EPS,'E-RANGE',{slot:'distance'});
     const points=pairIds(a.n.id,b.n.id), key=angleKey(points);
+    clearPlacement(draft,id=>points.includes(id));
     draft.distances=[...(draft.distances??[]).filter(r=>angleKey(r.points)!==key),{points,value}]
       .sort((a,b)=>orderPairs({lines:a.points},{lines:b.points}));
     return {prefer:{first:a.n.id,lines:points},data:{points:points.map(id=>cache.get(id).ref),value}};
@@ -4130,6 +4181,8 @@ function createWorkbench(initial) {
   const removeDistance=(draft,aRef,bRef)=>{
     const ids=[aRef,bRef].map(r=>get(r).n.id), key=angleKey(ids);
     assert(draft.distances?.some(r=>angleKey(r.points)===key),'E-PRECOND',{need:'endpoint-distance'});
+    const {points,value}=draft.distances.find(r=>angleKey(r.points)===key), [a,b]=points.map(id=>cache.get(id).n);
+    if(a.parent===b.parent && a.r.kind==='dim' && b.r.kind==='dim')releasePlacement(draft,points,{sides:[a.r.value,b.r.value,value]});
     draft.distances=draft.distances.filter(r=>angleKey(r.points)!==key);
     if(!draft.distances.length) delete draft.distances;
     return {};
@@ -4163,9 +4216,9 @@ function createWorkbench(initial) {
       const {lines,sign}=angleTerm(...referencePair);
       assert(unique.has(angleKey(lines)),'E-PRECOND',{need:'reference-angle-in-group'});
       const angle=siblingAngle(...lines.map(id=>cache.get(id).f[2]));
-      angleReference={lines,angle,sign,public:{lines:lines.map(id=>segRef(cache.get(id))),before:sign===1?angle:supplement(angle)}};
+      angleReference={lines,sign,public:{lines:lines.map(id=>segRef(cache.get(id))),before:sign===1?angle:supplement(angle)}};
     }
-    setAngleGroups(draft,[...(draft.equalAngles??[]),{terms}]);
+    setAngleGroups(draft,[...(draft.equalAngles??[]),{terms,reference:angleReference?.lines}]);
     return {data:{terms:terms.map(({lines,sign})=>({lines:lines.map(id=>segRef(cache.get(id))),sign})),
       ...(angleReference?{reference:angleReference.public}:{})},...(angleReference?{prefer:{angleReference}}:{})};
   }
@@ -4195,7 +4248,7 @@ function createWorkbench(initial) {
   function releaseDimension(draft, entry, slot) {
     assert(slots.includes(slot) && entry.n[slot].kind === 'dim', 'E-PRECOND', { need: 'dimension' });
     const n = withDraft(draft, entry);
-    n[slot] = param(entry.values[slots.indexOf(slot)]);
+    n[slot] = param(entry.n[slot].value);
     return { data: { ref: segRef(entry), slot } };
   }
   command('dim.remove', ['line:BoneRef', 'slot:Slot'], 'DimensionResult', (draft, ref, slot) => releaseDimension(draft, segment(ref), slot));
@@ -4203,6 +4256,7 @@ function createWorkbench(initial) {
     const {child,slot,lines,relation}=anglePair(first,second);
     if (child) return releaseDimension(draft,child,slot);
     assert(relation,'E-PRECOND',{need:'angle-constraint'});
+    releasePlacement(draft,lines,{angle:relation.angle});
     setPairs(draft,draft.pairs.filter(r=>r.lines[0]!==lines[0] || r.lines[1]!==lines[1]));
     return {data:{lines:lines.map(id=>segRef(cache.get(id)))}};
   });
@@ -4222,6 +4276,11 @@ function createWorkbench(initial) {
     assert(target.n.id !== 0, 'E-ROOT');
     const deleted = new Set(draft.nodes.filter(n => inside(cache.get(n.id).ref, target.ref)).map(n => n.id));
     draft.nodes = draft.nodes.filter(n => !deleted.has(n.id));
+    if(draft.drives) {
+      draft.drives=draft.drives.filter(id=>!deleted.has(id));
+      if(!draft.drives.length)delete draft.drives;
+    }
+    clearPlacement(draft,id=>deleted.has(id));
     setPairs(draft,(draft.pairs ?? []).filter(r=>!r.lines.some(id=>deleted.has(id))));
     setGroups(draft,(draft.equalLengths ?? []).map(g=>g.filter(id=>!deleted.has(id))));
     setAngleGroups(draft,(draft.equalAngles??[]).map(g=>({...g,terms:g.terms.filter(t=>!t.lines.some(id=>deleted.has(id)))})));
@@ -4251,13 +4310,13 @@ function createWorkbench(initial) {
     if (eye && entry.dof === 2) {
       // Pick the visible point on the fixed-length sphere closest in screen space.
       const planar = sub(hint, mul(eye, dot(hint, eye))), r = norm(planar);
-      hint = r >= n.r.value ? planar : add(planar, mul(eye, Math.sqrt((n.r.value-r)*(n.r.value+r)) * Math.sign(dot(eye, previous) || 1)));
+      hint = r >= entry.values[0] ? planar : add(planar, mul(eye, Math.sqrt((entry.values[0]-r)*(entry.values[0]+r)) * Math.sign(dot(eye, previous) || 1)));
     }
     let d = entry.dof ? entry.pick(hint, previous) : previous;
     if (eye && entry.dof === 1) {
       // Match the cursor on the projected circle/arc, preserving depth on ties.
       // AUDIT-S1: compare 24 phase samples; the winner seeds the committed move.
-      const offset = sub(previous, entry.center), target = mul(hint, 1 / n.r.value);
+      const offset = sub(previous, entry.center), target = mul(hint, 1 / entry.values[0]);
       const at = t => entry.pick(rotate(offset, entry.normal, t), previous);
       const cost = v => {
         const delta = sub(v, target), z = dot(delta, eye);
@@ -4285,10 +4344,10 @@ function createWorkbench(initial) {
   }
   function writeMove(n, entry, d, r) {
     const before = entry.n;
-    if (before.r.kind === 'free') n.r = Math.abs(before.r.value - r) > EPS ? param(r) : before.r;
+    if (!entry.fixedR && Math.abs(entry.values[0]-r)>EPS) n.r=param(r);
     if (!entry.dof) return;
     n.a = before.a; n.b = before.b;
-    if (norm(sub(d, entry.localFrame[2])) > EPS) writeDirection(n,d);
+    if (norm(sub(d, entry.localFrame[2])) > EPS) { delete n.aim;writeDirection(n,d); }
   }
   function translateExact(draft, entries, delta, scope) {
     assert(scope === 'exact' || scope === 'subtree', 'E-PRECOND', { need: 'movement-scope' });
@@ -4299,7 +4358,22 @@ function createWorkbench(initial) {
       if (scope === 'subtree' && ids.has(e.n.parent)) ids.add(e.n.id);
       targets.set(e.n.id, ids.has(e.n.id) ? add(e.p, delta) : e.p);
     }
-    const solved = evaluate(draft, null, targets);
+    if(delta.every(x=>x===0))return {solved:cache,data:{targets:[...ids].map(id=>cache.get(id).ref),delta}};
+    const proposed=evaluate(structuredClone(draft),targets), rotated=new Set();
+    // Only crossing edges change length. An unchanged child may need a new
+    // local direction if its mother frame turned, but never a new radius.
+    for(const n of draft.nodes) if(n.id) {
+      const boundary=ids.has(n.id)!==ids.has(n.parent);
+      if(!boundary && !rotated.has(n.parent))continue;
+      const before=cache.get(n.id), after=proposed.get(n.id);
+      if(boundary && !before.fixedR)n.r=param(norm(sub(targets.get(n.id),targets.get(n.parent)??O)));
+      n.a=after.n.a;n.b=after.n.b;
+      delete n.aim;clearPlacement(draft,id=>id===n.id);
+      if(after.f.some((v,i)=>v.some((x,j)=>x!==before.f[i][j])))rotated.add(n.id);
+    }
+    const solved=evaluate(draft);
+    for(const [id,p] of targets)assert(norm(sub(solved.get(id).p,p))<=TOL*Math.max(1,norm(p)),
+      'E-SOLVE',{reason:'unreproducible-target',node:id});
     return { solved, data: { targets: [...ids].map(id => solved.get(id).ref), delta } };
   }
   function moveEntries(targets) {
@@ -4327,28 +4401,32 @@ function createWorkbench(initial) {
     }
     const drive=selectionRoots(entries)[0].n.id, prefer={drive};
     const relational=!!(model.pairs?.length || model.distances?.length || model.equalAngles?.length);
-    const poses=relational?evaluate(model,null,null,prefer):cache;
+    const poses=relational?evaluate(model,null,prefer):cache;
     const { entry, d, rAt, parent } = moveTarget(entries, to, poses), start = entry.localFrame[2];
     const positionOf = v => {
       const p = add(parent.p, world(parent.f, mul(v, rAt(v))));
       assert(vector(p, 3), 'E-RANGE', { slot: 'position' });
       return p;
     };
-    if (entry.lengthGroup && !entry.fixedR) {
-      draft ??= structuredClone(model);
-      for (const n of draft.nodes) if (entry.lengthGroup.includes(n.id)) n.r=param(rAt(d));
-    }
+
     const linked=!!entry.lengthGroup || relational && (norm(sub(d,start))>EPS || Math.abs(rAt(d)-entry.values[0])>EPS);
-    if (!linked) {
+    if (!linked && !model.placement?.some(row=>row.lines.includes(drive))) {
       if (draft) writeMove(withDraft(draft, entry), entry, d, rAt(d));
       return { entry, position: positionOf(d) };
     }
     draft ??= structuredClone(model);
-    const n = withDraft(draft, entry), continuity = { cache };
+    const n = withDraft(draft, entry);
     // One algebraic solve. A failed requested target is not evidence that a
     // binary-searched prefix is the nearest feasible move. Leave the model intact.
     writeMove(n, entry, d, rAt(d));
-    const solved = evaluate(draft, continuity, null, prefer);
+    // A floating residual block uses the original drawing as a shape witness.
+    // Only the explicitly dragged local direction is an additional input.
+    if(poses.sphere?.program.blocks.some(block=>block.includes(drive)) && entry.dof===2) {
+      n.aim=[n.a.value,n.b.value];n.a=entry.n.a;n.b=entry.n.b;
+    }
+    draft.drives=[drive,...(draft.drives??[]).filter(id=>id!==drive)];
+    clearPlacement(draft,id=>id===drive);
+    const solved = evaluate(draft);
     return { entry, position: solved.get(entry.n.id).p, solved };
   }
   // Certified least-squares rotation on the entire same-shape SO(3) fibre.
@@ -4377,8 +4455,8 @@ function createWorkbench(initial) {
       C+=dot(qp,qp)+dot(pp,pp)+(dot(v,q)-dot(v,p))**2;
     });
     const phase=Math.atan2(B,A), amplitude=Math.hypot(A,B);
-    const targets=new Map([[0,O],...entries.map((e,i)=>[e.n.id,rotate(base[i],v,phase)])]);
-    const solved=evaluate(draft,null,targets);
+    draft.seedFrame=(draft.seedFrame??I).map(e=>rotate(rotate(e,axis,angle),v,phase));
+    const solved=evaluate(draft);
     const achieved=entries.reduce((sum,e)=>sum+norm(sub(solved.get(e.n.id).p,e.p))**2,0);
     const lowerBound=Math.max(0,C-2*amplitude);
     assert(Math.abs(achieved-lowerBound)<=TOL*Math.max(1,C,achieved) && norm(sub(solved.get(entry.n.id).p,to))<=TOL*Math.max(1,r),
@@ -4408,7 +4486,7 @@ function createWorkbench(initial) {
   command('file.open', ['document:Document|string'], 'null', (_, input) => ({ document: validateDocument(input), reset: true }));
   command('file.new', [], 'null', () => ({ document: empty(), reset: true }));
   bind('file.save', 'query', [], 'string', () => serialize(Object.fromEntries(
-    ['format','nextId','nodes','seedFrame','pairs','equalLengths','distances','equalAngles','muscles','nextCurve','curves','midpoints']
+    ['format','nextId','nodes','seedFrame','drives','placement','pairs','equalLengths','distances','equalAngles','muscles','nextCurve','curves','midpoints']
       .filter(key=>model[key]!==undefined).map(key=>[key,model[key]])),null,2));
   // The embedding is a numerical carrier, NOT the user's line-defined world frame.
   // Do not feed this derived chart back into its own evaluation or reinterpret saved zero angles.
@@ -4586,16 +4664,10 @@ function createWorkbench(initial) {
         return {change,next:model,changed:false,solved:cache};
       }
       if(change.overlay)return {change,next,changed:true,solved:cache};
-      let solved = change.solved ?? evaluate(next, change.reset ? null : {cache}, null, change.prefer);
-      const relational=!!(next.pairs?.length || next.distances?.length || next.equalAngles?.length) && !change.reset;
-      // Persist the WHOLE witness before a seed-only reevaluation. Otherwise a
-      // non-first radial driver can be silently undone by the old first seed.
-      for (const e of solved.values()) if(e.n.id) {
-        if(e.n.r.kind==='free' && Math.abs(e.n.r.value-e.values[0])>EPS) e.n.r=param(e.values[0]);
-        if(relational && norm(sub(e.localFrame[2],direction(e.n.a.value,e.n.b.value)))>EPS)
-          writeDirection(e.n,e.localFrame[2]);
-      }
-      if(relational) solved=evaluate(next);
+      // A commit must be reproducible from authored inputs, including after
+      // undo, agent preview and reload. Never persist the evaluated witness.
+      if(angleReference)evaluate(next,null,prefer);
+      const solved=change.solved??evaluate(next);
       if(angleReference) {
         const actual=siblingAngle(...angleReference.lines.map(id=>solved.get(id).f[2]));
         change.data.reference.value=angleReference.sign===1?actual:supplement(actual);

@@ -506,3 +506,50 @@ test('[algebra/derived-range] finite input whose derived squared radius overflow
   f.ok('rel.equalLength',a,b);f.ok('dim.setAngle',a,b,1e-6);
   f.reject('E-RANGE','dim.setSibDist',a[1],b[1],1e150);
 });
+
+// Read the authored document and the evaluated model independently. Agreement
+// between two views of the same solved cache would miss feedback into inputs.
+const authored=f=>JSON.parse(f.ok('file.save')).nodes;
+const radii=f=>f.api.snapshot().points.slice(1).map(p=>p.params.r.value);
+test('[inputs/radial] a solved radius never becomes a seed, even across an agent transaction and reload',()=>{
+  const f=fixture(),[a,b]=star(f,[[3,0,0],[0,4,0]],{lengths:false});
+  f.ok('dim.setLength',a,3);right(f,a,b);const inputs=authored(f);
+  dist(f,a,b,5);const original=f.ok('file.save'), initial=points(f), A=f.api.agent;
+  A.describe();const {revision}=A.inspect(), steps=[{action:'dim.setSibDist',args:[a[1],b[1],6]}];
+  assert.ok(A.preview(steps).ok);assert.equal(f.ok('file.save'),original);
+  assert.ok(A.apply(steps,{ifRevision:revision}).ok);assert.ok(A.inspect({since:revision}).revision>revision);
+  assert.deepEqual(radii(f),[3,Math.sqrt(27)]);assert.deepEqual(authored(f),inputs);
+  f.reject('E-CONFLICT','dim.setSibDist',a[1],b[1],2);
+  f.ok('history.undo');assert.equal(f.ok('file.save'),original);f.ok('history.redo');
+  f.ok('file.open',f.ok('file.save'));assert.deepEqual(authored(f),inputs);
+  for(const d of [9,5,5+1e-13,7,5]) {
+    dist(f,a,b,d);assert.equal(radii(f)[1],Math.sqrt(d*d-9));assert.deepEqual(authored(f),inputs);
+  }
+  assert.equal(f.ok('file.save'),original);assert.deepEqual(points(f),initial);
+});
+test('[inputs/relations] angle and equality rows never overwrite local free operands',()=>{
+  const f=fixture(),[a,b,c]=star(f,[[3,0,0],[0,4,0],[0,0,5]],{lengths:false}), inputs=authored(f);
+  f.ok('rel.equalLength',a,b);f.ok('rel.equalLength',b,c);
+  for(const angle of [Math.PI/3,2*Math.PI/3,Math.PI/4]) {
+    f.ok('dim.setAngle',a,b,angle);assert.deepEqual(authored(f),inputs);
+    f.ok('file.open',f.ok('file.save'));assert.deepEqual(authored(f),inputs);
+  }
+  f.ok('dim.setLength',c,8);assert.deepEqual(radii(f),[8,8,8]);
+  assert.deepEqual(authored(f).slice(0,3),inputs.slice(0,3));
+});
+test('[inputs/independent] two non-first handles survive separate moves, history and reload',()=>{
+  const f=fixture(),[a,b,c,d]=star(f,[[3,0,0],[0,4,0],[0,0,5],[6,0,0]],{lengths:false});
+  f.ok('rel.equalLength',a,b);f.ok('rel.equalLength',c,d);
+  f.ok('edit.move',[b[1]],[0,7,0]);f.ok('edit.move',[d[1]],[8,0,0]);
+  f.ok('history.undo');assert.deepEqual(radii(f),[7,7,5,5]);f.ok('history.redo');
+  const saved=f.ok('file.save');f.ok('file.open',saved);assert.equal(f.ok('file.save'),saved);
+  assert.deepEqual(radii(f),[7,7,8,8]);assert.deepEqual(authored(f).slice(1).map(n=>n.r.value),[3,7,5,8]);
+});
+test('[inputs/placement] rigid rotation and translation of another arm leave derived dimensions out of the file',()=>{
+  const f=fixture(),[a,b]=star(f,[[3,0,0],[0,4,0]],{lengths:false});
+  f.ok('dim.setLength',a,3);right(f,a,b);dist(f,a,b,6);const inputs=authored(f);
+  f.ok('edit.moveRigid',a[1],[1,2,2],options);assert.deepEqual(authored(f),inputs);
+  const c=f.ok('draw.extend',O,[3,1,4]), before=authored(f);f.ok('edit.translate',[c],[1,2,1]);
+  f.ok('file.open',f.ok('file.save'));assert.deepEqual(authored(f).slice(0,3),before.slice(0,3));
+  assert.deepEqual(radii(f).slice(0,2),[3,Math.sqrt(27)]);
+});
