@@ -1715,13 +1715,13 @@ const qNeg = a => [-a[0],a[1]];
 const qSquare = value => {const q=rational(value);return qMul(q,q);};
 const qDiv = (a,b) => {assert(b[0]!==0n,'E-INTERNAL',{reason:'zero-algebraic-pivot'});return rational(a[0]*b[1],a[1]*b[0]);};
 const qText = a => a[1]===1n ? String(a[0]) : `${a[0]}/${a[1]}`;
-function affineReduce(equations) {
+function affineReduce(equations,compare) {
   const rows=equations.map(({terms,value})=>{
     const row=new Map();
     for(const [key,v] of terms) row.set(key,qAdd(row.get(key)??rational(0),rational(v)));
     row.set('',rational(value)); return row;
   });
-  const columns=[...new Set(rows.flatMap(row=>[...row].filter(([k,q])=>k && q[0]).map(([k])=>k)))].sort();
+  const columns=[...new Set(rows.flatMap(row=>[...row].filter(([k,q])=>k && q[0]).map(([k])=>k)))].sort(compare);
   let rank=0;
   for(const column of columns) {
     const pivot=rows.findIndex((r,i)=>i>=rank && r.get(column)?.[0]); if(pivot<0) continue;
@@ -2748,18 +2748,40 @@ function directionFamily(program, groups) {
   const graph=new Map([...program.graph].map(([id,links])=>[id,new Map(links)]));
   for(const [parameter,group] of groups.entries()) for(const term of group.terms) {
     const [a,b]=term.lines.map(id=>program.signed.get(id));
-    if(a.axis===b.axis || graph.get(a.axis).has(b.axis)) return null;
-    const row={lines:[a.axis,b.axis],parameter,sign:term.sign*a.sign*b.sign};
+    const sign=term.sign*a.sign*b.sign,previous=graph.get(a.axis).get(b.axis);
+    if(previous?.parameter===parameter && previous.sign===sign)continue;
+    if(a.axis===b.axis || previous)return null;
+    const row={lines:[a.axis,b.axis],parameter,sign};
     graph.get(a.axis).set(b.axis,row);graph.get(b.axis).set(a.axis,row);
   }
   return {...program,graph};
 }
 
-// One real port, one generator per height. Leaves are Z[x], x the signed port cosine.
-// Higher levels are a+b*h with h²=r in the preceding ring. No division,
-// sampling, or choice of a separate mirror image for each incident edge.
-function heightRing(limit) {
-  const zero=[],one=[1n],two=[2n],roots=[null],signs=new WeakMap();
+// Each column is one monomial, NOT an independent geometric variable.
+// Pivot monomials may scale independently iff their exponents are independent
+// modulo the free columns on the strict ports (relative rigidity, §4).
+function portDimension(equations,ports,strict,exact) {
+  if(!equations.length)return exact?ports.length:null;
+  if(equations.length>64 || new Set(equations.flatMap(e=>e.terms.map(([key])=>key))).size>128)return null;
+  const {columns,rows,rank}=affineReduce(equations,(a,b)=>Number(strict(b))-Number(strict(a)));
+  if(rows.slice(rank).some(row=>row.get('')[0]))return null;
+  const pivots=new Set(rows.slice(0,rank).map(row=>columns.find(c=>row.get(c)?.[0])));
+  if(ports.every(v=>rows.some(row=>{
+    const terms=columns.filter(c=>row.get(c)?.[0]);
+    return terms.length===1 && terms[0]===v.repeat(terms[0].length);
+  })))return 0;
+  if(![...pivots].every(strict))return null;
+  const exponentRank=keys=>affineReduce(keys.map(c=>({value:0,
+    terms:[...c].filter(strict).map(v=>[v,1])}))).rank;
+  if(exponentRank(columns)!==rank+exponentRank(columns.filter(c=>!pivots.has(c))))return null;
+  return exact || rank===ports.length?ports.length-rank:null;
+}
+
+// One symbol per observable cosine, one generator per height. Sparse Z[x]
+// leaves use sorted words for monomials; higher levels are a+b*h, h²=r.
+function heightRing(limit,ports,active) {
+  const multi=ports.length>1,strict=key=>[...key].every(v=>active.has(v));
+  const term=(n,key='')=>new Map([[key,n]]),zero=new Map(),one=term(1n),two=term(2n),roots=[null],signs=new WeakMap();
   const pair=(k,a,b)=>b===zero?a:{k,a,b};
   let work=120000;
   function op(x,y,product) {
@@ -2774,22 +2796,33 @@ function heightRing(limit) {
       if(!product)return pair(k,plus(a,y.a),plus(b,y.b));
       return pair(k,plus(times(a,y.a),times(roots[k].r,times(b,y.b))),plus(times(a,y.b),times(b,y.a)));
     }
-    const n=product?x.length+y.length-1:Math.max(x.length,y.length);
-    if(n>129 || (work-=product?x.length*y.length:n)<0)throw limit;
-    const p=Array(n).fill(0n);
-    if(product) {
-      for(let i=0;i<x.length;i++)if(x[i])for(let j=0;j<y.length;j++)p[i+j]+=x[i]*y[j];
-    } else for(let i=0;i<n;i++)p[i]=(x[i]??0n)+(y[i]??0n);
-    while(p.length && !p.at(-1))p.pop();
-    if(p.some(c=>(c<0n?-c:c)>>4096n))throw limit;
-    return p.length?p:zero;
+    if((work-=product?x.size*y.size:x.size+y.size)<0)throw limit;
+    const p=product?new Map():new Map(x);
+    const add=(key,n)=>{const c=(p.get(key)??0n)+n;if(c)p.set(key,c);else p.delete(key);};
+    if(product)for(const [i,a] of x)for(const [j,b] of y) {
+      if(i.length+j.length>128)throw limit;
+      add(multi && i && j?[...i+j].sort().join(''):i+j,a*b);
+    } else for(const [j,b] of y)add(j,b);
+    for(const c of p.values())if((c<0n?-c:c)>>4096n)throw limit;
+    return p.size?p:zero;
   }
-  const plus=(x,y)=>op(x,y,false),times=(x,y)=>op(x,y,true),minus=(x,y)=>plus(x,times([-1n],y)),sq=x=>times(x,x);
+  const plus=(x,y)=>op(x,y,false),times=(x,y)=>op(x,y,true),minus=(x,y)=>plus(x,times(term(-1n),y)),sq=x=>times(x,x);
+  // The punctured-interval sign argument below is univariate ONLY.
+  function coefficients(x) {
+    const p=[];for(const [key,c] of x)p[key.length]=c;return p;
+  }
+  function leading(a,b,r) {
+    const x=coefficients(a),y=coefficients(b),z=coefficients(r);
+    return 2*x.length!==2*y.length+z.length-1 || x.at(-1)**2n!==z.at(-1)*y.at(-1)**2n;
+  }
   // Signs on punctured feasible port germs: ±1 strict, 0 identical,
   // 2 nonzero of unknown sign, null undecided. A nonzero base polynomial
   // has isolated roots, even when the current port is one of them.
   function sign(x) {
-    if(!x.k)return !x.length?0:x.some((c,i)=>i%2 && c)?2:x.every(c=>c>=0n)?1:x.every(c=>c<=0n)?-1:2;
+    if(!x.k) {
+      const p=coefficients(x);
+      return !p.length?0:p.some((c,i)=>i%2 && c)?2:p.every(c=>c>=0n)?1:p.every(c=>c<=0n)?-1:2;
+    }
     if(signs.has(x))return signs.get(x);
     const {a,b,k}=x,{r,side}=roots[k],s=sign(a),u=sign(b);
     const h=side || (sign(r)===null?null:sign(r)===0?0:2);
@@ -2800,7 +2833,7 @@ function heightRing(limit) {
     // If both signs are unknown, only nonvanishing matters. A surviving
     // highest term proves it before forming a possibly much larger norm.
     else if(s===2 && t===2 && !a.k && !b.k && !r.k &&
-      (2*a.length!==2*b.length+r.length-1 || a.at(-1)**2n!==r.at(-1)*b.at(-1)**2n))value=2;
+      leading(a,b,r))value=2;
     else {
       const d=sign(minus(sq(a),times(r,sq(b))));
       value=d===1?(s??2):d===-1?(t??2):d===2?2:d===0 && Math.abs(s)===1 && s===-t?0:null;
@@ -2810,19 +2843,28 @@ function heightRing(limit) {
   // A contact retains an inward/outward lift if on BOTH rays ±|x|
   // there is at most one switch of coefficient sign (Descartes). At x=0
   // a strict positive constant leaves a whole neighbourhood available.
-  let lifts=3;
+  const sheets=new Map();let lifts=3;
   function root(r,side) {
     if(r===zero)return zero;
+    // Equal radicands on strict sheets differ only by the known sign.
+    // At a contact either side may open; never merge those heights.
+    if(side && !r.k) {
+      const key=[...r.keys()].sort().map(v=>v+':'+r.get(v)).join(',');
+      const k=sheets.get(key);
+      if(k)return pair(k,zero,roots[k].side===side?one:term(-1n));
+      sheets.set(key,roots.length);
+    }
     if(roots.length>64)throw limit;
-    if(!side) {
+    if(!multi && !side) {
       const s=sign(r);
       if(s===0)return zero;
       if(s!==1) {
-        if(s===-1 || r.k || !r[0])lifts=0;
+        const p=r.k?[]:coefficients(r);
+        if(s===-1 || r.k || !p[0])lifts=0;
         else for(const ray of [1,-1]) {
-          let last=r[0]>0n?1:-1,changes=0;
-          for(let i=1;i<r.length;i++)if(r[i]) {
-            const next=(r[i]>0n?1:-1)*(i%2?ray:1);
+          let last=p[0]>0n?1:-1,changes=0;
+          for(let i=1;i<p.length;i++)if(p[i]) {
+            const next=(p[i]>0n?1:-1)*(i%2?ray:1);
             if(next!==last){last=next;changes++;}
           }
           if(changes)lifts&=changes>1?0:last>0?2:1;
@@ -2831,44 +2873,114 @@ function heightRing(limit) {
     }
     return pair(roots.push({r,side})-1,zero,one);
   }
-  return {zero,one,two,plus,minus,times,sq,root,sign,lifts:()=>lifts};
+  // A nonzero conjugate makes a norm reversible near the witness. Otherwise
+  // the norm is necessary only: enough to prove isolation, never motion.
+  const equations=[],forced=new Set();let exact=true,isolated=false,unknown=false;
+  const unit=x=>x.k?x.a===zero && !!roots[x.k].side && unit(x.b):x.size===1 && strict(x.keys().next().value);
+  function close(e) {
+    if(!multi) {
+      const s=sign(e);if(s===null)unknown=true;else if(s!==0)isolated=true;
+      return;
+    }
+    while(e.k) {
+      const {a,b,k}=e,{r,side}=roots[k];
+      if(a===zero && side)e=b;
+      else if(a===zero && unit(b)){forced.add(k);e=r;}
+      else {
+        if(!unit(a) && !(side && unit(b)))exact=false;
+        e=minus(sq(a),times(r,sq(b)));
+      }
+    }
+    if(e!==zero)equations.push({terms:[...e].filter(([key])=>key),value:-(e.get('')??0n)});
+  }
+  function dimension() {
+    if(!multi)return isolated?0:unknown || !lifts?null:1;
+    // With no closure left, one common inward scaling lifts every contact
+    // whose radicand is a positive constant plus a homogeneous polynomial.
+    const inward=r=>!equations.length && !r.k && r.get('')>0n && new Set([...r.keys()].map(v=>v.length)).size<=2;
+    const liftsAll=roots.every((h,k)=>!k || h.side || forced.has(k) || inward(h.r));
+    return portDimension(equations,ports,strict,exact && liftsAll);
+  }
+  return {zero,one,two,plus,minus,times,sq,root,term,close,dimension};
 }
 
 // Construct a single two-reference order, not a search over assemblies.
-// The port is either one shared angle parameter or one missing Gram entry.
-function jointDirectionFibre(graph,{triple,independent},shared=false) {
+// Ports are shared angle groups, or a missing Gram entry for a fixed network.
+function jointDirectionFibre(graph,{triple,independent,nonzero},shared=0) {
   const limit={};
+  if(shared>64)return null;
   try {
-    const {zero,one,two,plus,minus,times,sq,root,sign,lifts}=heightRing(limit);
-    const targets=new Map([[0,two],[90e6,zero],[60e6,one]]);
-    function twice(t) {
-      if(t>HALF_TURN/2)return minus(zero,twice(HALF_TURN-t));
-      if(!targets.has(t))targets.set(t,root(plus(two,twice(2*t)),1));
-      return targets.get(t);
-    }
-    const marked=row=>row.parameter===0;
+    const symbol=i=>String.fromCharCode(65+i),ports=Array.from({length:shared||1},(_,i)=>symbol(i)),active=new Set();
+    const marked=row=>row.parameter!==undefined;
     let seed,port,best=0;
     for(const [i,links] of graph)for(const [j,row] of links)if(i<j) {
-      if(marked(row))port??=[i,j];
+      if(marked(row)) {
+        if(nonzero(i,j))active.add(ports[row.parameter]);
+        if(!port || !independent(port))port=[i,j];
+      }
       else {
         // Doubling modulo 180° reaches 0° or ±60° exactly iff the
         // microdegree label is divisible by the odd part of 60,000,000.
         if(row.ticks===undefined || row.ticks%(60e6/256))return null;
-        if(shared && (!seed || row.ticks===90e6))seed=[i,j];
+        if(shared && independent([i,j])) {
+          const score=Number(row.ticks===90e6)+(shared>1?2*(links.size+graph.get(j).size):0);
+          if(!seed || score>=best){seed=[i,j];best=score;}
+        }
       }
     }
     if(!shared)for(const [i,links] of graph)for(const j of graph.keys())if(i<j && !links.has(j)) {
       let count=0;for(const id of links.keys())if(graph.get(j).has(id))count++;
       if(count>best && independent([i,j])){best=count;port=[i,j];}
     }
-    if(!port || !independent(port) || seed && !independent(seed))return null;
+    if(!port || !seed && !independent(port))return null;
     const [i,j]=seed??port,edge=graph.get(i).get(j),steps=[];
-    const target=row=>marked(row)?[0n,BigInt(2*row.sign)]:twice(row.ticks);
+    if(!shared && nonzero(i,j))active.add(ports[0]);
+    const known=new Set([i,j]),extra=new Map();
+    while(known.size<graph.size) {
+      let next,bridge;
+      for(const [id,links] of graph)if(!known.has(id)) {
+        const refs=[...known].filter(k=>links.has(k));
+        if(ports.length===1)refs.sort((a,b)=>Number(marked(links.get(a)))-Number(marked(links.get(b))));
+        // Prefer a transverse pair without branching on possible assemblies.
+        const u=refs.find(k=>independent([id,k]));
+        const v=u!==undefined?refs.find(k=>k!==u && triple(id,u,k)):undefined;
+        const pair=v!==undefined?[u,v]:independent(refs);
+        if(!pair) {
+          if(!bridge && u!==undefined) {
+            const other=[...known].find(k=>!links.has(k) && triple(id,u,k));
+            if(other!==undefined)bridge={id,pair:[u,other]};
+          }
+          continue;
+        }
+        const cost=pair.filter(k=>marked(links.get(k))).length;
+        if(!next || cost<next.cost)next={id,pair,cost};
+        if(!cost)break;
+      }
+      if(!next) {
+        if(!bridge || ports.length>=64)return null;
+        // A missing Gram entry is an observable port, never a captured value.
+        next=bridge;
+        const {id,pair:[,v]}=next;
+        const parameter=ports.length;
+        ports.push(symbol(parameter));if(nonzero(id,v))active.add(ports[parameter]);
+        extra.set(id,{parameter,sign:1});
+      }
+      const {id,pair}=next;
+      steps.push({axis:id,references:pair,side:Math.sign(triple(id,...pair))});known.add(id);
+    }
+    const {zero,one,two,plus,minus,times,sq,root,term,close,dimension}=heightRing(limit,ports,active);
+    const targets=new Map([[0,two],[90e6,zero],[60e6,one]]);
+    function twice(t) {
+      if(t>HALF_TURN/2)return minus(zero,twice(HALF_TURN-t));
+      if(!targets.has(t))targets.set(t,root(plus(two,twice(2*t)),1));
+      return targets.get(t);
+    }
+    const target=row=>marked(row)?term(BigInt(2*row.sign),ports[row.parameter]):twice(row.ticks);
     // Only scaled Gram entries G and oriented volumes T cross a step.
     // T(P,R,S) uses the mixed Gram minor, not coordinates of P,R,S.
     const axes=new Map(),put=(id,m,data)=>axes.set(id,{order:axes.size,m,dots:new Map(),volumes:new Map(),...data});
     put(i,one);put(j,seed?two:one);
-    axes.get(j).dots.set(i,seed?target(edge):[0n,BigInt(edge?.sign??1)]);
+    axes.get(j).dots.set(i,seed?target(edge):term(BigInt(edge?.sign??1),ports[edge?.parameter??0]));
     const combine=(p,A,B,N)=>plus(plus(times(p.f,A),times(p.g,B)),times(p.h,N));
     function G(a,b) {
       const p=axes.get(a);
@@ -2886,36 +2998,22 @@ function jointDirectionFibre(graph,{triple,independent},shared=false) {
       if(!volumes.has(key))volumes.set(key,combine(p,T(u,b,c),T(v,b,c),minus(times(G(u,b),G(v,c)),times(G(u,c),G(v,b)))));
       return volumes.get(key);
     }
-    // All residuals live in the SAME extension. A single nonvanishing one
-    // isolates the port; motion requires every identity and a common lift.
-    let isolated=false,unknown=false,checks=0;
-    while(axes.size<graph.size) {
-      let next;
-      for(const [id,links] of graph)if(!axes.has(id)) {
-        const refs=[...links.keys()].filter(k=>axes.has(k)).sort((a,b)=>Number(marked(links.get(a)))-Number(marked(links.get(b))));
-        const pair=independent(refs);if(!pair)continue;
-        const cost=pair.filter(k=>marked(links.get(k))).length;
-        if(!next || cost<next.cost)next={id,links,refs,pair,cost};
-        if(!cost)break;
-      }
-      if(!next)return null;
-      const {id,links,refs,pair:[u,v]}=next,m=axes.get(u).m,n=axes.get(v).m;
-      const A=times(m,target(links.get(u))),B=times(n,target(links.get(v)));
+    let checks=0;
+    for(const {axis:id,references:[u,v],side} of steps) {
+      const links=graph.get(id),m=axes.get(u).m,n=axes.get(v).m;
+      const A=times(m,target(links.get(u))),B=times(n,target(links.get(v)??extra.get(id)));
       const aa=sq(m),bb=sq(n),c=G(u,v),k=minus(times(aa,bb),sq(c));
       const f=minus(times(bb,A),times(c,B)),g=minus(times(aa,B),times(c,A));
-      const side=Math.sign(triple(id,u,v)),h=root(minus(times([4n],k),plus(times(A,f),times(B,g))),side);
+      const h=root(minus(times(term(4n),k),plus(times(A,f),times(B,g))),side);
       const w=times(two,k);
       put(id,w,{u,v,f,g,h,dots:new Map([[u,times(k,A)],[v,times(k,B)]])});
-      steps.push({axis:id,references:[u,v],side});
-      for(const other of refs)if(other!==u && other!==v) {
+      for(const other of links.keys())if(other!==u && other!==v && axes.has(other)) {
         const e=minus(times(two,G(id,other)),times(times(w,axes.get(other).m),target(links.get(other))));
-        const s=sign(e);checks++;
-        if(s===null)unknown=true;
-        else if(s!==0)isolated=true;
+        close(e);checks++;
       }
     }
-    if(!isolated && (unknown || !lifts()))return null;
-    return {proof:'joint-height-fibre',dimension:isolated?0:1,port,shared,steps,checks};
+    const d=dimension();
+    return d===null?null:{proof:'joint-height-fibre',dimension:d,port,shared:!!shared,portCount:ports.length,steps,checks};
   } catch(error) {if(error!==limit)throw error;return null;}
 }
 
@@ -3067,7 +3165,7 @@ function convexMetricBranch(doc,compiled,solved) {
 
 // A strict interval selects a local sheet, never a new global equation. Use
 // solved parent transforms: translations, seedFrame and view cancel entirely.
-function branchFibres(program,rows,solved,shared=false) {
+function branchFibres(program,rows,solved,shared=0) {
   // Contract parent-frame incidences only up to the common mother. Each
   // entry is a scalar product between two local axes, never a world pose.
   const entries=new Map();
@@ -3089,8 +3187,9 @@ function branchFibres(program,rows,solved,shared=false) {
       if(Math.hypot(inner(a,0,b),inner(a,1,b))>branchGuard)return [a,b];
     }
   };
+  const nonzero=(a,b)=>Math.abs(inner(a,2,b))>branchGuard;
   if(shared) {
-    const joint=jointDirectionFibre(program.graph,{independent,triple},true);
+    const joint=jointDirectionFibre(program.graph,{independent,triple,nonzero},shared);
     return joint && {...joint,kind:joint.proof,branch:{domain:'current-open-branch'}};
   }
   const identities=[],forest=components(),profiles=new Map();
@@ -3112,7 +3211,7 @@ function branchFibres(program,rows,solved,shared=false) {
   if(identities.length)try {
     local=directionRelations([...program.signed.keys()],[...rows,...identities]);
   } catch(error) {if(error.code==='E-CONFLICT')return null;throw error;}
-  Object.assign(local,{independent,triple});
+  Object.assign(local,{independent,triple,nonzero});
   const cert=directionFibres(local);
   if(!cert)return null;
   // A quotient true only on this sheet cannot certify global redundancy.
@@ -3167,9 +3266,9 @@ function relativeDefinition(doc, compiled, solved) {
         shared=reached.size===bones.length;
       }
       certificate=family && directionFibres(family,!!variable,shared);
-      const joint=variable && compiled.freeAngles.length===1 && !certificate;
+      const joint=variable && !certificate?compiled.freeAngles.length:0;
       if(certificate?.dimension==null && family && solved && (!variable || joint) && invariant && !meridians.length)
-        certificate=branchFibres(family,shapeRows,solved,!!joint)??certificate;
+        certificate=branchFibres(family,shapeRows,solved,joint)??certificate;
       if(certificate) {
         mobile=certificate.dimension===null;
         if(!mobile)angularDof=certificate.dimension+(joint?0:compiled.freeAngles.length);
