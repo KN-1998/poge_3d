@@ -851,3 +851,90 @@ test('[Sphere invariants] balanced transport preserves a real scale motion, even
     assert.ok(Math.abs(dots[0]-dots[1])>.2,'same driving angles, different relative shapes');
   }
 });
+
+// Independent oracles: orthogonality fixes the sum of squared projections,
+// not a pose. Construct different assemblies before applying any equations.
+const orthogonal=[[1,0,0],[0,1,0],[0,0,1]],rightAngles=[[0,1,90],[1,2,90],[0,2,90]];
+function isolatedShape(f) {
+  const d=expectDefinition(f,{dof:0});
+  assert.equal(d.solution.cardinality,'undetermined','local isolation does not count other assemblies');
+  assert.equal(d.solution.uniqueness,'undetermined');
+  assert.ok(geometry(f.api).snap.points.slice(1).every(p=>p.fixed));
+}
+test('[Joint relations] a common projection is a parameter, not three captured dimensions',()=>{
+  for(const {chain,reverse} of variants)for(const side of [1,-1]) {
+    const p=[1,1,chain?-1:1].map(x=>side*x/Math.sqrt(3));
+    const {f,lines}=angleFixture([...orthogonal,p],[...rightAngles],{chain,reverse});
+    f.ok('rel.equalAngles',orthogonal.map((_,i)=>[lines[i],lines[3]]));
+    // 3x²=1; either sign is isolated. A free length is still independent.
+    isolatedShape(f);near(pairCosine(f,lines[0],lines[3]),side/Math.sqrt(3));
+    f.ok('dim.remove',lines[3],'r');const d=expectDefinition(f,{dof:1});assert.equal(d.angularDof,0);
+    f.ok('history.undo');isolatedShape(f);
+    const g=fixture();g.ok('file.open',f.ok('file.save'));isolatedShape(g);
+  }
+});
+test('[Joint relations] shared angle between different pairs closes through their mutual projection',()=>{
+  const t=Math.SQRT1_2;
+  for(const {chain,reverse} of variants) {
+    const {f,lines}=angleFixture([...orthogonal,[t,0,t],[t,t,0]],
+      [...rightAngles,[1,3,90],[2,4,90],[3,4,60]],{chain,reverse});
+    f.ok('rel.equalAngles',[[lines[0],lines[3]],[lines[0],lines[4]]]);
+    // P·Q=x²=1/2. The two off-axis heights are independent signs, not DOFs.
+    isolatedShape(f);near(pairCosine(f,lines[3],lines[4]),.5);
+  }
+});
+test('[Joint relations] both inward contact and transverse heights admit an actual common motion',()=>{
+  for(const {reverse} of [{},{reverse:true}])for(const x of [-Math.SQRT1_2,-.5,.5,Math.SQRT1_2]) {
+    const p=[x,x,Math.sqrt(Math.max(0,1-2*x*x))];
+    const {f,lines}=angleFixture([...orthogonal.slice(0,2),p],[[0,1,90]],{reverse});
+    f.ok('rel.equalAngles',[[lines[0],lines[2]],[lines[1],lines[2]]]);
+    const d=expectDefinition(f,{dof:1});assert.equal(d.solution.cardinality,'continuous');
+    near(pairCosine(f,lines[0],lines[2]),x);
+  }
+});
+test('[Joint relations] half-angle labels are reduced algebraically, even at zero projection',()=>{
+  for(const angle of [7.5,22.5,56.25,135]) {
+    const a=angle*Math.PI/180;
+    const {f,lines}=angleFixture([orthogonal[0],[Math.cos(a),Math.sin(a),0],orthogonal[2]],[[0,1,angle]]);
+    f.ok('rel.equalAngles',[[lines[0],lines[2]],[lines[1],lines[2]]]);
+    expectDefinition(f,{dof:1});near(pairCosine(f,lines[0],lines[2]),0);
+  }
+});
+test('[Joint relations] a dependent closure preserves motion on a common height sheet',()=>{
+  for(const {chain,reverse} of variants)for(const x of [-.4,.5]) {
+    const h=Math.sqrt(.75-x*x),p=[x,.5,h],q=[x,-.5,h];
+    const {f,lines}=angleFixture([...orthogonal.slice(0,2),p,q],
+      [[0,1,90],[1,2,60],[1,3,120],[2,3,60]],{chain,reverse});
+    f.ok('rel.equalAngles',[[lines[0],lines[2]],[lines[0],lines[3]]]);
+    // P·Q=x²−1/4+h²=1/2 throughout the interval, not just at this sample.
+    expectDefinition(f,{dof:1});near(pairCosine(f,lines[0],lines[3]),x);
+  }
+});
+test('[Joint relations] opposite heights leave a nonconstant closing condition',()=>{
+  for(const {chain,reverse} of variants)for(const [x,angle] of [[.5,120],[Math.SQRT1_2,90]]) {
+    const h=Math.sqrt(.75-x*x),p=[x,.5,h],q=[x,-.5,-h];
+    const {f,lines}=angleFixture([...orthogonal.slice(0,2),p,q],
+      [[0,1,90],[1,2,60],[1,3,120],[2,3,angle]],{chain,reverse});
+    f.ok('rel.equalAngles',[[lines[0],lines[2]],[lines[0],lines[3]]]);
+    // P·Q=2x²−1. Equal projections alone cannot choose both heights independently.
+    isolatedShape(f);near(pairCosine(f,lines[0],lines[3]),x);
+  }
+});
+function coupledFrames(angle,opts) {
+  const d=Math.cos(angle*Math.PI/180),b=(1-d+Math.sqrt((1-d)*(1+3*d)))/2,c=1-d-b;
+  return angleFixture([...orthogonal,[d,b,c],[c,d,b],[b,c,d]],
+    [...rightAngles,...rightAngles.map(([i,j,a])=>[3+i,3+j,a]),[0,3,angle],[1,4,angle],[2,5,angle]],opts);
+}
+test('[Joint relations] two triads: fixed diagonal determines squared axis components, not handedness',()=>{
+  for(const opts of variants)for(const angle of [45,60,75]) {
+    const {f,lines}=coupledFrames(angle,opts);isolatedShape(f);
+    const before=f.ok('file.save');f.ok('dim.removeAngle',lines[2],lines[5]);expectDefinition(f,{dof:1});
+    assert.ok(geometry(f.api).snap.points.slice(1).some(p=>!p.fixed));
+    f.ok('history.undo');isolatedShape(f);assert.equal(f.ok('file.save'),before);
+    const g=fixture();g.ok('file.open',before);isolatedShape(g);
+  }
+});
+test('[Joint relations] a near-grid target cannot silently acquire an exact certificate',()=>{
+  const {f}=coupledFrames(60.00000004,{}),d=f.ok('model.definition');
+  assert.equal(d.dof,null);assert.equal(d.state,'undetermined');assert.equal(d.equation,'consistent');
+});
