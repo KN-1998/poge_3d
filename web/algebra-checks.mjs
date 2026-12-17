@@ -672,3 +672,72 @@ test('[chord-square/composition] successive 60 and 120 degree transfers compose 
   assert.equal(pinned.affine.rows.find(r=>r.terms[0][0]==='g:3:3').value,'49');
   f.ok('dim.remove',a,'r');assert.deepEqual(f.ok('model.normalForm'),free);
 });
+
+test('[chord-domain/quotient] shared products eliminate before placement and reject squared impostors atomically',()=>{
+  for(const reverse of [false,true])for(const seed of [2,6]) {
+    const f=fixture(),[a,b,c]=star(f,[[seed,0,0],[3,0,0],[-3,0,0]],{lengths:false});
+    f.ok('rel.parallel',a,b,'same');f.ok('rel.parallel',a,c,'opposite');f.ok('rel.equalLength',b,c);
+    const before=authored(f);
+    if(reverse){dist(f,a,c,7);dist(f,a,b,1);}else{dist(f,a,b,1);dist(f,a,c,7);}
+    assert.deepEqual(radii(f),seed===2?[3,4,4]:[4,3,3]);assert.deepEqual(authored(f),before);
+    assert.equal(f.ok('model.definition').solution.uniqueness,'multiple');
+    f.reject('E-CONFLICT','dim.setSibDist',a[1],c[1],.5);
+    f.ok('history.undo');assert.equal(radius(f),1);f.ok('history.redo');assert.equal(radius(f),0);
+  }
+});
+
+test('[chord-domain/guards] exact signs, positive boundaries and irrational doublets survive reload',()=>{
+  const f=fixture(),[a,b,c]=star(f,[[2,0,0],[0,4,0],[-3,0,0]],{lengths:false});
+  right(f,a,b);f.ok('rel.parallel',a,c,'opposite');f.ok('rel.equalLength',b,c);dist(f,a,b,5);
+  for(const d of [1,5,8])f.reject('E-CONFLICT','dim.setSibDist',a[1],c[1],d);
+  dist(f,a,c,6);const form=f.ok('model.normalForm');
+  assert.equal(form.radial.blocks[0].roots,2);assert.equal(form.radial.blocks[0].parameter,null);
+  near(radii(f)[0],3-Math.sqrt(3.5));near(radii(f)[1],3+Math.sqrt(3.5));
+  f.ok('file.open',f.ok('file.save'));assert.deepEqual(f.ok('model.normalForm'),form);
+});
+
+test('[chord-domain/projection] a bridge filters two binary domains or transports their parity without hardening',()=>{
+  for(const d of [8,10,6])for(const reverse of [false,true]) {
+    const f=fixture(),[a,b,c,e]=star(f,[[8,0,0],[1,2,0],[1,2,0],[8,0,0]],{lengths:false});
+    f.ok('dim.setLength',a,8);f.ok('dim.setLength',e,8);
+    f.ok('dim.setAngle',a,b,Math.PI/3);f.ok('dim.setAngle',c,e,Math.PI/3);f.ok('rel.parallel',b,c,'opposite');
+    const before=authored(f);
+    if(reverse){dist(f,c,e,7);dist(f,a,b,7);}else{dist(f,a,b,7);dist(f,c,e,7);}
+    dist(f,b,c,d);assert.equal(radius(f),0);assert.deepEqual(authored(f),before);
+    const form=f.ok('model.normalForm'), pair=radii(f).slice(1,3);
+    assert.deepEqual(pair.slice().sort(),d===8?[3,5]:[d/2,d/2]);
+    for(const block of form.radial.blocks.slice(1,3)) {
+      assert.equal(block.roots,d===8?2:1);assert.equal(block.parameter,d===8?null:d*d/4);
+    }
+    if(d===8)assert.equal(f.ok('model.definition').solution.uniqueness,'multiple');
+    f.ok('history.undo');f.ok('history.redo');f.ok('file.open',f.ok('file.save'));
+    assert.deepEqual(f.ok('model.normalForm'),form);assert.deepEqual(radii(f).slice(1,3),pair);
+  }
+});
+
+test('[chord-domain/chain] one handle controls a whole binary component and release restores its two correlated shapes',()=>{
+  const f=fixture(),arms=star(f,Array.from({length:8},(_,i)=>i%2?[1,2,0]:[8,0,0]),{lengths:false});
+  for(let i=0;i<8;i+=2) {
+    f.ok('dim.setLength',arms[i],8);f.ok('dim.setAngle',arms[i],arms[i+1],Math.PI/3);
+    dist(f,arms[i],arms[i+1],7);
+    if(i)f.ok('rel.parallel',arms[i-1],arms[i+1],'opposite');
+  }
+  for(const i of [3,1,5])dist(f,arms[i],arms[i+2],8);
+  const form=f.ok('model.normalForm'),read=()=>radii(f).filter((x,i)=>i%2);
+  assert.deepEqual(read(),[3,5,3,5]);assert.equal(radius(f),0);
+  f.ok('dim.setLength',arms[7],3);assert.deepEqual(read(),[5,3,5,3]);
+  f.ok('dim.remove',arms[7],'r');assert.deepEqual(f.ok('model.normalForm'),form);
+  assert.equal(f.ok('model.definition').solution.uniqueness,'multiple');
+});
+
+test('[chord-domain/irrational] two irrational squared domains share one radical without rounding it into a pin',()=>{
+  const f=fixture(),[a,b,c,e]=star(f,[[8,0,0],[1,2,0],[1,2,0],[8,0,0]],{lengths:false});
+  f.ok('dim.setLength',a,8);f.ok('dim.setLength',e,8);
+  f.ok('dim.setAngle',a,b,Math.PI/3);f.ok('dim.setAngle',c,e,Math.PI/3);f.ok('rel.parallel',b,c,'opposite');
+  dist(f,a,b,7.5);dist(f,c,e,7.5);dist(f,b,c,8);
+  const form=f.ok('model.normalForm');assert.equal(radius(f),0);
+  near(radii(f)[1],4-Math.sqrt(8.25));near(radii(f)[2],4+Math.sqrt(8.25));
+  assert.equal(f.ok('model.definition').solution.uniqueness,'multiple');
+  assert.ok(form.residuals.length);assert.equal(form.radial.blocks[1].parameter,null);
+  f.ok('file.open',f.ok('file.save'));assert.deepEqual(f.ok('model.normalForm'),form);
+});
