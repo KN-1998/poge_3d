@@ -1648,9 +1648,10 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
   // Every two-term path has the same chord equation. A folded mother path
   // adds its two vectors, so use the supplementary included angle.
   const exactCos=a=>pole(a) || a===PI/3 || a===2*PI/3 || a===PI-PI/3;
-  const residualPaths=[],roundedPins=new Set();
+  const residualPaths=[],roundedPins=new Set(),metricRows=[];
   for(const row of doc.distances??[]) {
     const path=pathBetween(id=>nodes.get(id),row.points), key=angleKey(row.points);
+    if(path.length<=2)metricRows.push({ids:path.map(p=>owner.get(p.id)),points:row.points,d:rational(row.value)});
     if(path.length===1) {
       const id=owner.get(path[0].id);if(!pins.has(id)) pins.set(id,[]);pins.get(id).push(square(row.value));
       covered.add(key);continue;
@@ -1773,8 +1774,9 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
     if(chart.high)mask&=rootMask(k,minus(h,chart.high),one,s=>s<=0);
     return mask;
   }
-  function intersect(chart,rows) {
-    const {A,B,C}=rows[0], h=A[0]?qDiv(qNeg(B),qAdd(A,A)):qDiv(qNeg(C),B);
+  function intersect(chart,rows,polynomial) {
+    const [C,B,A=rational(0)]=polynomial??[rows[0].C,rows[0].B,rows[0].A];
+    const h=A[0]?qDiv(qNeg(B),qAdd(A,A)):qDiv(qNeg(C),B);
     const k=A[0]?minus(qSquare(h),qDiv(C,A)):rational(0);
     if(k[0]<0n)return;
     let mask=bounds(chart,h,k);
@@ -1796,6 +1798,114 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
     const v=minus(x,qSquare(centre)),u=qSquare(qAdd(rational(e.d),signed(sign,centre)));
     const H=signed(b.sign,minus(qAdd(u,v),b.offset)),K=scale(4,qMul(u,v)),valid=bounds(peer,H,K);
     if(valid)return {h:H,k:K,mask:valid,root:qRoot(K)};
+  }
+  // |r_a-r_b| <= d <= r_a+r_b also holds on folded paths. Shortest
+  // upper bounds use input lengths only, never a current placement.
+  function radialBounds() {
+    const upper=new Map(),front=new Set(),links=new Map(),tight=new Set();
+    function offer(id,value) {
+      if(!upper.has(id) || less(value,upper.get(id))){upper.set(id,value);front.add(id);}
+    }
+    for(const {ids:[a,b],d} of metricRows) {
+      if(b===undefined){offer(a,d);continue;}
+      for(const id of [a,b]) {
+        if(!links.has(id))links.set(id,[]);
+        links.get(id).push([id===a?b:a,d]);
+      }
+    }
+    for(const [id,value] of dimensions)if(links.has(id))offer(id,rational(value));
+    while(front.size) {
+      let a;for(const id of front)if(a===undefined || less(upper.get(id),upper.get(a)))a=id;
+      front.delete(a);
+      for(const [b,d] of links.get(a)??[])offer(b,qAdd(upper.get(a),d));
+    }
+    for(const {ids:[a,b],d,points} of metricRows)if(upper.has(a) && upper.has(b)) {
+      const limit=qAdd(upper.get(a),upper.get(b));
+      const slack=qMul(rational(TOL),less(d,rational(1))?rational(1):d);
+      assert(!less(qAdd(limit,slack),d),'E-CONFLICT',{
+        reason:'radial-path-bound',related:points,required:number(d),range:[0,number(limit)]});
+      if(!minus(limit,d)[0]){tight.add(a);tight.add(b);}
+    }
+    // Equality propagates back along EVERY shortest path. A tight bound
+    // is a unary consequence, not an additional user pin or a covered edge.
+    for(const a of tight)for(const [b,d] of links.get(a))
+      if(!minus(minus(upper.get(a),d),upper.get(b))[0])tight.add(b);
+    const forced=new Map();
+    for(const id of tight) {
+      const chart=charts.get(id),{sign,offset}=chart.values.get(id);
+      const t=signed(sign,minus(qSquare(upper.get(id)),offset));
+      if(chart.inside(t))forced.set(chart,t);
+    }
+    return forced;
+  }
+  // A polynomial is a necessary relation in a chart parameter, low degree
+  // first. Send at most quartics, intersect the images before taking roots.
+  function relay(changed) {
+    const zero=rational(0),one=rational(1),relations=new Map(),work=new Set(changed);
+    function trim(p) {while(p.length && !p.at(-1)[0])p.pop();return p;}
+    const sub=(p,q)=>trim(Array.from({length:Math.max(p.length,q.length)},(_,i)=>minus(p[i]??zero,q[i]??zero)));
+    function mul(p,q) {
+      if(!p.length || !q.length)return [];
+      const out=Array(p.length+q.length-1).fill(zero);
+      for(let i=0;i<p.length;i++)for(let j=0;j<q.length;j++)out[i+j]=qAdd(out[i+j],qMul(p[i],q[j]));
+      return trim(out);
+    }
+    function divide(p,q) {
+      const r=p.slice(),out=Array(Math.max(0,p.length-q.length+1)).fill(zero);
+      while(r.length>=q.length) {
+        const i=r.length-q.length,f=out[i]=qDiv(r.at(-1),q.at(-1));
+        for(let j=0;j<q.length;j++)r[i+j]=minus(r[i+j],qMul(f,q[j]));
+        trim(r);
+      }
+      return [out,r];
+    }
+    function gcd(p,q) {
+      while(q.length)[p,q]=[q,divide(p,q)[1]];
+      return p.map(a=>qDiv(a,p.at(-1)));
+    }
+    function project(source,a,b,e) {
+      // F=x²+Lx+M, t=sign*(x-offset). Horner reduction in the
+      // original chart absorbs the affine substitution at every step.
+      const y=[b.offset,rational(b.sign)],D=qSquare(e.d),m=cosineFactor(e.angle);
+      const L=sub(mul([minus(rational(2),m)],y),[scale(2,D)]),delta=sub(y,[D]),M=mul(delta,delta);
+      const sign=[rational(a.sign)],offset=[signed(a.sign,a.offset)],shift=sub(L,[qNeg(a.offset)]);
+      let p=[],q=[];
+      for(let i=source.length-1;i>=0;i--) {
+        const r=sub(sub([source[i]],mul(offset,p)),mul(sign,mul(M,q)));
+        q=mul(sign,sub(p,mul(shift,q)));p=r;
+      }
+      const H=sub(mul(p,p),mul(q,sub(mul(L,p),mul(M,q))));
+      const repeated=gcd(H,trim(H.slice(1).map((v,i)=>scale(i+1,v))));
+      return repeated.length>1?divide(H,repeated)[0]:H;
+    }
+    for(const chart of work) {
+      work.delete(chart);if(chart.domain)continue;
+      const domain=chart.support;
+      let source=relations.get(chart);
+      if(domain) {
+        const {h,k,mask,root}=domain;
+        source=root && mask!==3?[qNeg(qAdd(h,signed(mask===1?-1:1,root))),one]:[minus(qSquare(h),k),scale(-2,h),one];
+      }
+      if(!source || source.length<2 || source.length>5)continue;
+      for(const e of chart.pending) {
+        const peer=neighbour(chart,e);
+        if(peer.domain || peer.support || peer.ready.length || !exactFactor(e.angle))continue;
+        if(domain && pole(e.angle))peer.support=transport(chart,peer,e);
+        if(!peer.support) {
+          if(!chart.certified)continue;
+          const from=charts.get(e.a)===chart?e.a:e.b,to=from===e.a?e.b:e.a;
+          const projected=project(source,chart.values.get(from),peer.values.get(to),e);
+          const prev=relations.get(peer),next=prev?gcd(prev,projected):projected;
+          if(prev && next.length===prev.length)continue;
+          relations.set(peer,next);
+          if(next.length<2 || next.length>5)continue;
+          if(next.length<=3)peer.support=intersect(peer,[],next);
+        }
+        peer.certified &&= chart.certified;
+        if(peer.support)changed.add(peer);
+        work.add(peer);
+      }
+    }
   }
   const handleOf=ids=>ids.reduce((a,b)=>order(a)<=order(b)?a:b);
   function drawnSide(chart,id) {
@@ -1874,6 +1984,7 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
   for(const e of chords)if(!covered.has(e.key))for(const id of [e.a,e.b]) {
     const chart=charts.get(id);if(!chart.fixed){chart.links.add(e);queue.add(chart);}
   }
+  const forced=queue.size?radialBounds():null;
   // A new rational singleton removes an unknown. Only its neighbours
   // need new unary rows; open components never choose an assembly.
   while(queue.size) {
@@ -1886,7 +1997,13 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
         (peer===chart || peer.fixed?ready:pending).push(e);
       }
       chart.ready=ready;chart.pending=pending;
-      if(!ready.length)continue;
+      if(!ready.length) {
+        if(forced.has(chart)) {
+          chart.support={h:forced.get(chart),k:rational(0),mask:2,root:rational(0)};
+          changed.add(chart);
+        }
+        continue;
+      }
       const rows=ready.map(equation);
       chart.support=rows.every(Boolean)?intersect(chart,rows):null;
       const domain=chart.support;
@@ -1903,15 +2020,7 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
       else if((internal || ready.length>1) && !chart.block.variables.some(id=>external.has(id)))
         commitDomain(chart,domain.mask,'signed-chord-intersection');
     }
-    // Set iteration includes newly reached charts, once each. No chosen
-    // side is read until all the original connectors have been reduced.
-    for(const chart of changed)if(chart.support && !chart.domain)for(const e of chart.pending) {
-      if(!pole(e.angle))continue;
-      const peer=neighbour(chart,e);
-      if(peer.domain || peer.support || peer.ready.length)continue;
-      peer.support=transport(chart,peer,e);
-      if(peer.support){peer.certified &&= chart.certified;changed.add(peer);}
-    }
+    if(changed.size)relay(changed);
     const seen=new Set();
     for(const start of changed) {
       if(start.domain || !start.support || !start.pending.length || seen.has(start))continue;

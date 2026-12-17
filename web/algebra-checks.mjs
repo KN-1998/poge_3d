@@ -814,3 +814,70 @@ test('[chord-domain/irrational-relay] a transported radical is a relation, not a
   const r=Math.sqrt(8.25);near(radii(f)[1],4-r);near(radii(f)[2],6+r);near(radii(f)[3],16+r);
   f.ok('file.open',f.ok('file.save'));assert.deepEqual(f.ok('model.normalForm'),form);
 });
+
+test('[chord-domain/quartic] two four-valued fronts meet inside a chain and determine both missing radii',()=>{
+  for(const reversed of [false,true]) {
+    const {f,ends:[a,b]}=chordChain([4,12],[3,13]);
+    const t=[O,f.ok('draw.extend',O,[1,0,0])],u=[O,f.ok('draw.extend',O,[15,0,0])];
+    f.ok('rel.parallel',a,t,'same');f.ok('rel.parallel',u,b,'same');
+    const rows=[[a,t,2],[b,u,2]],before=authored(f);
+    for(const row of reversed?rows.reverse():rows)dist(f,...row);
+    const open=f.ok('model.normalForm');dist(f,t,u,2);
+    assert.deepEqual(radii(f),[4,5,12,11,7,9]);assert.equal(radius(f),0);
+    const form=f.ok('model.normalForm');assert.deepEqual(form.radial.blocks.map(x=>x.parameter),[16,25,144,121,49,81]);
+    assert.deepEqual(authored(f),before);f.ok('history.undo');assert.deepEqual(f.ok('model.normalForm'),open);
+    f.ok('history.redo');f.ok('file.open',f.ok('file.save'));assert.deepEqual(f.ok('model.normalForm'),form);
+  }
+});
+
+test('[chord-domain/oblique-image] repeated factors cancel, the original sign remains compulsory',()=>{
+  const {f,ends:[a,b]}=chordChain([4,9],[3,8]);
+  const t=[O,f.ok('draw.extend',O,[4,4*Math.sqrt(3),0])];
+  f.ok('dim.setAngle',a,t,Math.PI/3);dist(f,a,t,7);dist(f,b,t,8);
+  const form=f.ok('model.normalForm');assert.deepEqual(form.radial.blocks.map(x=>x.parameter),[16,null,81,64,64]);
+  assert.equal(radius(f),0);assert.equal(f.ok('model.definition').solution.uniqueness,'multiple');
+  // At d=7 the squared projections share t=3,5, both with the wrong sign on a--t.
+  assert.equal(f.reject('E-CONFLICT','dim.setSibDist',b[1],t[1],7).params.reason,'inconsistent-signed-chord-implications');
+  const {params}=f.reject('E-CONFLICT','dim.setSibDist',b[1],t[1],25);
+  assert.equal(params.reason,'radial-path-bound');assert.deepEqual(params.range,[0,22]);
+});
+
+test('[chord-domain/affine-image] the receiving radius may be the negative side of an orthogonal block',()=>{
+  for(const reverse of [false,true]) {
+    const {f,ends:[a,b]}=chordChain([4,7],[3,6]);
+    const u=[O,f.ok('draw.extend',O,[3,-Math.sqrt(3),Math.sqrt(24)])];
+    const t=[O,f.ok('draw.extend',O,[4,4*Math.sqrt(3),0])];
+    right(f,u,t);dist(f,u,t,10);f.ok('dim.setAngle',a,t,Math.PI/3);f.ok('dim.setAngle',b,u,Math.PI/3);
+    const rows=[[a,t,7],[b,u,6]],before=authored(f);
+    for(const row of reverse?rows.reverse():rows)dist(f,...row);
+    const form=f.ok('model.normalForm');assert.deepEqual(form.radial.blocks.map(x=>x.parameter),[16,null,49,36,36]);
+    assert.equal(radius(f),0);assert.deepEqual(authored(f),before);
+    near(radii(f).at(-2),6);near(radii(f).at(-1),8);
+  }
+});
+
+test('[chord-domain/tight-path] equality fixes every intermediate radius beyond the polynomial degree budget',()=>{
+  for(const scale of [1,0.125]) {
+    const f=fixture(),ends=[],expected=[];
+    for(const sign of [1,-1]) {
+      const r=sign>0?4:12;
+      function arm(x) {
+        const p=[sign*x*scale,0,0];
+        return [O,expected.length?f.ok('draw.extend',O,p):f.ok('draw.start',p)];
+      }
+      let prev=arm(r);expected.push(r*scale);f.ok('dim.setLength',prev,r*scale);
+      if(ends.length)f.ok('rel.parallel',ends[0],prev,'opposite');
+      for(let i=0;i<4;i++) {
+        const next=arm(r-1+2*i);expected.push((r+1+2*i)*scale);
+        f.ok('rel.parallel',prev,next,'same');dist(f,prev,next,(i?2:1)*scale);prev=next;
+      }
+      ends.push(prev);
+    }
+    const before=authored(f);dist(f,...ends,30*scale);
+    assert.deepEqual(radii(f),expected);assert.equal(radius(f),0);assert.deepEqual(authored(f),before);
+    const form=f.ok('model.normalForm');assert.deepEqual(form.radial.blocks.map(x=>x.parameter),expected.map(x=>x*x));
+    f.ok('history.undo');f.ok('history.redo');f.ok('file.open',f.ok('file.save'));assert.deepEqual(f.ok('model.normalForm'),form);
+    const {params}=f.reject('E-CONFLICT','dim.setSibDist',ends[0][1],ends[1][1],31*scale);
+    assert.deepEqual(params.range,[0,30*scale]);
+  }
+});
