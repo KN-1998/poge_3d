@@ -633,3 +633,42 @@ test('[inputs/pin-priority] a tolerated closure cannot replace a dimension, incl
     assert.equal(exact.rows.find(r=>r.terms[0][0]==='g:2:2').value,'16');
   }
 });
+
+// Compare the relation, not a rounded measurement of its displayed witness.
+test('[chord-square/equivalence] a pinned oblique relation substitutes for the same explicit dimension',()=>{
+  for(const [angle,d,target] of [[Math.PI/3,7,8],[2*Math.PI/3,7,5],[Math.PI/3,3,3]]) {
+    const f=fixture(),[a,b]=star(f,[[3,0,0],[1,2,0]],{lengths:false});
+    f.ok('dim.setLength',a,3);f.ok('dim.setAngle',a,b,angle);const saved=authored(f);
+    dist(f,a,b,d);const inferred=f.ok('model.normalForm');assert.deepEqual(inferred.residuals,[]);
+    assert.deepEqual(radii(f),[3,target]);assert.deepEqual(authored(f),saved);
+    f.ok('dim.removeSibDist',a[1],b[1]);f.ok('dim.setLength',b,target);
+    assert.deepEqual(normal(f),inferred.affine);
+  }
+});
+test('[chord-square/tangent] an anchored irrational source reaches the exact double root without feeding back a measurement',()=>{
+  const f=fixture(),[a,b,c]=star(f,[[3,0,0],[1,2,0],[0,0,2]],{lengths:false});
+  f.ok('dim.setLength',c,2);right(f,a,c);dist(f,a,c,4); // x=12
+  f.ok('dim.setAngle',a,b,Math.PI/3);dist(f,a,b,3);
+  assert.equal(radius(f),0);assert.deepEqual(radii(f),[Math.sqrt(12),Math.sqrt(3),2]);
+  const form=f.ok('model.normalForm');assert.deepEqual(form.residuals,[]);
+  assert.equal(form.affine.rows.find(r=>r.terms[0][0]==='g:2:2').value,'3');
+  f.ok('file.open',f.ok('file.save'));assert.deepEqual(f.ok('model.normalForm'),form);
+});
+test('[chord-square/domain] a second positive radius is excluded only by the receiving block, not by drawing history',()=>{
+  const f=fixture(),[a,b,c]=star(f,[[8,0,0],[1,2,0],[0,0,2]],{lengths:false});
+  f.ok('dim.setLength',a,8);f.ok('dim.setAngle',a,b,Math.PI/3);right(f,b,c);
+  dist(f,a,b,7);const two=f.ok('model.normalForm');assert.ok(two.residuals.length);
+  dist(f,b,c,4);assert.deepEqual(radii(f),[8,3,Math.sqrt(7)]);
+  assert.deepEqual(f.ok('model.normalForm').residuals,[]);
+  f.ok('history.undo');assert.deepEqual(f.ok('model.normalForm'),two);
+});
+
+test('[chord-square/composition] successive 60 and 120 degree transfers compose without hardening when the source is released',()=>{
+  const f=fixture(),[a,b,c]=star(f,[[3,0,0],[4,Math.sqrt(48),0],[-7,0,0]],{lengths:false});
+  f.ok('dim.setAngle',a,b,Math.PI/3);f.ok('dim.setAngle',b,c,2*Math.PI/3);
+  dist(f,b,c,13);dist(f,a,b,7);const free=f.ok('model.normalForm');
+  f.ok('dim.setLength',a,3);const pinned=f.ok('model.normalForm');
+  assert.deepEqual(radii(f),[3,8,7]);assert.deepEqual(pinned.residuals,[]);
+  assert.equal(pinned.affine.rows.find(r=>r.terms[0][0]==='g:3:3').value,'49');
+  f.ok('dim.remove',a,'r');assert.deepEqual(f.ok('model.normalForm'),free);
+});

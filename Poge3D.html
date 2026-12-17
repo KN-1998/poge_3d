@@ -2097,7 +2097,7 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
       const edge={a,b,value,angle,d:row.value}; graph.get(a).push(edge); graph.get(b).push(edge);
     }
   }
-  const visited=new Set(), blocks=[], redundant=[]; let dof=0;
+  const visited=new Set(), blocks=[], charts=new Map(), redundant=[]; let dof=0;
   const priority=new Map(radiusDrives(doc).map((id,i)=>[owner.get(id),i+1]).reverse());
   const order=id=>priority.get(id)??Infinity, required=owner.get(requiredRadius);
   // The chart belongs to the labelled equations, not to the last handle.
@@ -2156,10 +2156,34 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
       for(const n of classes.get(id)) lengths.set(n.id,{...lengths.get(n.id),value,fixed:!!fixed,square:metric});
       return {variable:id,sign,offset:number(offset)};
     });
-    blocks.push({variables:ids,dimension:Number(!fixed),parameter:number(fixed),interval,expressions,excess});
+    const block={variables:ids,dimension:Number(!fixed),parameter:number(fixed),interval,expressions,excess};
+    blocks.push(block);
+    if(!fixed && chords.length)charts.set(block,{values,inside});
+  }
+  // For x=r², H=c²x and D=d²-x+H, the two squared images are
+  // H+D ± 2 sqrt(HD). Reject negative radii BEFORE squaring. Certify
+  // a pin only when the whole receiving chart admits exactly one image.
+  function uniqueLift(x,angle,d,block,to,radii,squares) {
+    const c=cosine(angle);
+    if(Math.abs(c)===1 && !pole(angle))return;
+    const h=qMul(qSquare(c),x), diff=minus(qSquare(d),x), gap=qAdd(h,diff);
+    if(gap[0]<0n || (c<=0 && diff[0]<=0n))return;
+    const root=qRoot(qMul(h,gap));if(!root)return;
+    const {values,inside}=charts.get(block), {sign,offset}=values.get(to);
+    const center=qAdd(h,gap), span=qAdd(root,root);
+    const parameter=y=>signed(sign,minus(y,offset));
+    const plus=parameter(qAdd(center,span)), minusRoot=parameter(minus(center,span));
+    const upper=c>0 && inside(plus), lower=(c<=0 || diff[0]<0n && gap[0]>0n) && inside(minusRoot);
+    if(upper===lower)return;
+    const t=upper?plus:minusRoot;
+    for(const [id,row] of values) {
+      const y=qAdd(signed(row.sign,t),row.offset);
+      squares.set(id,y);radii.set(id,Math.sqrt(number(y)));
+    }
+    return !gap[0]?0:upper || c<=0?1:-1;
   }
   const program={kind:'signed-affine-squared-lengths',dof,covered,redundant,blocks};
-  if(chords.length) linkRadialBlocks(program,chords,graph,classes,lengths,order,new Set(residualPaths.flatMap(ids=>ids.map(id=>owner.get(id)))));
+  if(chords.length) linkRadialBlocks(program,chords,graph,classes,lengths,order,uniqueLift,new Set(residualPaths.flatMap(ids=>ids.map(id=>owner.get(id)))));
   lengths.radial=program; return program;
 }
 
@@ -2247,7 +2271,7 @@ function radialPathProof(edges,graph,radius) {
 // Contracted blocks expose one signed-affine parameter each. In a rooted
 // tree a strict chord lifts it analytically, not by searching assemblies.
 // Keep each whole substitution local until every positive interval checks.
-function linkRadialBlocks(program,chords,graph,classes,lengths,order,external) {
+function linkRadialBlocks(program,chords,graph,classes,lengths,order,uniqueLift,external) {
   const parts=new Map(), links=new Map(), anchors=new Map();
   for(const block of program.blocks) {
     links.set(block,[]);
@@ -2273,7 +2297,7 @@ function linkRadialBlocks(program,chords,graph,classes,lengths,order,external) {
       const from=parts.get(e.a).block===block?e.a:e.b, to=e.a===from?e.b:e.a, next=parts.get(to).block;
       if(next.dimension && !seen.has(next)){seen.add(next);pieces.push(next);plan.push({e,from,to});}
     }
-    const values=new Map(), joins=[], radius=id=>values.get(id)??lengths.get(id).value;
+    const values=new Map(), squares=new Map(), joins=[], radius=id=>values.get(id)??lengths.get(id).value;
     const closed=edges.size!==plan.length;
     let proof=fixed?'finite-propagation':closed && radialSignLock(edges,parts,radius)?'local-sign-lock':null;
     let locked=!!proof;
@@ -2284,6 +2308,9 @@ function linkRadialBlocks(program,chords,graph,classes,lengths,order,external) {
     let branch=closed, multiple=false;
     if(lift)for(const {e:{angle,d,key},from,to} of plan) {
       const {block,sign,offset}=parts.get(to);
+      const x=squares.get(from)??lengths.get(from).square;
+      const side=x && uniqueLift(x,angle,d,block,to,values,squares);
+      if(side!==undefined) {joins.push({key,from,to,angle,d,side});continue;}
       const r=radius(from), h=r*cosine(angle), p=r*sine(angle);
       const gap=(d-p)*(d+p), minimum=h<=0?r:p;
       if(fixed && !branch)assert(d>=minimum-TOL*Math.max(d,r),'E-CONFLICT',
@@ -2330,7 +2357,7 @@ function linkRadialBlocks(program,chords,graph,classes,lengths,order,external) {
     // A merely local pin cannot enter a reduction assuming global constants.
     if(locked && branch && variables.some(id=>external.has(id)))continue;
     for(const [id,value] of values)for(const n of classes.get(id))
-      lengths.set(n.id,{...lengths.get(n.id),fixed:locked,value});
+      lengths.set(n.id,{...lengths.get(n.id),fixed:locked,value,square:squares.get(id)});
     for(const e of edges)program.covered.add(e.key);
     for(const b of pieces)replaced.add(b);
     program.dof-=pieces.length-Number(!locked);
