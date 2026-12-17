@@ -553,3 +553,83 @@ test('[inputs/placement] rigid rotation and translation of another arm leave der
   f.ok('file.open',f.ok('file.save'));assert.deepEqual(authored(f).slice(0,3),before.slice(0,3));
   assert.deepEqual(radii(f).slice(0,2),[3,Math.sqrt(27)]);
 });
+
+test('[inputs/handle-switch] switching back to an authored radius is a real move, not a false no-op',()=>{
+  const f=fixture(),[a,b]=star(f,[[3,0,0],[0,4,0]],{lengths:false});right(f,a,b);dist(f,a,b,5);
+  const initial=f.ok('model.normalForm');
+  f.ok('edit.move',[a[1]],[4,0,0]);assert.deepEqual(radii(f),[4,3]);
+  f.ok('edit.move',[b[1]],[0,4,0]);assert.deepEqual(radii(f),[3,4]);
+  assert.deepEqual(f.ok('model.normalForm'),initial);
+  f.ok('history.undo');assert.deepEqual(radii(f),[4,3]);
+  f.ok('history.redo');assert.deepEqual(radii(f),[3,4]);
+});
+test('[inputs/soft-history] a past drag is not a permanent pin; only the current target is mandatory',()=>{
+  const f=fixture(),[a,b]=star(f,[[3,0,0],[0,4,0]],{lengths:false});right(f,a,b);dist(f,a,b,5);
+  f.ok('edit.move',[a[1]],[4,0,0]);const inputs=authored(f);
+  dist(f,a,b,3);assert.equal(radius(f),1);const free=radii(f), saved=f.ok('file.save');
+  assert.ok(free.every(r=>r>0));near(Math.hypot(...free),3);assert.deepEqual(authored(f),inputs);
+  f.reject('E-CONFLICT','edit.move',[a[1]],[4,0,0]);assert.equal(f.ok('file.save'),saved);
+  f.ok('file.open',saved);assert.deepEqual(radii(f),free);
+  dist(f,a,b,5);assert.deepEqual(radii(f),[4,3]);
+});
+for(const [ds,squares] of [[[5.1,6.2,7.3],[20.43,5.58,32.86]],[[1e8,5,1e8],[9999999999999988,12.5,12.5]]])
+  test(`[inputs/odd-${ds[0]}] history and insertion order cannot choose the affine chart or change a pinned radius`,()=>{
+    let canonical;
+    for(const handle of [-1,2,1]) {
+      const f=fixture(),l=star(f,[[3,0,0],[0,4,0],[0,0,5]],{lengths:false});
+      for(let i=0;i<3;i++)right(f,l[i],l[(i+1)%3]);
+      if(handle>=0)f.ok('edit.move',[l[handle][1]],[0,1,2].map(i=>i===handle?4.1:0));
+      for(const i of handle===2?[2,1,0]:[0,1,2])dist(f,l[i],l[(i+1)%3],ds[i]);
+      const form=f.ok('model.normalForm');canonical??=form;assert.deepEqual(form,canonical);
+      assert.deepEqual(radii(f),squares.map(Math.sqrt));assert.equal(radius(f),0);
+      f.ok('file.open',f.ok('file.save'));assert.deepEqual(radii(f),squares.map(Math.sqrt));
+    }
+  });
+
+test('[inputs/turn-only] changing the angular handle does not reclaim its original length',()=>{
+  const f=fixture(),[a,b]=star(f,[[3,0,0],[0,4,0]],{lengths:false});right(f,a,b);dist(f,a,b,5);
+  f.ok('edit.move',[a[1]],[4,0,0]);const inputs=authored(f).map(n=>n.r);
+  const target=[0,0,3];f.ok('edit.move',[b[1]],target);
+  assert.deepEqual(radii(f),[4,3]);assert.deepEqual(authored(f).map(n=>n.r),inputs);
+  f.ok('file.open',f.ok('file.save'));assert.deepEqual(radii(f),[4,3]);
+  points(f)[2].forEach((v,i)=>near(v,target[i]));
+  f.ok('edit.delete',{t:'point',ref:a[1]});f.ok('file.open',f.ok('file.save'));assert.deepEqual(radii(f),[4]);
+});
+
+test('[inputs/derived-factor] an implied length and a direct one supply the same Gram rows',()=>{
+  const f=fixture(),[a,b,c]=star(f,[[3,0,0],[0,4,0],[1,0,2]],{lengths:false});
+  right(f,a,b);dist(f,a,b,5);f.ok('dim.setLength',b,4);f.ok('dim.setLength',c,6);
+  f.ok('dim.setAngle',a,c,Math.PI/3);
+  const before=f.ok('model.normalForm');assert.deepEqual(before.residuals,[]);
+  f.ok('dim.setLength',a,3);assert.deepEqual(normal(f),before.affine);
+  f.ok('dim.removeSibDist',a[1],b[1]);assert.deepEqual(normal(f),before.affine);
+});
+test('[inputs/radicals] rational products and equal-angle ratios cancel before evaluation; irrational ones stay explicit',()=>{
+  const f=fixture(),[a,b,u,v,c]=star(f,[[1,0,0],[1,2,0],[0,0,1],[0,0,2],[1,1,1]],{lengths:false});
+  for(const [r,w,x] of [[a,u,1],[b,v,2]]){f.ok('dim.setLength',w,x);right(f,r,w);dist(f,r,w,2*x);}
+  f.ok('dim.setLength',c,1); // a^2=3, b^2=12, c^2=1
+  f.ok('dim.setAngle',a,b,Math.PI/3);
+  assert.deepEqual(normal(f).rows.find(r=>r.terms[0][0]==='g:1:2'),{terms:[['g:1:2','1']],value:'3'});
+  f.ok('history.undo');f.ok('rel.equalAngle',a,c,b,c);
+  const form=f.ok('model.normalForm');assert.deepEqual(form.residuals,[]);
+  assert.deepEqual(form.affine.rows.find(r=>r.terms.length===2),{terms:[['g:1:5','1'],['g:2:5','-1/2']],value:'0'});
+  f.ok('history.undo');f.ok('dim.setAngle',a,c,Math.PI/3);
+  const irrational=f.ok('model.normalForm');assert.equal(irrational.residuals[0].kind,'angle-product');
+  assert.ok(!irrational.affine.columns.includes('g:1:5'));
+  assert.doesNotThrow(()=>JSON.stringify(f.api.agent.inspect({detail:'full'})));
+});
+
+test('[inputs/pin-priority] a tolerated closure cannot replace a dimension, including through an equal-length class',()=>{
+  for(const shared of [false,true]) {
+    const f=fixture(),[a,b,c]=star(f,[[3,0,0],[0,4,0],[0,0,4]],{lengths:false});
+    f.ok('dim.setLength',a,3);f.ok('dim.setLength',shared?c:b,4);
+    if(shared)f.ok('rel.equalLength',b,c);
+    right(f,a,b);dist(f,a,b,5+1e-12);
+    const form=normal(f);assert.equal(form.inconsistent,true);
+    assert.deepEqual(form.rows,[{terms:[],value:'1'}]);
+    assert.equal(authored(f).find(n=>n.id===(shared?3:2)).r.value,4);
+    assert.deepEqual(radii(f),[3,4,4]);f.ok('file.open',f.ok('file.save'));assert.deepEqual(normal(f),form);
+    dist(f,a,b,5);const exact=normal(f);assert.equal(exact.inconsistent,false);
+    assert.equal(exact.rows.find(r=>r.terms[0][0]==='g:2:2').value,'16');
+  }
+});

@@ -832,19 +832,23 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
     const floating=new Set(freeAngles.flatMap(g=>g.terms.map(t=>angleKey(t.lines))));
     const fixedRows=[...rows.values()].filter(r=>!floating.has(angleKey(r.lines)));
     const base=[{terms:[[gramKey(0,0),1]],value:1}], pending=[], paths=new Map(), boundaries=new Map();
-    for(const n of doc.nodes) if(n.id && fixedLength(n.id))
-      base.push({terms:[[gramKey(n.id,n.id),1]],value:qSquare(length(n.id))});
-    for(const row of fixedRows) if(row.lines.every(fixedLength))
-      base.push({terms:[[gramKey(...row.lines),1]],
-        value:qMul(qMul(rational(length(row.lines[0])),rational(length(row.lines[1]))),rational(cosine(row.angle)))});
+    const {square,weight,product,ratio}=radialMetric(lengths);
+    // A measured radius or acos of a chord is not a rational Gram coefficient.
+    const addDot=(lines,cos)=>{
+      const factor=cos===0?rational(0):product(lines);
+      if(factor)base.push({terms:[[gramKey(...lines),1]],value:qMul(factor,rational(cos))});
+    };
+    for(const n of doc.nodes) if(n.id && square(n.id))
+      base.push({terms:[[gramKey(n.id,n.id),1]],value:square(n.id)});
+    for(const {points,value} of doc.distances??[]) if(rows.get(angleKey(points))?.source==='sibling-distance' && points.every(square))
+      base.push({terms:distanceGram(pathBetween(id=>nodes.get(id),points)),value:qSquare(value)});
+    for(const row of fixedRows) if(row.source==='angle')addDot(row.lines,cosine(row.angle));
     for(const group of doc.equalAngles??[]) {
-      const product=t=>t.lines.every(id=>id && fixedLength(id))?
-        qMul(rational(length(t.lines[0])),rational(length(t.lines[1]))):null;
-      const first=group.terms.find(product), p=first && product(first);
-      if(group.zero) for(const t of group.terms) base.push({terms:[[gramKey(...t.lines),1]],value:0});
-      else if(p) for(const t of group.terms) if(t!==first) {
-        const q=product(t);if(q) base.push({terms:[[gramKey(...t.lines),p],
-          [gramKey(...first.lines),qMul(q,rational(-t.sign*first.sign))]],value:0});
+      const first=group.terms.find(t=>t.lines.every(square));
+      if(group.zero) for(const t of group.terms) addDot(t.lines,0);
+      else if(first) for(const t of group.terms) if(t!==first) {
+        const q=ratio(t.lines,first.lines);
+        if(q)base.push({terms:[[gramKey(...t.lines),1],[gramKey(...first.lines),qMul(q,rational(-t.sign*first.sign))]],value:0});
       }
     }
     const gramIds=doc.nodes.map(n=>n.id);
@@ -856,14 +860,13 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
       const radii=path.map(t=>length(t.id)), total=radii.reduce((a,b)=>a+b,0), low=Math.max(0,2*radii.reduce((a,b)=>Math.max(a,b),0)-total);
       assert(row.value>=low-TOL*Math.max(1,total) && row.value<=total+TOL*Math.max(1,total),
         'E-CONFLICT',{reason:'path-length-bounds',related:row.points,required:row.value,range:[low,total]});
-      const boundary=pathBoundary(path,length,row.value);
+      const boundary=pathBoundary(path,id=>qRoot(square(id)),row.value);
       if(boundary) boundaries.set(row,boundary);
       const terms=distanceGram(path);pending.push({terms,value:qSquare(row.value)});
       for(const [key] of terms) {
         const [,a,b]=key.split(':').map(Number);
         if(a===b || !frameDots.has(key) || anchorKeys.has(key)) continue;
-        anchorKeys.add(key);base.push({terms:[[key,1]],value:
-          qMul(qMul(rational(length(a)),rational(length(b))),rational(frameDots.get(key)))});
+        anchorKeys.add(key);addDot([a,b],frameDots.get(key));
       }
     }
     const baseReduced=gramReduce(base,gramIds), basis=baseReduced.rows.slice(0,baseReduced.rank).map(r=>new Map([...r].filter(([k,v])=>k && v[0])));
@@ -872,18 +875,19 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
       const terms=[...row].filter(([key,v])=>key && v[0]);if(terms.length!==1) continue;
       const [key,coefficient]=terms[0], [,a,b]=key.split(':').map(Number);
       if(a===b || rows.has(angleKey([a,b])) && !floating.has(angleKey([a,b])) || !fixedLength(a) || !fixedLength(b)) continue;
+      const w=weight([a,b]);if(!w)continue;
       const independent=extendAffineBasis(basis,key);if(!independent && !floating.has(angleKey([a,b]))) continue;
-      const q=qDiv(qDiv(row.get(''),coefficient),qMul(rational(length(a)),rational(length(b))));
-      const value=Number(q[0])/Number(q[1]);
+      const dot=qDiv(row.get(''),coefficient), q=qDiv(qSquare(dot),w);
+      const value=(dot[0]<0n?-1:1)*Math.sqrt(Number(q[0])/Number(q[1]));
       assert(finite(value),'E-SOLVE',{reason:'gram-coefficient-range',related:[a,b]});
       assert(value>=-1-TOL && value<=1+TOL,'E-CONFLICT',{reason:'gram-dot-outside-unit-interval',related:[a,b],value});
       const angle=Math.acos(clamp(value,-1,1));
-      assert(!pole(angle) || q[0]===q[1] || q[0]===-q[1],'E-SOLVE',
+      assert(!pole(angle) || q[0]===q[1],'E-SOLVE',
         {reason:'unresolved-gram-pole',related:[a,b]});
       const keyAngle=angleKey([a,b]);
       if(floating.has(keyAngle)) rows.delete(keyAngle);
       put([a,b],angle,'endpoint-distance');
-      representedBase.push({terms:[[key,1]],value:qDiv(row.get(''),coefficient)});
+      representedBase.push({terms:[[key,1]],value:dot});
     }
     const affinePending=affineReduce([...base,...baseReduced.consequences,...pending]);
     const excess=pending.length-(affinePending.rank-baseReduced.rank);
@@ -1410,11 +1414,12 @@ function directionalRows(doc, nodes, prefer) {
 }
 // Equal radii are one scalar, not directed pairwise assignments. Group membership
 // is the equation; one fixed member fixes the group. r never depends on an ancestor.
+const radiusDrives=doc=>doc.radiusDrives??doc.drives??[];
 function lengthGroups(doc, nodes, targets) {
   const result = new Map();
   for (const group of doc.equalLengths ?? []) {
     const members=group.map(id=>nodes.get(id)), fixed=members.filter(n=>n.r.kind==='dim');
-    const driver=doc.drives?.find(id=>group.includes(id));
+    const driver=radiusDrives(doc).find(id=>group.includes(id));
     const value=(fixed[0] ?? nodes.get(driver) ?? members[0]).r.value;
     assert(fixed.every(n=>n.r.value===value),'E-CONFLICT',{reason:'unequal-fixed-lengths',related:group,
       values:fixed.map(n=>({node:n.id,value:n.r.value}))});
@@ -1439,7 +1444,7 @@ function evaluate(model, targets, prefer) {
   const nodes = new Map(model.nodes.map(n => [n.id, n]));
   const lengths = lengthGroups(model,nodes,targets);
   const legacy = model.format !== FORMAT;
-  if(!legacy) squaredLengthSpace(model,lengths,prefer);
+  if(!legacy) squaredLengthSpace(model,lengths,prefer?.requiredRadius);
   if (targets && !legacy) {
     // Exact moves supply the entire proposed witness. Compile every direction
     // from that witness before checking relationships, never against old axes.
@@ -1527,7 +1532,7 @@ function evaluate(model, targets, prefer) {
       const axisFixed = spheres ? spheres.fixed.get(axis.axis) : space.dof === 0 && sources.every(e => e.n.parent===n.parent ? e.axisFixed : e.oriented && parent.oriented);
       const oriented = parent.oriented && axisFixed && (sine(a) > EPS || n.b.kind === 'dim');
       cache.set(n.id, { n, p, f, ref: { path: [...parent.ref.path, n.name] }, values, localFrame,
-        axisFixed, oriented, fixedR, lengthGroup:length?.group, ...space, rels:worldRows ?? rels });
+        axisFixed, oriented, fixedR, square:length?.square, lengthGroup:length?.group, ...space, rels:worldRows ?? rels });
     }
     for (const next of wait.get(n.id) ?? []) {
       const count = pending.get(next.id) - 1;
@@ -1647,10 +1652,12 @@ function validateDocument(input) {
     }
   }
   clean.format=FORMAT;
-  if(doc.drives!==undefined) {
-    assert(Array.isArray(doc.drives) && doc.drives.length && new Set(doc.drives).size===doc.drives.length &&
-      doc.drives.every(id=>id && parents.has(id)),'E-FORMAT',{slot:'drives'});
-    clean.drives=[...doc.drives];
+  for(const slot of ['drives','radiusDrives']) if(doc[slot]!==undefined) {
+    const ids=doc[slot];
+    assert(Array.isArray(ids) && new Set(ids).size===ids.length && (slot==='drives'?
+      ids.length && ids.every(id=>id && parents.has(id)):clean.drives && ids.every(id=>clean.drives.includes(id))),
+      'E-FORMAT',{slot});
+    clean[slot]=[...ids];
   }
   if(doc.placement!==undefined) {
     assert(Array.isArray(doc.placement),'E-FORMAT',{slot:'placement'});
@@ -1770,6 +1777,27 @@ const qNeg = a => [-a[0],a[1]];
 const qSquare = value => {const q=rational(value);return qMul(q,q);};
 const qDiv = (a,b) => {assert(b[0]!==0n,'E-INTERNAL',{reason:'zero-algebraic-pivot'});return rational(a[0]*b[1],a[1]*b[0]);};
 const qText = a => a[1]===1n ? String(a[0]) : `${a[0]}/${a[1]}`;
+// sqrt(n/d) is rational iff n*d is a square. Long division consumes
+// one base-4 digit per bit; no root search or tolerance.
+function qRoot(q) {
+  if(!q)return null;
+  const [n,d]=q;let r=0n, rest=0n;
+  for(const digit of (n*d).toString(4)) {
+    rest=4n*rest+BigInt(digit);r*=2n;
+    const step=2n*r+1n;
+    if(rest>=step){rest-=step;r++;}
+  }
+  return rest?null:rational(r,d);
+}
+// Two irrational factors can cancel in an equal-angle ratio even
+// when neither product alone is rational.
+function radialMetric(source) {
+  const square=id=>id===0?rational(1):source.get(id)?.square;
+  const weight=([a,b])=>{const x=square(a),y=square(b);return x && y?qMul(x,y):null;};
+  return {square,weight,product:lines=>qRoot(weight(lines)),ratio:(lines,base)=>{
+    const p=weight(lines),q=weight(base);return p && q?qRoot(qDiv(p,q)):null;
+  }};
+}
 function affineReduce(equations,compare) {
   const rows=equations.map(({terms,value})=>{
     const row=new Map();
@@ -1957,18 +1985,16 @@ function affineNormalForm(equations) {
 // PSD/rank<=3 realization, signed moving-frame charts and nonlinear products
 // remain explicit obligations, NOT a claim of arbitrary-geometry completeness.
 function constraintNormalForm(doc, cache) {
-  const bones=doc.nodes.filter(n=>n.id), nodes=new Map(doc.nodes.map(n=>[n.id,n])), lengths=lengthGroups(doc,nodes);
-  const equations=[], residuals=[], g=(a,b)=>`g:${Math.min(a,b)}:${Math.max(a,b)}`;
-  const owner=id=>lengths.get(id)?.group?.[0]??id;
-  const fixed=id=>id===0?1:lengths.get(id)?.fixed?lengths.get(id).value:nodes.get(id)?.r.kind==='dim'?nodes.get(id).r.value:null;
-  const product=([a,b])=>{const x=fixed(a),y=fixed(b);return x!==null && y!==null?qMul(rational(x),rational(y)):null;};
+  const bones=doc.nodes.filter(n=>n.id), nodes=new Map(doc.nodes.map(n=>[n.id,n]));
+  const equations=[], residuals=[], g=gramKey, {square,product,ratio}=radialMetric(cache);
+  const owner=id=>cache.get(id)?.lengthGroup?.[0]??id;
   const add=(terms,value=0)=>equations.push({terms,value});
   add([[g(0,0),1]],1);
-  for(const n of bones) if(n.r.kind==='dim') add([[g(n.id,n.id),1]],qSquare(n.r.value));
+  for(const n of bones) if(square(n.id)) add([[g(n.id,n.id),1]],square(n.id));
   for(const ids of doc.equalLengths??[]) for(const id of ids.slice(1)) add([[g(ids[0],ids[0]),1],[g(id,id),-1]]);
   for(const {points,value} of doc.distances??[]) add(distanceGram(pathBetween(id=>nodes.get(id),points)),qSquare(value));
   for(const row of directionEquations(doc)) {
-    const [a,b]=row.lines, value=cosine(row.angle), p=product(row.lines);
+    const [a,b]=row.lines, value=cosine(row.angle), p=value?product(row.lines):null;
     if(value===0) add([[g(a,b),1]]);
     else if(p!==null) add([[g(a,b),1]],qMul(p,rational(value)));
     else if(a!==0 && b!==0 && owner(a)===owner(b)) add([[g(a,b),1],[g(a,a),-value]]);
@@ -1979,11 +2005,11 @@ function constraintNormalForm(doc, cache) {
   const rightAngles=new Set(cache.compiled.rows.filter(r=>!r.provisional && cosine(r.angle)===0 &&
     !freeAngles.has(angleKey(r.lines))).map(r=>angleKey(r.lines)));
   for(const group of doc.equalAngles??[]) {
-    const first=group.terms[0], p=product(first.lines);
+    const first=group.terms[0];
     if(group.zero || group.terms.every(t=>rightAngles.has(angleKey(t.lines)))) for(const t of group.terms) add([[g(...t.lines),1]]);
     else for(const t of group.terms.slice(1)) {
-      const q=product(t.lines), sign=t.sign*first.sign;
-      if(p!==null && q!==null) add([[g(...t.lines),p],[g(...first.lines),qMul(q,rational(-sign))]]);
+      const q=ratio(t.lines,first.lines), sign=t.sign*first.sign;
+      if(q) add([[g(...t.lines),1],[g(...first.lines),qMul(q,rational(-sign))]]);
       else if(first.lines.map(owner).sort().join(':')===t.lines.map(owner).sort().join(':'))
         add([[g(...t.lines),1],[g(...first.lines),-sign]]);
       else residuals.push({kind:'equal-angle-product',terms:[first,t],
@@ -2005,8 +2031,17 @@ function constraintNormalForm(doc, cache) {
 // connected graph in this domain has x_i=s_i*t+c_i, s_i=+/-1.
 // Signed cycle parity, pins and positivity determine its ENTIRE solution set.
 // No shape candidates, convergence, or current-pose differential rank is used.
-function squaredLengthSpace(doc, lengths, prefer) {
-  const square=value=>{const x=value*value;assert(finite(x),'E-RANGE',{reason:'squared-length-arithmetic-range',value});return x;};
+function squaredLengthSpace(doc, lengths, requiredRadius) {
+  const square=value=>{assert(finite(value*value),'E-RANGE',{reason:'squared-length-arithmetic-range',value});return qSquare(value);};
+  const signed=(sign,q)=>sign===1?q:qNeg(q), minus=(a,b)=>qAdd(a,qNeg(b));
+  const less=(a,b)=>a[0]*b[1]<b[0]*a[1], minimum=qSquare(EPS);
+  // Convert only at a Number interface. A large numerator can overflow even
+  // when the quotient is a representable squared length.
+  const number=q=>{
+    if(!q)return null;
+    const [n,d]=q, value=finite(Number(n))?Number(n)/Number(d):Number(n/d);
+    assert(finite(value),'E-RANGE',{reason:'squared-length-arithmetic-range'});return value;
+  };
   const nodes=new Map(doc.nodes.map(n=>[n.id,n])), bones=doc.nodes.filter(n=>n.id), classes=new Map(), owner=new Map(), angles=new Map();
   for(const n of bones) {
     const id=lengths.get(n.id)?.group?.[0]??n.id;
@@ -2029,10 +2064,10 @@ function squaredLengthSpace(doc, lengths, prefer) {
     const angle=a.axis===b.axis?0:axes.graph.get(a.axis).get(b.axis)?.angle;
     return angle===undefined || a.sign===b.sign?angle:supplement(angle);
   }
-  const graph=new Map([...classes.keys()].map(id=>[id,[]])), pins=new Map(), covered=new Set(), chords=[];
+  const graph=new Map([...classes.keys()].map(id=>[id,[]])), pins=new Map(), dimensions=new Map(), covered=new Set(), chords=[];
   for(const [id,members] of classes) {
     const fixed=members.find(n=>n.r.kind==='dim');
-    if(fixed) pins.set(id,[square(fixed.r.value)]);
+    if(fixed) {dimensions.set(id,fixed.r.value);pins.set(id,[square(fixed.r.value)]);}
   }
   // Every two-term path has the same chord equation. A folded mother path
   // adds its two vectors, so use the supplementary included angle.
@@ -2052,71 +2087,76 @@ function squaredLengthSpace(doc, lengths, prefer) {
     }
     covered.add(key);
     if(a===b) {
-      const coefficient=2*(1-cosine(angle));
+      const cos=cosine(angle), coefficient=2*(1-cos);
       // A rounded cosine of one does not prove that a nonzero angle is zero.
       // Keep the unsupported construction distinct from an exact contradiction.
       assert(angle===0 || coefficient>0,'E-SOLVE',{reason:'unresolved-chord-coefficient',angle,related:row.points});
       assert(coefficient>0,'E-CONFLICT',{reason:'positive-distance-on-equal-parallel-rays',related:row.points});
-      if(!pins.has(a)) pins.set(a,[]); pins.get(a).push(value/coefficient);
+      if(!pins.has(a)) pins.set(a,[]); pins.get(a).push(qDiv(value,qMul(rational(2),minus(rational(1),rational(cos)))));
     } else {
       const edge={a,b,value,angle,d:row.value}; graph.get(a).push(edge); graph.get(b).push(edge);
     }
   }
   const visited=new Set(), blocks=[], redundant=[]; let dof=0;
-  const priority=new Map((doc.drives??[]).map((id,i)=>[owner.get(id),i+1]).reverse());
-  const driver=owner.get(prefer?.drive);
-  if(driver)priority.set(driver,0);
-  const order=id=>priority.get(id)??Infinity;
-  for(const start of [...classes.keys()].sort((a,b)=>Number(pins.has(b))-Number(pins.has(a)) || (pins.has(a)?0:order(a)-order(b)) || a-b)) if(!visited.has(start)) {
-    const values=new Map([[start,{sign:1,offset:0}]]), ids=[start], edges=new Set(); visited.add(start);
-    let fixed=null, pinCount=0;
+  const priority=new Map(radiusDrives(doc).map((id,i)=>[owner.get(id),i+1]).reverse());
+  const order=id=>priority.get(id)??Infinity, required=owner.get(requiredRadius);
+  // The chart belongs to the labelled equations, not to the last handle.
+  // Only after proving a free interval may we read a drawing/drag operand.
+  for(const start of [...classes.keys()].sort((a,b)=>a-b)) if(!visited.has(start)) {
+    const values=new Map([[start,{sign:1,offset:rational(0)}]]), ids=[start], edges=new Set(); visited.add(start);
+    let fixed=null, pinCount=0, low=null, high=null;
     const related=()=>ids.flatMap(id=>classes.get(id).map(n=>n.id));
     const pin=value=>{
-      assert(fixed===null || Math.abs(value-fixed)<=TOL*Math.max(1,Math.abs(value),Math.abs(fixed)),
-        'E-CONFLICT',{reason:'inconsistent-squared-length-block',related:related(),required:value,available:fixed});
-      fixed??=value;
+      if(!fixed){fixed=value;return;}
+      const a=number(value),b=number(fixed);
+      assert(Math.abs(a-b)<=TOL*Math.max(1,Math.abs(a),Math.abs(b)),
+        'E-CONFLICT',{reason:'inconsistent-squared-length-block',related:related(),required:a,available:b});
     };
     for(const id of ids) {
-      const {sign,offset}=values.get(id);
-      for(const value of pins.get(id)??[]) {pin((value-offset)/sign);pinCount++;}
+      const {sign,offset}=values.get(id), bound=signed(sign,minus(minimum,offset));
+      if(sign===1){if(!low || less(low,bound))low=bound;}
+      else if(!high || less(bound,high))high=bound;
+      for(const value of pins.get(id)??[]) {pin(signed(sign,minus(value,offset)));pinCount++;}
       for(const edge of graph.get(id)) {
         if(edges.has(edge)) continue; edges.add(edge);
-        const peer=edge.a===id?edge.b:edge.a, known=values.get(peer);
-        if(!known) {values.set(peer,{sign:-sign,offset:edge.value-offset});ids.push(peer);visited.add(peer);}
-        else if(sign+known.sign) pin((edge.value-offset-known.offset)/(sign+known.sign));
-        else assert(Math.abs(edge.value-offset-known.offset)<=TOL*Math.max(1,edge.value),
+        const peer=edge.a===id?edge.b:edge.a, known=values.get(peer), next=minus(edge.value,offset);
+        if(!known) {values.set(peer,{sign:-sign,offset:next});ids.push(peer);visited.add(peer);}
+        else if(sign===known.sign) pin(qDiv(minus(next,known.offset),rational(2*sign)));
+        else assert(Math.abs(number(minus(next,known.offset)))<=TOL*Math.max(1,number(edge.value)),
           'E-CONFLICT',{reason:'inconsistent-squared-length-cycle',related:related()});
       }
     }
-    let low=-Infinity,high=Infinity;
-    for(const {sign,offset} of values.values()) {
-      if(sign===1) low=Math.max(low,EPS**2-offset); else high=Math.min(high,offset-EPS**2);
-    }
-    assert(low<=high,'E-CONFLICT',{reason:'no-positive-lengths',related:related()});
-    let t=fixed??square(lengths.get(start)?.value??classes.get(start)[0].r.value);
-    if(fixed!==null) assert(t>=low-TOL*Math.max(1,Math.abs(t)) && t<=high+TOL*Math.max(1,Math.abs(t)),
-      'E-CONFLICT',{reason:'no-positive-lengths',related:related()});
+    const interval=[number(low),number(high)], inside=t=>!less(t,low) && (!high || !less(high,t));
+    let t=fixed, handle, seed;
+    if(fixed) assert(inside(t),'E-CONFLICT',{reason:'no-positive-lengths',related:related()});
     else {
-      if(start===driver) assert(t>=low && t<=high && [...values.values()].every(({sign,offset})=>sign*t+offset>=EPS**2),
-        'E-CONFLICT',{reason:'radial-driver-outside-positive-interval',related:related(),required:t,range:[finite(low)?low:null,finite(high)?high:null]});
-      dof++; // A nonempty OPEN interval is one freedom; a point boundary needs separate proof.
-      assert(low<high,'E-SOLVE',{reason:'squared-length-positive-boundary',related:related()});
-      if(t<low || t>high || [...values.values()].some(({sign,offset})=>sign*t+offset<EPS**2)) t=finite(low)&&finite(high)?(low+high)/2:finite(low)?Math.max(t,low+Math.max(1,Math.abs(low))):t;
-    }
-    const excess=edges.size+pinCount-ids.length+Number(fixed===null);
-    if(excess>0) redundant.push({reason:'distance-implied-by-lengths-and-angle',lines:related(),excess});
-    for(const [id,{sign,offset}] of values) {
-      const x=sign*t+offset;
-      assert(x>=EPS**2,'E-CONFLICT',{reason:'no-positive-lengths',related:related()});
-      for(const n of classes.get(id)) {
-        const old=lengths.get(n.id), value=Math.sqrt(x);
-        lengths.set(n.id,{...old,value:n.r.kind==='dim'?n.r.value:old?.fixed?old.value:value,
-          fixed:fixed!==null});
+      assert(!high || !less(high,low),'E-CONFLICT',{reason:'no-positive-lengths',related:related()});
+      assert(!high || less(low,high),'E-SOLVE',{reason:'squared-length-positive-boundary',related:related()});
+      dof++;
+      handle=ids.reduce((a,b)=>order(a)<=order(b)?a:b);
+      const {sign,offset}=values.get(handle);
+      seed=lengths.get(handle)?.value??classes.get(handle)[0].r.value;
+      t=signed(sign,minus(square(seed),offset));
+      if(!inside(t)) {
+        if(handle===required) {
+          const range=[low,high].map(q=>number(qAdd(signed(sign,q),offset))).sort((a,b)=>a-b);
+          assert(false,'E-CONFLICT',{reason:'radial-driver-outside-positive-interval',related:related(),required:number(square(seed)),range});
+        }
+        t=qDiv(qAdd(low,high),rational(2));handle=null;
       }
     }
-    blocks.push({variables:ids.sort((a,b)=>a-b),dimension:fixed===null?1:0,
-      parameter:fixed,interval:[finite(low)?low:null,finite(high)?high:null],
-      expressions:[...values].sort((a,b)=>a[0]-b[0]).map(([id,v])=>({variable:id,...v})),excess});
+    const excess=edges.size+pinCount-ids.length+Number(!fixed);
+    if(excess>0) redundant.push({reason:'distance-implied-by-lengths-and-angle',lines:related(),excess});
+    ids.sort((a,b)=>a-b);
+    const expressions=ids.map(id=>{
+      const {sign,offset}=values.get(id), x=qAdd(signed(sign,t),offset);
+      // Tolerance can accept a nearby closure; it must never replace an authored pin.
+      const dim=dimensions.get(id), value=dim??(id===handle?seed:Math.sqrt(number(x)));
+      const metric=dim!==undefined?pins.get(id)[0]:fixed?x:undefined;
+      for(const n of classes.get(id)) lengths.set(n.id,{...lengths.get(n.id),value,fixed:!!fixed,square:metric});
+      return {variable:id,sign,offset:number(offset)};
+    });
+    blocks.push({variables:ids,dimension:Number(!fixed),parameter:number(fixed),interval,expressions,excess});
   }
   const program={kind:'signed-affine-squared-lengths',dof,covered,redundant,blocks};
   if(chords.length) linkRadialBlocks(program,chords,graph,classes,lengths,order,new Set(residualPaths.flatMap(ids=>ids.map(id=>owner.get(id)))));
@@ -2223,7 +2263,7 @@ function linkRadialBlocks(program,chords,graph,classes,lengths,order,external) {
   const seen=new Set(), replaced=new Set(), merged=[];
   // Anchor first; otherwise use the driver, then canonical variable order.
   // Start a closed chain on a junction, not on a dangling, possibly irrational lift.
-  const priority=b=>order(b.expressions.find(x=>x.sign===1 && x.offset===0 && order(x.variable)<Infinity)?.variable);
+  const priority=b=>b.variables.reduce((best,id)=>Math.min(best,order(id)),Infinity);
   const roots=program.blocks.toSorted((a,b)=>priority(a)-priority(b) || links.get(b).length-links.get(a).length);
   for(const start of [...anchors.keys(),...roots]) if(links.get(start).length && !seen.has(start)) {
     const fixed=anchors.has(start), pieces=[start], edges=new Set(), plan=fixed?[anchors.get(start)]:[];
@@ -3848,7 +3888,8 @@ function pathBetween(node, [a,b]) {
 // collinear. Exact finite-input comparison prevents a nearby distance from
 // becoming an equality through Number addition/rounding.
 function pathBoundary(path,length,value) {
-  const radii=path.map(t=>rational(length(t.id))),total=radii.reduce(qAdd,rational(0)),d=rational(value);
+  const values=path.map(t=>length(t.id));if(values.includes(null))return null;
+  const radii=values.map(v=>rational(v)),total=radii.reduce(qAdd,rational(0)),d=rational(value);
   let largest=0;for(let i=1;i<radii.length;i++)if(qAdd(radii[i],qNeg(radii[largest]))[0]>0n)largest=i;
   const lower=qAdd(qMul(radii[largest],rational(2)),qNeg(total));
   const upper=qAdd(d,qNeg(total))[0]===0n,dominant=lower[0]>0n && qAdd(d,qNeg(lower))[0]===0n;
@@ -4277,8 +4318,8 @@ function createWorkbench(initial) {
     const deleted = new Set(draft.nodes.filter(n => inside(cache.get(n.id).ref, target.ref)).map(n => n.id));
     draft.nodes = draft.nodes.filter(n => !deleted.has(n.id));
     if(draft.drives) {
-      draft.drives=draft.drives.filter(id=>!deleted.has(id));
-      if(!draft.drives.length)delete draft.drives;
+      for(const key of ['drives','radiusDrives'])if(draft[key])draft[key]=draft[key].filter(id=>!deleted.has(id));
+      if(!draft.drives.length){delete draft.drives;delete draft.radiusDrives;}
     }
     clearPlacement(draft,id=>deleted.has(id));
     setPairs(draft,(draft.pairs ?? []).filter(r=>!r.lines.some(id=>deleted.has(id))));
@@ -4409,7 +4450,8 @@ function createWorkbench(initial) {
       return p;
     };
 
-    const linked=!!entry.lengthGroup || relational && (norm(sub(d,start))>EPS || Math.abs(rAt(d)-entry.values[0])>EPS);
+    const resize=!entry.fixedR && Math.abs(rAt(d)-entry.values[0])>EPS;
+    const linked=!!entry.lengthGroup || relational && (norm(sub(d,start))>EPS || resize);
     if (!linked && !model.placement?.some(row=>row.lines.includes(drive))) {
       if (draft) writeMove(withDraft(draft, entry), entry, d, rAt(d));
       return { entry, position: positionOf(d) };
@@ -4424,9 +4466,15 @@ function createWorkbench(initial) {
     if(poses.sphere?.program.blocks.some(block=>block.includes(drive)) && entry.dof===2) {
       n.aim=[n.a.value,n.b.value];n.a=entry.n.a;n.b=entry.n.b;
     }
-    draft.drives=[drive,...(draft.drives??[]).filter(id=>id!==drive)];
+    // Turning a different handle does not transfer control of the radius.
+    // Store a separate ID order only when the two intentions diverge.
+    const promote=ids=>[drive,...ids.filter(id=>id!==drive)], previous=radiusDrives(draft);
+    const radial=resize?promote(previous):previous;
+    draft.drives=promote(draft.drives??[]);
+    if(radial.length===draft.drives.length && radial.every((id,i)=>id===draft.drives[i]))delete draft.radiusDrives;
+    else draft.radiusDrives=radial;
     clearPlacement(draft,id=>id===drive);
-    const solved = evaluate(draft);
+    const solved = evaluate(draft,null,{drive,requiredRadius:resize?drive:null});
     return { entry, position: solved.get(entry.n.id).p, solved };
   }
   // Certified least-squares rotation on the entire same-shape SO(3) fibre.
@@ -4486,7 +4534,7 @@ function createWorkbench(initial) {
   command('file.open', ['document:Document|string'], 'null', (_, input) => ({ document: validateDocument(input), reset: true }));
   command('file.new', [], 'null', () => ({ document: empty(), reset: true }));
   bind('file.save', 'query', [], 'string', () => serialize(Object.fromEntries(
-    ['format','nextId','nodes','seedFrame','drives','placement','pairs','equalLengths','distances','equalAngles','muscles','nextCurve','curves','midpoints']
+    ['format','nextId','nodes','seedFrame','drives','radiusDrives','placement','pairs','equalLengths','distances','equalAngles','muscles','nextCurve','curves','midpoints']
       .filter(key=>model[key]!==undefined).map(key=>[key,model[key]])),null,2));
   // The embedding is a numerical carrier, NOT the user's line-defined world frame.
   // Do not feed this derived chart back into its own evaluation or reinterpret saved zero angles.
