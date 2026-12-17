@@ -1163,3 +1163,40 @@ test('[radial/holonomy] noncommutation alone cannot exclude an exact common fixe
   assert.equal(block().witness,'rational');assert.equal(block().existenceProof,undefined);
   assert.equal(radius(f),0);
 });
+
+// A balanced return: the two oblique chords are separated by right angles.
+// The squared distance on the closing chord takes values below 6.85² at
+// b=0, above 6.85² at b=4 and above 7² at b=2. Both ends are below 7².
+function balancedCut(reverse,k) {
+  const f=fixture(),pts=[[3,0,0],[-1,Math.sqrt(3),0],[0,0,4],[0,Math.sqrt(3),-1]];
+  const l=star(f,(reverse?pts.reverse():pts).map(p=>p.map(x=>k*x)),{lengths:false});
+  if(reverse)l.reverse();
+  const [a,b,c,d]=l;
+  for(const [x,y] of [[a,b],[c,d]])f.ok('dim.setAngle',x,y,2*Math.PI/3);
+  right(f,b,c);right(f,d,a);const inputs=authored(f);
+  const rows=[[a,b,7],[b,c,4],[d,a,8]];
+  for(const [x,y,v] of reverse?rows.reverse():rows)dist(f,x,y,k*v);
+  return {f,c,d,inputs};
+}
+test('[radial/curvature] co-oriented paths can determine a unique reading without a negative cycle',()=>{
+  for(const [reverse,k] of [[false,1],[true,8]]) {
+    const {f,c,d,inputs}=balancedCut(reverse,k);
+    dist(f,c,d,6.85*k);
+    const [block]=f.ok('model.normalForm').radial.blocks;
+    assert.equal(block.proof,'global-curvature-lock');assert.equal(block.existenceProof,'curvature-cut');
+    assert.equal(block.upperBound,'one');assert.equal(radius(f),0);assert.deepEqual(authored(f),inputs);
+    const rs=radii(f).map(v=>v/k),[a,b,x,y]=reverse?rs.reverse():rs;
+    near(b,.040743390638294);near(a*a+a*b+b*b,49);near(x*x+x*y+y*y,6.85**2);
+    f.ok('history.undo');assert.equal(radius(f),1);f.ok('history.redo');assert.equal(radius(f),0);
+    f.ok('file.open',f.ok('file.save'));assert.deepEqual(authored(f),inputs);
+  }
+});
+test('[radial/curvature] a separating reading proves two assemblies, not conflict or a guessed pose',()=>{
+  for(const reverse of [false,true]) {
+    const {f,c,d}=balancedCut(reverse,1);
+    const two=f.reject('E-SOLVE','dim.setSibDist',c[1],d[1],7);
+    assert.equal(two.params.reason,'ambiguous-radial-cut');assert.equal(two.params.radialCardinality,'two');
+    f.reject('E-CONFLICT','dim.setSibDist',c[1],d[1],6);
+    dist(f,c,d,6.85);assert.equal(radius(f),0);
+  }
+});

@@ -2287,7 +2287,8 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
     const cut=monotoneCut(input.sort((a,b)=>a.u-b.u || a.v-b.v || a.angle-b.angle || a.d-b.d),free && label(driver));
     if(cut===false)assert(false,'E-CONFLICT',{reason:'empty-monotone-radial-cut',related:pieces.flatMap(b=>b.variables)});
     if(!cut)return;
-    if(!free)return id=>cut(label(id));
+    if(cut.two)return cut;
+    if(cut.read)return {proof:cut.proof,read:id=>cut.read(label(id))};
     // A free drawing preference is not an extra pin. Change it only when
     // even the outer projection excludes it, never during an exact move.
     const seed=square(lengths.get(driver).value);
@@ -2407,14 +2408,12 @@ function monotoneCut(rows,driver) {
     }
     return true;
   }
-  if(driver!==undefined) {
-    if(extra.size)return;
+  if(driver!==undefined && !extra.size) {
     if(!project(false))return false;
     const low=rational(root.lo,unit),high=rational(root.hi,unit);
     if(project(true) && root.lo<root.hi)return {low,high,middle:rational(root.lo+root.hi,2n*unit)};
     return;
   }
-  if(!cuts.length)return;
   // Compare two oppositely ordered functions, b and F(a). An inward
   // test uses their worst separation; an outward test their best.
   function trace(x,lowerEven,path=tree) {
@@ -2429,26 +2428,61 @@ function monotoneCut(rows,driver) {
     trace(root.lo,!inner);if(!cuts.every(e=>fits(e,true,inner)))return false;
     trace(root.hi,inner);return cuts.every(e=>fits(e,false,inner));
   }
-  const shared=extra.size===1 || commonRadialRoot(cuts[0],extra);
-  if(shared===false)return false;
-  if(!shared || !project(true) || !signs(true)) {
-    if(!project(false) || !signs(false))return false;
-    return;
+  const cut=cuts[0]??extra.values().next().value?.e;
+  if(!cut)return;
+  // Bound b-F(a) on a whole interval. For co-oriented paths the two
+  // extreme readings come from opposite ends, not a single trace.
+  function residual(lo,hi,upper,path) {
+    const {a,b}=cut;
+    const high=b.even===upper;
+    trace(high?hi:lo,!high,path);
+    const x=b.x;
+    if(!cuts.length)trace(high?lo:hi,high,path);
+    return x-image(cut,a,a.x,!upper);
+  }
+  let increasing=cut.b.even;
+  if(cuts.length) {
+    const shared=extra.size===1 || commonRadialRoot(cut,extra);
+    if(shared===false)return false;
+    if(!shared || !project(true) || !signs(true)) {
+      if(!project(false) || !signs(false))return false;
+      return;
+    }
+  } else {
+    if(extra.size!==1)return;
+    const bends=radialCurvature(tree,cut);
+    if(!bends.length)return;
+    if(!project(false))return false;
+    const {lo,hi}=root;
+    if(!project(true))return;
+    const sign=(l,h)=>residual(l,h,true)<0n?-1:residual(l,h,false)>0n?1:0;
+    const left=sign(lo,root.lo),right=sign(root.hi,hi);
+    if(!left || !right)return;
+    if(left===right) {
+      if(bends.includes(-left))return false;
+      // A single interior separator gives two disjoint sign changes.
+      // Lack of separation is inconclusive, never a request to sample.
+      const mid=(root.lo+root.hi)/2n;
+      if(sign(mid,mid)===-left)return {two:true,proof:'curvature-cut'};
+      return;
+    }
+    increasing=left<0;
   }
   // Existence and uniqueness are settled. A request for a coordinate is
   // the only consumer of the order oracle; never feed its digits back.
   let output;
-  return id=>{
+  function read(id) {
     if(!output) {
-      const needed=new Set([cuts[0].a,cuts[0].b]);
+      const needed=new Set([cut.a,cut.b]);
       for(let i=tree.length-1;i>=0;i--)if(needed.has(tree[i].b))needed.add(tree[i].a);
       const path=tree.filter(({b})=>needed.has(b));
-      const compare=x=>{trace(x,false,path);return fits(cuts[0],true,true);};
+      const compare=x=>increasing?residual(x,x,true,path)<=0n:residual(x,x,false,path)>=0n;
       const x=displayReading(root.lo,root.hi,compare),next=x+1n+(x>>55n);
       const check=ok=>assert(ok,'E-SOLVE',{reason:'implicit-radial-readout',radialCardinality:'one'});
-      trace(next<root.hi?next:root.hi,true);check(fits(cuts[0],false,true));
+      const end=next<root.hi?next:root.hi;
+      check(increasing?residual(end,end,false,path)>=0n:residual(end,end,true,path)<=0n);
       trace(x,true);for(const v of order)v.left=v.x;
-      trace(next<root.hi?next:root.hi,false);output=new Map();
+      trace(end,false);output=new Map();
       for(const [key,v] of nodes) {
         const [lo,hi]=v.even?[v.left,v.x]:[v.x,v.left];
         check(lo>0n && hi>=lo && (hi-lo)*10000000000n<=lo);
@@ -2457,7 +2491,23 @@ function monotoneCut(rows,driver) {
       }
     }
     return output.get(id);
-  };
+  }
+  return {read,proof:cuts.length?'monotone-cut':'curvature-cut'};
+}
+
+// Signed composition in r and r². Opposite weights cancel at the last
+// common ancestor: the shared prefix only reparametrizes the interval.
+function radialCurvature(tree,cut) {
+  const weights=new Map([[cut.b,1]]),r=new Set(),x=new Set();
+  function pull({a,e},w) {
+    if(!w)return;
+    if(!pole(e.row.angle))r.add(-w);
+    if(e.row.angle!==PI/2)x.add(e.shift?(a===e.a?-w:w):e.acute?-w:w);
+    weights.set(a,(weights.get(a)??0)+(e.shift?w:-w));
+  }
+  pull({a:cut.a,e:cut},-1);
+  for(let i=tree.length-1;i>=0;i--)pull(tree[i],weights.get(tree[i].b));
+  return [r,x].flatMap(b=>b.size===1?[...b]:[]);
 }
 
 // Coordinate conversion only: emit a binary fixed-point prefix from order
@@ -2670,8 +2720,11 @@ function linkRadialBlocks(program,chords,graph,classes,lengths,order,external,fu
     const closed=edges.size!==plan.length;
     const variables=pieces.flatMap(b=>b.variables).sort((a,b)=>a-b),coupled=variables.some(id=>external.has(id));
     let proof=fixed?'finite-propagation':closed?radialSignLock(edges,parts,radius,functional):null;
-    if(!proof && !coupled)cutProof(pieces,edges,values);
-    const global=proof==='global-sign-lock' || proof==='finite-sign-lock';
+    const cut=proof==='global-sign-lock'?cutProof(pieces,edges):
+      !proof && !coupled?cutProof(pieces,edges,values):null;
+    if(cut?.proof==='curvature-cut')proof='global-curvature-lock';
+    const one=proof==='global-sign-lock' || (proof==='global-curvature-lock' && !cut.two);
+    const global=one || cut?.two || proof==='finite-sign-lock';
     let locked=!!proof;
     const satisfied=()=>[...edges].every(({a,b,d,angle})=>Math.abs(Math.hypot(radius(a)-radius(b)*cosine(angle),
       radius(b)*sine(angle))-d)<=TOL*d);
@@ -2728,9 +2781,10 @@ function linkRadialBlocks(program,chords,graph,classes,lengths,order,external,fu
       // At a non-strict lift keep only an independently verified placement.
       values.clear();multiple=false;
     }
-    const cut=proof==='global-sign-lock'?cutProof(pieces,edges):null;
     const placed=closed && satisfied(),exact=global && placed?witness(pieces,radius,edges,steps):null;
-    const implicit=cut && !exact && !coupled;
+    if(cut?.two && !exact)assert(false,'E-SOLVE',{
+      reason:'ambiguous-radial-cut',radialCardinality:'two',related:variables});
+    const implicit=!!cut?.read && !exact && !coupled;
     if(closed) {
       if(!implicit && !placed)continue;
       if(lift) {
@@ -2740,18 +2794,19 @@ function linkRadialBlocks(program,chords,graph,classes,lengths,order,external,fu
       }
       if(locked)for(const id of variables)values.set(id,implicit?undefined:radius(id));
     }
-    if((exact || implicit) && proof==='global-sign-lock')branch=false;
+    if((exact || implicit) && one)branch=false;
     // A merely local pin cannot enter a reduction assuming global constants.
     if(locked && branch && coupled)continue;
     for(const [id,value] of values)for(const n of classes.get(id))
-      lengths.set(n.id,{...lengths.get(n.id),fixed:locked,value,...(implicit?{read:()=>cut(id)}:{})});
+      lengths.set(n.id,{...lengths.get(n.id),fixed:locked,value,...(implicit?{read:()=>cut.read(id)}:{})});
     for(const e of edges)program.covered.add(e.key);
     for(const b of pieces)replaced.add(b);
     program.dof-=pieces.length-Number(!locked);
     if(locked && branch)program.branch=true;
     if(closed && locked && !fixed && !global)program.local=true;
-    if((fixed || exact==='rational') && multiple)program.multiple=true;
-    const bound=global?{upperBound:proof==='global-sign-lock'?'one':'finite',exactWitness:!!exact,witness:exact,...(cut?{existenceProof:'monotone-cut'}:{})}:{};
+    if(cut?.two || ((fixed || exact==='rational') && multiple))program.multiple=true;
+    const bound=global?{upperBound:one?'one':cut?.two?'two':'finite',exactWitness:!!exact,witness:exact,
+      ...(cut?{existenceProof:cut.proof}:{})}:{};
     merged.push({variables,dimension:locked?0:1,pieces,...bound,
       ...(closed?{proof,closure:[...edges]}:{joins})});
   }
