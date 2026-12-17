@@ -2071,7 +2071,8 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
   }
   // Every two-term path has the same chord equation. A folded mother path
   // adds its two vectors, so use the supplementary included angle.
-  const residualPaths=[];
+  const exactCos=a=>pole(a) || a===PI/3 || a===2*PI/3 || a===PI-PI/3;
+  const residualPaths=[],roundedPins=new Set();
   for(const row of doc.distances??[]) {
     const path=pathBetween(id=>nodes.get(id),row.points), key=angleKey(row.points);
     if(path.length===1) {
@@ -2092,6 +2093,7 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
       // Keep the unsupported construction distinct from an exact contradiction.
       assert(angle===0 || coefficient>0,'E-SOLVE',{reason:'unresolved-chord-coefficient',angle,related:row.points});
       assert(coefficient>0,'E-CONFLICT',{reason:'positive-distance-on-equal-parallel-rays',related:row.points});
+      if(!exactCos(angle))roundedPins.add(a);
       if(!pins.has(a)) pins.set(a,[]); pins.get(a).push(qDiv(value,qMul(rational(2),minus(rational(1),rational(cos)))));
     } else {
       const edge={a,b,value,angle,d:row.value}; graph.get(a).push(edge); graph.get(b).push(edge);
@@ -2099,7 +2101,7 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
   }
   // Rows sharing a product need no anchor. Keep one original guard and
   // replace the other row by the exact sum of the two squared radii.
-  const pairs=new Map(), exactCos=a=>pole(a) || a===PI/3 || a===2*PI/3 || a===PI-PI/3;
+  const pairs=new Map();
   for(const e of chords)if(exactCos(e.angle)) {
     const key=angleKey([e.a,e.b]);
     if(!pairs.has(key))pairs.set(key,[]);pairs.get(key).push(e);
@@ -2151,7 +2153,7 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
     ids.sort((a,b)=>a-b);
     const block={variables:ids,dimension:Number(!fixed),parameter:number(fixed),interval,expressions:[],excess};
     blocks.push(block);
-    const chart={block,values,inside,low,high,fixed,related,links:new Set()};
+    const chart={block,values,inside,low,high,fixed,related,links:new Set(),certified:!ids.some(id=>roundedPins.has(id))};
     for(const id of ids)charts.set(id,chart);
   }
   const external=new Set(residualPaths.flatMap(ids=>ids.map(id=>owner.get(id))));
@@ -2159,10 +2161,12 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
   // Substitute an entire chart, not a particular drawing. Each remaining
   // edge with just one unknown chart is a polynomial and a sign guard.
   const scale=(n,q)=>qMul(rational(n),q);
+  const acuteTicks=angle=>{const t=angleTicks(angle);return Math.min(t,HALF_TURN-t);};
+  const exactFactor=angle=>exactCos(angle) || [30e6,45e6].includes(acuteTicks(angle));
   function cosineFactor(angle) {
     const c=cosine(angle);
     if(!c || Math.abs(c)===1 && !pole(angle))return;
-    const ticks=angleTicks(angle), acute=Math.min(ticks,HALF_TURN-ticks);
+    const acute=acuteTicks(angle);
     return acute===30e6?rational(3):acute===45e6?rational(2):scale(4,qSquare(c));
   }
   function equation({a,b,d,angle}) {
@@ -2177,136 +2181,198 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
       B:minus(scale(2*m,l),qMul(k,qAdd(scale(i,y),scale(j,x)))),
       C:minus(qSquare(l),qMul(k,qMul(x,y))),m:rational(m),l,sign:Math.sign(cosine(angle))};
   }
-  // In Q[z]/(z²-k), all tests on t=h+z reduce to signs of u+vz.
-  // Bit 1 is the lower root, bit 2 the upper. Never multiply branch sets.
-  function intersect(chart,rows,projections) {
+  // Signs at both roots in Q[z]/(z²-k). Bit 1: lower, bit 2: upper.
+  function rootMask(k,u,v,accept) {
+    const sign=q=>q[0]<0n?-1:q[0]>0n?1:0;
+    if(!k[0])return accept(sign(u))?2:0;
+    const cmp=sign(minus(qSquare(u),qMul(qSquare(v),k)));
+    const dominant=cmp>0?sign(u):cmp<0?sign(v):0;
+    const lo=cmp?dominant*(cmp<0?-1:1):Math.sign(sign(u)-sign(v));
+    const hi=cmp?dominant:Math.sign(sign(u)+sign(v));
+    return (accept(lo)?1:0)|(accept(hi)?2:0);
+  }
+  function bounds(chart,h,k) {
+    const one=rational(1);
+    let mask=rootMask(k,minus(h,chart.low),one,s=>s>=0);
+    if(chart.high)mask&=rootMask(k,minus(h,chart.high),one,s=>s<=0);
+    return mask;
+  }
+  function intersect(chart,rows) {
     const {A,B,C}=rows[0], h=A[0]?qDiv(qNeg(B),qAdd(A,A)):qDiv(qNeg(C),B);
     const k=A[0]?minus(qSquare(h),qDiv(C,A)):rational(0);
     if(k[0]<0n)return;
-    let mask=k[0]?3:2;
-    const sign=q=>q[0]<0n?-1:q[0]>0n?1:0;
-    function keep(u,v,accept) {
-      if(!k[0]){if(!accept(sign(u)))mask=0;return;}
-      const cmp=sign(minus(qSquare(u),qMul(qSquare(v),k)));
-      const dominant=cmp>0?sign(u):cmp<0?sign(v):0;
-      const lo=cmp?dominant*(cmp<0?-1:1):Math.sign(sign(u)-sign(v));
-      const hi=cmp?dominant:Math.sign(sign(u)+sign(v));
-      mask&=(accept(lo)?1:0)|(accept(hi)?2:0);
-    }
-    const one=rational(1);
-    keep(minus(h,chart.low),one,s=>s>=0);
-    if(chart.high)keep(minus(h,chart.high),one,s=>s<=0);
+    let mask=bounds(chart,h,k);
     for(const {A,B,C,m,l,sign} of rows) {
-      keep(qAdd(qMul(m,h),l),m,s=>s===sign);
-      keep(qAdd(C,qAdd(qMul(A,qAdd(qSquare(h),k)),qMul(B,h))),qAdd(B,qMul(A,qAdd(h,h))),s=>!s);
+      mask&=rootMask(k,qAdd(qMul(m,h),l),m,s=>s===sign);
+      mask&=rootMask(k,qAdd(C,qAdd(qMul(A,qAdd(qSquare(h),k)),qMul(B,h))),qAdd(B,qMul(A,qAdd(h,h))),s=>!s);
     }
-    if(mask===3)for(const edge of projections) {
-      const from=charts.get(edge.a)===chart?edge.a:edge.b,to=from===edge.a?edge.b:edge.a;
-      const other=charts.get(to), factor=cosineFactor(edge.angle);
-      if(!other.support || !factor)continue;
-      // Reduce the norm P² - k'Q² in the two-dimensional quotient.
-      // This filters support only; it does NOT discharge the connector.
-      const row=chart.values.get(from), x=image(row,h), y=image(other.values.get(to),other.support.h);
-      const j=other.support.k,D=qSquare(edge.d),L=minus(qAdd(x,y),D),twoL=scale(2,L);
-      const p=qAdd(qAdd(qSquare(L),qAdd(k,j)),qNeg(qMul(factor,qMul(x,y))));
-      const u=minus(twoL,qMul(factor,y)), q=minus(twoL,qMul(factor,x)),v=minus(rational(2),factor);
-      const constant=(a,b)=>qAdd(qSquare(a),qMul(k,qSquare(b)));
-      const bias=minus(constant(p,u),qMul(j,constant(q,v)));
-      const slope=scale(2*row.sign,minus(qMul(p,u),qMul(j,qMul(q,v))));
-      keep(bias,slope,s=>!s);
-    }
-    if(!mask)return;
-    const root=qRoot(k), side=mask===1?-1:1;
-    return {h,k,mask,exact:root && mask!==3?qAdd(h,signed(side,root)):null};
+    if(mask)return {h,k,mask,root:qRoot(k)};
   }
-  if(chords.length) {
-    const queue=new Set();
-    for(const e of chords)if(!covered.has(e.key))for(const id of [e.a,e.b]) {
-      const chart=charts.get(id);if(!chart.fixed){chart.links.add(e);queue.add(chart);}
-    }
-    for(const chart of queue) {
-      queue.delete(chart);
-      if(chart.fixed)continue;
-      const {links,block}=chart, ready=[], pending=[];let internal=false;
-      for(const e of links) {
-        const a=charts.get(e.a),b=charts.get(e.b);
-        if(a===b)internal=true;
-        (a===b || a.fixed || b.fixed?ready:pending).push(e);
-      }
-      if(!ready.length)continue;
-      const rows=ready.map(equation);
-      if(rows.some(r=>!r)){chart.support=null;continue;}
-      const domain=intersect(chart,rows,pending);
-      if(!domain) {
-        chart.support=null;
-        if(internal && !pending.length && rows.length===1 && exactCos(ready[0].angle))
-          assert(false,'E-CONFLICT',{reason:'empty-signed-chord-domain',related:chart.related()});
-        continue;
-      }
-      // Notify neighbours only on first support or a new rational pin.
-      if(!chart.support || domain.exact)for(const e of pending)
-        queue.add(neighbour(chart,e));
-      chart.support=domain;
-      // Do not make a choice upstream of another unsolved relation.
-      if(!domain.exact && (pending.length || block.variables.some(id=>external.has(id))))continue;
-      // Keep the established near-tangency guard and the original side
-      // convention for a single terminal chord with two possible radii.
-      if(!internal && ready.length===1 && !domain.exact)continue;
-      chart.fixed=domain.exact;chart.domain=domain;
-      block.proof='signed-chord-intersection';block.roots=domain.mask===3?2:1;
-      block.dimension=0;block.parameter=number(chart.fixed);
-      if(block.roots===2)program.branch=program.multiple=true;
-      for(const e of ready)covered.add(e.key);
-    }
+  // Lift a quadratic support across a single-valued radial translation.
+  // This is only a containing domain: keep the original edge in the graph.
+  function transport(chart,peer,e) {
+    const {h,k,mask}=chart.support,from=charts.get(e.a)===chart?e.a:e.b;
+    const a=chart.values.get(from),b=peer.values.get(from===e.a?e.b:e.a);
+    const x=image(a,h),gap=minus(qSquare(x),k),sign=e.angle===0?1:-1;
+    if(x[0]<=0n || gap[0]<0n || (sign>0 && (mask & rootMask(k,minus(x,qSquare(e.d)),rational(a.sign),s=>s>0))))return;
+    const product=qRoot(gap);if(!product)return;
+    const centre=qRoot(qDiv(qAdd(x,product),rational(2)));if(!centre)return;
+    const v=minus(x,qSquare(centre)),u=qSquare(qAdd(rational(e.d),signed(sign,centre)));
+    const H=signed(b.sign,minus(qAdd(u,v),b.offset)),K=scale(4,qMul(u,v)),valid=bounds(peer,H,K);
+    if(valid)return {h:H,k:K,mask:valid,root:qRoot(K)};
   }
   const handleOf=ids=>ids.reduce((a,b)=>order(a)<=order(b)?a:b);
   function drawnSide(chart,id) {
     const {sign,offset}=chart.values.get(id),seed=lengths.get(id)?.value??classes.get(id)[0].r.value;
     return less(signed(sign,minus(square(seed),offset)),chart.support.h)?-1:1;
   }
-  // Quotient z²=w²=j. Only the ratio of half-spans must be rational.
-  // A parity component has one handle, not a product of branch choices.
-  function parity(e) {
-    const left=charts.get(e.a),right=charts.get(e.b),j=left.support.k;
-    const ratio=qRoot(qDiv(right.support.k,j));if(!ratio)return;
-    const u=left.values.get(e.a),v=right.values.get(e.b),k=cosineFactor(e.angle);
-    const x=image(u,left.support.h),y=image(v,right.support.h),a=rational(u.sign),b=signed(v.sign,ratio);
-    const l=minus(qAdd(x,y),qSquare(e.d)),twice=scale(2,l);
-    const A=minus(qAdd(qSquare(l),qAdd(j,right.support.k)),qMul(k,qMul(x,y)));
-    const B=qMul(a,minus(twice,qMul(k,y))), C=qMul(b,minus(twice,qMul(k,x)));
-    const D=qMul(qMul(a,b),minus(rational(2),k));
-    if(!D[0] || !minus(qMul(j,qSquare(D)),qSquare(C))[0])return;
-    const s=A[0]*D[0]<0n?1:-1;
-    if(qAdd(A,signed(s,qMul(j,D)))[0] || qAdd(B,signed(s,C))[0])return;
-    if(signed(Math.sign(cosine(e.angle)),l)[0]>0n && less(qMul(j,qSquare(qAdd(a,signed(s,b)))),qSquare(l)))return s;
+  const label=chart=>chart.block.variables[0];
+  // Compare directly with the unsquared chord. For S=sign(c)(x+y-D),
+  // sign(c)(d_actual²-D) = S-sqrt(mxy). Only S>0 needs squaring.
+  function connect(e,allow,relaxed) {
+    const left=charts.get(e.a),right=charts.get(e.b),j=left.support.k,k=right.support.k;
+    const a=left.values.get(e.a),b=right.values.get(e.b),m=cosineFactor(e.angle);
+    const x=image(a,left.support.h),y=image(b,right.support.h),c=Math.sign(cosine(e.angle));
+    const mask=(r,t,test)=>rootMask(j,r,signed(a.sign,t),test);
+    const constant=(a,b)=>qAdd(qSquare(a),qMul(j,qSquare(b)));
+    // For each sign of w, return the z-mask where P+Qw is positive.
+    // With opposite signs the norm selects the dominant term, including ties.
+    function signs(p,u,q,v) {
+      const r=minus(constant(p,u),qMul(k,constant(q,v))),t=scale(2,minus(qMul(p,u),qMul(k,qMul(q,v))));
+      const gt=mask(r,t,s=>s>0),lt=mask(r,t,s=>s<0);
+      return (i,h)=>{
+        const A=mask(p,u,s=>s===i),B=mask(q,v,s=>s===i*h);
+        return (A & B) | (A & gt) | (B & lt);
+      };
+    }
+    function compare(D) {
+      const l=minus(qAdd(x,y),D),two=scale(2,l);
+      const S=signs(l,rational(1),rational(1),rational(0));
+      const F=signs(minus(qAdd(qSquare(l),qAdd(j,k)),qMul(m,qMul(x,y))),minus(two,qMul(m,y)),
+        minus(two,qMul(m,x)),minus(rational(2),m));
+      return (i,h)=>i===c?S(c,h)&F(1,h):S(-c,h)|F(-1,h);
+    }
+    const d=qSquare(e.d),low=compare(relaxed?qMul(d,qSquare(1-TOL)):d);
+    const high=relaxed?compare(qMul(d,qSquare(1+TOL))):low;
+    const allowed=h=>3 & ~(low(-1,h)|high(1,h)),w=b.sign*label(right);
+    allow(w,label(left),allowed(1));allow(-w,label(left),allowed(-1));
   }
-  const binary=chart=>!chart.fixed && !chart.domain && chart.support?.mask===3;
-  const seen=new Set();
-  for(const block of blocks) {
-    const start=charts.get(block.variables[0]);if(!binary(start) || seen.has(start))continue;
-    const signs=new Map([[start,1]]),edges=new Set(),ids=[];let valid=true;
-    for(const [chart,sign] of signs) {
-      seen.add(chart);
-      for(const id of chart.block.variables){ids.push(id);if(external.has(id))valid=false;}
-      for(const e of chart.links)if(!edges.has(e)) {
-        edges.add(e);
-        const peer=neighbour(chart,e);
-        if(peer===chart || peer.fixed)continue;
-        if(!binary(peer) || !exactCos(e.angle)){valid=false;continue;}
-        const p=parity(e);if(!p){valid=false;continue;}
-        if(signs.has(peer) && signs.get(peer)!==p*sign)valid=false;
-        else signs.set(peer,p*sign);
+  function implications(group,edges,relaxed=false) {
+    const graph=new Map(),masks=new Map();
+    const imply=(p,q)=>{if(!graph.has(p))graph.set(p,[]);graph.get(p).push(q);};
+    function allow(p,id,mask) {
+      if(!mask)imply(p,-p);
+      else if(mask!==3){const q=mask===1?-id:id;imply(p,q);imply(-q,-p);}
+    }
+    for(const chart of group) {
+      const id=label(chart),{mask}=chart.support;
+      if(mask!==3)imply(mask===1?id:-id,mask===1?-id:id);
+    }
+    for(const e of edges)connect(e,allow,relaxed);
+    function reach(p,set=new Set()) {
+      const stack=[p];
+      while(stack.length) {
+        const x=stack.pop();if(set.has(x))continue;set.add(x);
+        for(const y of graph.get(x)??[])stack.push(y);
       }
+      return set;
     }
-    if(!valid || signs.size<2)continue;
-    const id=handleOf(ids.sort((a,b)=>a-b)),driver=charts.get(id);
-    const side=drawnSide(driver,id)*signs.get(driver);
-    for(const [chart,sign] of signs) {
-      chart.domain=chart.support;chart.side=side*sign;
-      Object.assign(chart.block,{proof:'signed-chord-parity',roots:2,dimension:0});
+    for(const chart of group) {
+      const id=label(chart);if(masks.has(id))continue;
+      const lo=reach(-id),hi=reach(id),mask=(lo.has(id)?0:1)|(hi.has(-id)?0:2);
+      if(!mask)return;
+      // By contraposition R(id) intersect -R(-id) is exactly its SCC.
+      for(const p of hi)if(lo.has(-p))masks.set(Math.abs(p),p>0 || mask===3?mask:3-mask);
     }
-    for(const e of edges)covered.add(e.key);
-    program.branch=program.multiple=true;
+    return {masks,reach};
+  }
+  function commitDomain(chart,mask,proof) {
+    const {block,support}=chart,{root,h}=support;
+    chart.domain={...support,mask};
+    chart.fixed=mask!==3 && root?qAdd(h,signed(mask===1?-1:1,root)):null;
+    Object.assign(block,{proof,roots:mask===3?2:1,dimension:0,parameter:number(chart.fixed)});
+    if(mask===3)program.branch=program.multiple=true;
+    for(const e of chart.ready)covered.add(e.key);
+  }
+  const queue=new Set();
+  for(const e of chords)if(!covered.has(e.key))for(const id of [e.a,e.b]) {
+    const chart=charts.get(id);if(!chart.fixed){chart.links.add(e);queue.add(chart);}
+  }
+  // A new rational singleton removes an unknown. Only its neighbours
+  // need new unary rows; open components never choose an assembly.
+  while(queue.size) {
+    const changed=new Set();
+    for(const chart of queue) {
+      queue.delete(chart);if(chart.domain)continue;
+      const ready=[],pending=[];let internal=false;
+      for(const e of chart.links) {
+        const peer=neighbour(chart,e);if(peer===chart)internal=true;
+        (peer===chart || peer.fixed?ready:pending).push(e);
+      }
+      chart.ready=ready;chart.pending=pending;
+      if(!ready.length)continue;
+      const rows=ready.map(equation);
+      chart.support=rows.every(Boolean)?intersect(chart,rows):null;
+      const domain=chart.support;
+      if(!domain) {
+        if(internal && !pending.length && rows.length===1 && exactCos(ready[0].angle))
+          assert(false,'E-CONFLICT',{reason:'empty-signed-chord-domain',related:chart.related()});
+        continue;
+      }
+      chart.certified &&= ready.every(e=>exactFactor(e.angle) && neighbour(chart,e).certified);
+      if(domain.root && domain.mask!==3) {
+        commitDomain(chart,domain.mask,'signed-chord-intersection');
+        for(const e of pending)queue.add(neighbour(chart,e));
+      } else if(pending.length)changed.add(chart);
+      else if((internal || ready.length>1) && !chart.block.variables.some(id=>external.has(id)))
+        commitDomain(chart,domain.mask,'signed-chord-intersection');
+    }
+    // Set iteration includes newly reached charts, once each. No chosen
+    // side is read until all the original connectors have been reduced.
+    for(const chart of changed)if(chart.support && !chart.domain)for(const e of chart.pending) {
+      if(!pole(e.angle))continue;
+      const peer=neighbour(chart,e);
+      if(peer.domain || peer.support || peer.ready.length)continue;
+      peer.support=transport(chart,peer,e);
+      if(peer.support){peer.certified &&= chart.certified;changed.add(peer);}
+    }
+    const seen=new Set();
+    for(const start of changed) {
+      if(start.domain || !start.support || !start.pending.length || seen.has(start))continue;
+      const group=new Set([start]),edges=new Set();let closed=true;
+      for(const chart of group) {
+        seen.add(chart);
+        if(chart.block.variables.some(id=>external.has(id)))closed=false;
+        for(const e of chart.pending) {
+          const peer=neighbour(chart,e);
+          if(!peer.support || peer.domain || !exactFactor(e.angle)){closed=false;continue;}
+          edges.add(e);group.add(peer);
+        }
+      }
+      if(!edges.size)continue;
+      const certified=[...group].every(c=>c.certified),result=implications(group,edges);
+      if(!result) {
+        // A rounded input may miss the identity while passing the existing
+        // distance contract. A tolerance band may veto conflict, never pin.
+        if(certified && !implications(group,edges,true))assert(false,'E-CONFLICT',{
+          reason:'inconsistent-signed-chord-implications',related:[...group].flatMap(c=>c.related())});
+        continue;
+      }
+      const {masks,reach}=result,chosen=new Set();
+      const handles=[...group].map(c=>handleOf(c.block.variables)).sort((a,b)=>order(a)-order(b) || a-b);
+      for(const handle of handles) {
+        const chart=charts.get(handle),id=label(chart),mask=masks.get(id);
+        if(!closed && (mask===3 || !chart.support.root))continue;
+        if(mask===3) {
+          if(!chosen.has(id) && !chosen.has(-id))reach(drawnSide(chart,handle)*id,chosen);
+          chart.side=chosen.has(id)?1:-1;
+        }
+        chart.certified=certified;
+        commitDomain(chart,mask,'signed-chord-implications');
+        if(!closed)for(const e of chart.pending)queue.add(neighbour(chart,e));
+      }
+      for(const e of edges)if(charts.get(e.a).domain && charts.get(e.b).domain)covered.add(e.key);
+    }
   }
   for(const block of blocks) {
     const ids=block.variables,{fixed,values,low,high,inside,related,domain}=charts.get(ids[0]);

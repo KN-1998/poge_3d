@@ -741,3 +741,76 @@ test('[chord-domain/irrational] two irrational squared domains share one radical
   assert.ok(form.residuals.length);assert.equal(form.radial.blocks[1].parameter,null);
   f.ok('file.open',f.ok('file.save'));assert.deepEqual(f.ok('model.normalForm'),form);
 });
+
+// |r-h|=1 gives {h-1,h+1}. Adjacent centres one unit apart have
+// three admissible pairings, not a parity and not two independent bits.
+function chordChain(centres,seeds) {
+  const f=fixture(),arms=star(f,centres.flatMap((h,i)=>[[h,0,0],[seeds[i],0,0]]),{lengths:false});
+  const ends=centres.map((h,i)=>{
+    const a=arms[2*i],b=arms[2*i+1];f.ok('dim.setLength',a,h);
+    f.ok('rel.parallel',a,b,'same');dist(f,a,b,1);
+    if(i)f.ok('rel.parallel',arms[1],b,'same');return b;
+  });
+  return {f,ends,read:()=>radii(f).filter((_,i)=>i%2),blocks:()=>f.ok('model.normalForm').radial.blocks.filter((_,i)=>i%2)};
+}
+
+test('[chord-domain/implications] asymmetric supports retain all three legal projections, without accepting the fourth',()=>{
+  for(const [a,b] of [[3,4],[5,4],[5,6],[3,6]]) {
+    const {f,ends,read,blocks}=chordChain([4,5],[a,b]),before=authored(f);
+    dist(f,...ends,1);
+    assert.deepEqual(read(),[a,a===3?4:b]);assert.equal(radius(f),0);
+    assert.deepEqual(blocks().map(x=>[x.roots,x.parameter]),[[2,null],[2,null]]);
+    assert.deepEqual(authored(f),before);assert.equal(f.ok('model.definition').solution.uniqueness,'multiple');
+  }
+});
+
+test('[chord-domain/backbone] a cycle forces only its centre, independent of row order and drawn side',()=>{
+  for(const reverse of [false,true]) {
+    const {f,ends:[a,b,c],read,blocks}=chordChain([4,5,4],reverse?[5,6,5]:[3,6,3]);
+    const rows=[[a,b,1],[b,c,1],[a,c,2]];
+    for(const row of reverse?rows.reverse():rows)dist(f,...row);
+    assert.deepEqual(read(),reverse?[5,4,3]:[3,4,5]);
+    assert.deepEqual(blocks().map(x=>[x.roots,x.parameter]),[[2,null],[1,16],[2,null]]);
+    const form=f.ok('model.normalForm');f.ok('history.undo');assert.deepEqual(blocks().map(x=>x.roots),[2,2,2]);
+    f.ok('history.redo');f.ok('file.open',f.ok('file.save'));assert.deepEqual(f.ok('model.normalForm'),form);
+  }
+});
+
+test('[chord-domain/contradiction] incompatible paths reject atomically instead of treating an odd cycle as a placement failure',()=>{
+  const {f,ends:[a,b,c]}=chordChain([4,4,4],[3,5,3]);
+  dist(f,a,b,2);dist(f,b,c,2);
+  const error=f.reject('E-CONFLICT','dim.setSibDist',a[1],c[1],2);
+  assert.equal(error.params.reason,'inconsistent-signed-chord-implications');
+});
+
+test('[chord-domain/open] only the forced projection crosses into an unbounded neighbour',()=>{
+  const {f,ends:[a,b,c],read}=chordChain([4,5,4],[3,6,3]);
+  const t=[O,f.ok('draw.extend',O,[-3,0,0])];f.ok('rel.parallel',b,t,'opposite');
+  dist(f,a,b,1);dist(f,b,c,1);dist(f,b,t,9);const before=authored(f);
+  dist(f,a,c,2);assert.deepEqual(read(),[3,4,5]);near(radii(f).at(-1),5);
+  assert.equal(radius(f),0);assert.deepEqual(authored(f),before);
+  assert.equal(f.ok('model.normalForm').radial.blocks.find(x=>x.variables.includes(7)).parameter,25);
+  f.ok('history.undo');f.ok('history.redo');near(radii(f).at(-1),5);
+});
+
+test('[chord-domain/relay] no independent pins on intermediate charts; a return edge fixes the whole chain',()=>{
+  const {f,ends:[a,b]}=chordChain([4,4],[3,5]);
+  const t=[O,f.ok('draw.extend',O,[-7,0,0])],u=[O,f.ok('draw.extend',O,[5,0,0])];
+  f.ok('rel.parallel',a,t,'opposite');f.ok('rel.parallel',t,u,'opposite');
+  const before=authored(f);dist(f,a,t,10);dist(f,u,t,12);
+  const free=f.ok('model.normalForm');assert.deepEqual([5,6].map(id=>free.radial.blocks.find(x=>x.variables.includes(id)).roots),[2,2]);
+  dist(f,u,b,4);assert.deepEqual(radii(f),[4,5,4,3,5,7]);assert.equal(radius(f),0);
+  assert.deepEqual(f.ok('model.normalForm').radial.blocks.map(x=>x.parameter),[16,25,16,9,25,49]);
+  assert.deepEqual(authored(f),before);f.ok('history.undo');assert.deepEqual(f.ok('model.normalForm'),free);
+});
+
+test('[chord-domain/irrational-relay] a transported radical is a relation, not a saved coefficient',()=>{
+  const f=fixture(),[a,b,t,u]=star(f,[[8,0,0],[1,2,0],[-6,0,0],[-16,0,0]],{lengths:false});
+  f.ok('dim.setLength',a,8);f.ok('dim.setAngle',a,b,Math.PI/3);
+  f.ok('rel.parallel',b,t,'opposite');f.ok('rel.parallel',t,u,'same');
+  dist(f,a,b,7.5);dist(f,t,b,10);dist(f,t,u,10);
+  const form=f.ok('model.normalForm');assert.equal(radius(f),0);
+  assert.deepEqual(form.radial.blocks.slice(1).map(x=>[x.roots,x.parameter]),[[2,null],[2,null],[2,null]]);
+  const r=Math.sqrt(8.25);near(radii(f)[1],4-r);near(radii(f)[2],6+r);near(radii(f)[3],16+r);
+  f.ok('file.open',f.ok('file.save'));assert.deepEqual(f.ok('model.normalForm'),form);
+});
