@@ -279,7 +279,8 @@ test('[algebra/path-lock] external tangency isolates a positive cycle, but a nea
     right(f,l[0],l[1]);f.ok('rel.parallel',l[1],l[2],'opposite');f.ok('rel.parallel',l[3],l[0],'opposite');
     for(const i of k<1?[0,1,2,3]:[3,2,1,0])dist(f,l[i],l[(i+1)%4],[5,12,10,9+delta][i]*k);
     if(delta){assert.equal(radius(f),null);continue;}
-    expectDefinition(f,{dof:0});assert.equal(f.ok('model.normalForm').radial.blocks[0].proof,'local-power-lock');
+    expectDefinition(f,{dof:0,unique:true});
+    assert.deepEqual(f.ok('model.normalForm').radial.blocks.map(b=>b.parameter),[9*k*k,64*k*k]);
     f.ok('history.undo');assert.equal(radius(f),1);f.ok('history.redo');expectDefinition(f,{dof:0});
     f.ok('file.open',f.ok('file.save'));expectDefinition(f,{dof:0});
   }
@@ -879,5 +880,56 @@ test('[chord-domain/tight-path] equality fixes every intermediate radius beyond 
     f.ok('history.undo');f.ok('history.redo');f.ok('file.open',f.ok('file.save'));assert.deepEqual(f.ok('model.normalForm'),form);
     const {params}=f.reject('E-CONFLICT','dim.setSibDist',ends[0][1],ends[1][1],31*scale);
     assert.deepEqual(params.range,[0,30*scale]);
+  }
+});
+
+// The fourth ray is a different line, but has the first ray's length.
+// This makes an odd sum cycle possible without an impossible direction cycle.
+test('[radial-closure/quotient] unanchored closure through an equal-length alias, not the drawn witness',()=>{
+  for(const oblique of [false,true])for(const reversed of [false,true]) {
+    const f=fixture(),[x,y,z,w]=star(f,[[2,0,0],[-5,0,0],[4,0,0],[-2,0,0]],{lengths:false});
+    f.ok('rel.equalLength',x,w);f.ok('rel.parallel',x,y,'opposite');f.ok('rel.parallel',y,z,'opposite');
+    if(oblique)f.ok('dim.setAngle',z,w,Math.PI/3);else f.ok('rel.parallel',z,w,'opposite');
+    const before=authored(f),rows=[[x,y,7],[y,z,oblique?12:9],[z,w,oblique?7:8]];
+    if(reversed)rows.reverse();
+    for(const row of rows)dist(f,...row);
+    const form=f.ok('model.normalForm');assert.deepEqual(radii(f),[3,4,oblique?8:5,3]);
+    assert.equal(radius(f),0);assert.deepEqual(authored(f),before);
+    assert.deepEqual(form.radial.blocks.map(b=>b.parameter),[9,16,oblique?64:25]);
+    f.ok('history.undo');assert.equal(radius(f),1);f.ok('history.redo');
+    f.ok('file.open',f.ok('file.save'));assert.deepEqual(f.ok('model.normalForm'),form);
+  }
+});
+
+test('[radial-closure/pencil] cancelling quadratic parts distinguishes tangency from two genuine assemblies',()=>{
+  for(const tangent of [true,false]) {
+    const f=fixture(),[x,y,z,w]=star(f,[[2,0,0],[-4,0,0],[0,4,0],[0,-4,0]],{lengths:false});
+    f.ok('rel.parallel',x,y,'opposite');f.ok('rel.parallel',z,w,'opposite');f.ok('rel.perpendicular',x,z);
+    dist(f,x,y,tangent?6:8);dist(f,z,w,tangent?8:16);dist(f,x,z,5);
+    assert.equal(radius(f),1);const before=authored(f);dist(f,y,w,tangent?5:13);
+    const form=f.ok('model.normalForm');assert.deepEqual(authored(f),before);assert.equal(radius(f),0);
+    if(tangent) {
+      assert.deepEqual(radii(f),[3,3,4,4]);assert.deepEqual(form.radial.blocks.map(b=>b.parameter),[9,9]);
+    } else {
+      assert.deepEqual(form.radial.blocks.map(b=>b.roots),[2,2]);
+      assert.equal(f.ok('model.definition').solution.uniqueness,'multiple');
+      for(const a of [3,1.4]) {
+        f.ok('dim.setLength',x,a);near(radii(f)[2],(11-a)/2);f.ok('history.undo');
+        assert.deepEqual(f.ok('model.normalForm'),form);
+      }
+    }
+  }
+});
+
+test('[radial-closure/orientation] a strict positive radius excludes one difference sign without a user length',()=>{
+  for(const reversed of [false,true]) {
+    const f=fixture(),[x,y,z,w]=star(f,[[4,0,0],[-2,0,0],[-9,0,0],[0,4,0]],{lengths:false});
+    f.ok('rel.equalLength',x,w);f.ok('rel.parallel',x,y,'opposite');f.ok('rel.parallel',y,z,'same');
+    f.ok('dim.setAngle',z,w,Math.PI/3);const before=authored(f);
+    dist(f,x,y,6);dist(f,...(reversed?[z,y]:[y,z]),7);dist(f,z,w,7);
+    // y<6 forces z=y+7. Then x+z=13 and x*z=40. x=8 would give y=-2.
+    assert.deepEqual(radii(f),[5,1,8,5]);assert.deepEqual(authored(f),before);
+    assert.deepEqual(f.ok('model.normalForm').radial.blocks.map(b=>b.parameter),[25,1,64]);
+    f.ok('history.undo');assert.equal(radius(f),1);f.ok('history.redo');assert.equal(radius(f),0);
   }
 });

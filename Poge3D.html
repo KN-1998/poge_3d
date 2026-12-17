@@ -2238,6 +2238,9 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
       }
     }
     for(const [id,value] of dimensions)if(links.has(id))offer(id,rational(value));
+    // Nonacute chords bound both radii even without a dimension anchor.
+    for(const {a,b,d,angle} of chords)if(angle>=PI/2){offer(a,rational(d));offer(b,rational(d));}
+    for(const [a,edges] of graph)for(const {d} of edges)if(d!==undefined)offer(a,rational(d));
     while(front.size) {
       let a;for(const id of front)if(a===undefined || less(upper.get(id),upper.get(a)))a=id;
       front.delete(a);
@@ -2254,6 +2257,12 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
     // is a unary consequence, not an additional user pin or a covered edge.
     for(const a of tight)for(const [b,d] of links.get(a))
       if(!minus(minus(upper.get(a),d),upper.get(b))[0])tight.add(b);
+    // |a-b|=d: a<=d rules out a=b+d because b is strictly positive.
+    // No sign is ever borrowed from the current drawing.
+    for(const e of chords)if(e.angle===0) {
+      const bounded=id=>upper.has(id) && !less(rational(e.d),upper.get(id));
+      if(bounded(e.a)!==bounded(e.b))e.difference=bounded(e.a)?-1:1;
+    }
     const forced=new Map();
     for(const id of tight) {
       const chart=charts.get(id),{sign,offset}=chart.values.get(id);
@@ -2261,6 +2270,81 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
       if(chart.inside(t))forced.set(chart,t);
     }
     return forced;
+  }
+  // Work in radii BEFORE squaring away dependencies. Reduce products first:
+  // every remaining linear pivot removes one free radius from all products.
+  // A projection is only a support; the original signed edges still decide it.
+  function radialClosure(group,edges,changed) {
+    const zero=rational(0),one=rational(1),forms=new Map();
+    for(const chart of group)for(const id of chart.values.keys())forms.set(id,new Map([[String(id),one]]));
+    const product=(a,b)=>!a?b:!b?a:a<b?a+':'+b:b+':'+a;
+    const quadratic=k=>k.includes(':');
+    function add(row,key,q) {
+      const v=qAdd(row.get(key)??zero,q);
+      if(v[0])row.set(key,v);else row.delete(key);
+    }
+    function multiply(row,a,b,c=one) {
+      for(const [i,x] of forms.get(a))for(const [j,y] of forms.get(b))add(row,product(i,j),qMul(c,qMul(x,y)));
+    }
+    function substitute(row,rules) {
+      const out=new Map();
+      for(const [key,q] of row) {
+        const rule=rules.get(key);
+        if(rule)for(const [i,v] of rule)add(out,i,qMul(q,v));
+        else add(out,key,q);
+      }
+      return out;
+    }
+    let rules;
+    for(;;) {
+      const equations=[];
+      function emit(row,d) {
+        const value=minus(d,row.get('')??zero);row.delete('');
+        if(row.size || value[0])equations.push({terms:row,value});
+      }
+      for(const {a,b,d,angle,difference} of edges) {
+        if(angle===PI || difference) {
+          const row=new Map(forms.get(a));
+          for(const [i,q] of forms.get(b))add(row,i,difference?qNeg(q):q);
+          emit(row,signed(difference??1,rational(d)));
+        } else {
+          const row=new Map();multiply(row,a,a);multiply(row,b,b);
+          multiply(row,a,b,rational(-2*cosine(angle)));emit(row,qSquare(d));
+        }
+      }
+      for(const chart of group)for(const [id,{sign,offset}] of chart.values)if(id!==label(chart)) {
+        const row=new Map();multiply(row,id,id);multiply(row,label(chart),label(chart),rational(-sign));emit(row,offset);
+      }
+      const {rows,rank,columns}=affineReduce(equations,(a,b)=>quadratic(b)-quadratic(a) || a.localeCompare(b));
+      // Inconsistent exact rows are not a tolerance-aware conflict proof.
+      if(rows.slice(rank).some(row=>row.get('')[0]))return;
+      rules=new Map();let linear=false;
+      for(const row of rows.slice(0,rank)) {
+        const key=columns.find(k=>row.get(k)?.[0]),rhs=new Map();
+        for(const [k,v] of row)if(k!==key && v[0])rhs.set(k,k?qNeg(v):v);
+        rules.set(key,rhs);if(!quadratic(key))linear=true;
+      }
+      if(!linear)break;
+      for(const [id,row] of forms)forms.set(id,substitute(row,rules));
+    }
+    // In the quotient, r² = u*r + w iff the nonconstant parts are
+    // proportional. The sign of x-w=u*r is essential for positive r.
+    for(const chart of group) {
+      const rows=[];
+      for(const [id,{sign,offset}] of chart.values) {
+        const r=forms.get(id),sq=new Map();multiply(sq,id,id);
+        const rem=substitute(sq,rules),key=[...r.keys()].find(Boolean);
+        if(!key && (r.get('')??zero)[0]<=0n)continue;
+        const u=key?qDiv(rem.get(key)??zero,r.get(key)):zero;
+        for(const [i,q] of r)add(rem,i,qNeg(qMul(u,q)));
+        const l=minus(offset,rem.get('')??zero);rem.delete('');if(rem.size)continue;
+        const k=qSquare(u);
+        rows.push({A:one,B:signed(sign,minus(scale(2,l),k)),C:minus(qSquare(l),qMul(k,offset)),
+          m:rational(sign),l,sign:u[0]<0n?-1:u[0]>0n?1:0});
+      }
+      const domain=rows.length && intersect(chart,rows);
+      if(domain){chart.support=domain;changed.add(chart);}
+    }
   }
   // A polynomial is a necessary relation in a chart parameter, low degree
   // first. Send at most quartics, intersect the images before taking roots.
@@ -2412,7 +2496,7 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
   // A new rational singleton removes an unknown. Only its neighbours
   // need new unary rows; open components never choose an assembly.
   while(queue.size) {
-    const changed=new Set();
+    const changed=new Set(),unseeded=new Set();
     for(const chart of queue) {
       queue.delete(chart);if(chart.domain)continue;
       const ready=[],pending=[];let internal=false;
@@ -2425,7 +2509,7 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
         if(forced.has(chart)) {
           chart.support={h:forced.get(chart),k:rational(0),mask:2,root:rational(0)};
           changed.add(chart);
-        }
+        } else unseeded.add(chart);
         continue;
       }
       const rows=ready.map(equation);
@@ -2443,6 +2527,17 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
       } else if(pending.length)changed.add(chart);
       else if((internal || ready.length>1) && !chart.block.variables.some(id=>external.has(id)))
         commitDomain(chart,domain.mask,'signed-chord-intersection');
+    }
+    // Without a linear seed these homogeneous quadratic parts cannot
+    // yield a linear pivot. Trees already have an analytic lift.
+    for(const start of unseeded) {
+      const group=new Set([start]),edges=new Set();let linear=false;
+      for(const chart of group)for(const e of chart.pending) {
+        const peer=neighbour(chart,e);if(!unseeded.has(peer) || !exactCos(e.angle))continue;
+        group.add(peer);edges.add(e);if(e.angle===PI || e.difference)linear=true;
+      }
+      for(const chart of group)unseeded.delete(chart);
+      if(linear && edges.size>=group.size)radialClosure(group,edges,changed);
     }
     if(changed.size)relay(changed);
     const seen=new Set();
@@ -4141,7 +4236,12 @@ function relativeDefinition(doc, compiled, solved) {
   const continuous=mobile || dof>0 || lengthDof>0;
   const mobility=dof===0?'full':continuous?'under':'undetermined';
   const state=!bones.length?'empty':redundant.length?'over':mobility;
-  const unique=dof===0 && !certificate?.branch && !compiled.radial?.branch && (bones.length<=2 || certificate?.kind==='relative-frame-tree' || certificate?.vertices?.length===1);
+  // Two labelled unit axes with a fixed dot product have one SO(3) orbit,
+  // however many signed copies of either axis occur in the mother tree.
+  const pairOrbit=certificate?.kind==='spherical-fibre-certificate' && certificate.vertices?.length===2 &&
+    !pending && !compiled.freeAngles.length && !compiled.finiteAngles.size && !compiled.radial?.local;
+  const unique=dof===0 && !certificate?.branch && !compiled.radial?.branch &&
+    (pairOrbit || bones.length<=2 || certificate?.kind==='relative-frame-tree' || certificate?.vertices?.length===1);
   const solution={existence:'satisfied',consistency:'consistent',uniqueness:unique?'unique':continuous || compiled.radial?.multiple?'multiple':'undetermined',
     cardinality:unique?'one':continuous?'continuous':dof===0 && !certificate?.branch && !compiled.radial?.local?'finite':'undetermined',
     proof:angularDof===null && !mobile && continuous?'free-parameter':proof,
