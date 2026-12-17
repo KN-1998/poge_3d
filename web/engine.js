@@ -2429,7 +2429,9 @@ function monotoneCut(rows,driver) {
     trace(root.lo,!inner);if(!cuts.every(e=>fits(e,true,inner)))return false;
     trace(root.hi,inner);return cuts.every(e=>fits(e,false,inner));
   }
-  if(extra.size!==1 || !project(true) || !signs(true)) {
+  const shared=extra.size===1 || commonRadialRoot(cuts[0],extra);
+  if(shared===false)return false;
+  if(!shared || !project(true) || !signs(true)) {
     if(!project(false) || !signs(false))return false;
     return;
   }
@@ -2523,16 +2525,64 @@ function radialAction({angle,d,value},[x,y]) {
   }
   return {chart,offset,sign};
 }
-function radialStep(pool,prev,edge,side) {
-  let {chart,offset,sign}=radialAction(edge,side);
+function radialAppend(prev,{chart,offset,sign}) {
   if(prev.chart===chart) {
     offset=qAdd(offset,sign===1?prev.offset:qNeg(prev.offset));
     sign*=prev.sign;prev=prev.prev;
     if(sign===1 && !offset[0])return prev;
   }
-  const key=prev.id+'|'+chart+'|'+sign+'|'+qText(offset);
-  if(!pool.has(key))pool.set(key,{id:pool.size+1,prev,chart,sign,offset});
+  return {prev,chart,sign,offset};
+}
+function radialStep(pool,prev,edge,side) {
+  const word=radialAppend(prev,radialAction(edge,side));
+  if(word.id!==undefined)return word;
+  const key=word.prev.id+'|'+word.chart+'|'+word.sign+'|'+qText(word.offset);
+  if(!pool.has(key)){word.id=pool.size+1;pool.set(key,word);}
   return pool.get(key);
+}
+
+// A decreasing return H has at most one fixed point. Each commuting G
+// must preserve it. A strict order between HG and GH rules it out.
+function commonRadialRoot(first,extra) {
+  function loop({a,b,row,shift}) {
+    let w=radialAppend(a.word,radialAction(row,shift?[-1,1]:[1,1]));
+    for(let v=b.word;v.prev;v=v.prev)
+      w=radialAppend(w,{chart:v.chart,sign:v.sign,offset:v.sign===1?qNeg(v.offset):v.offset});
+    return w;
+  }
+  function product(u,v) {
+    const stack=[];
+    for(;v.prev;v=v.prev)stack.push(v);
+    while(stack.length)u=radialAppend(u,stack.pop());
+    return u;
+  }
+  function compare(u,v) {
+    let sign=1,order=0;
+    while(u.prev || v.prev) {
+      // Unmatched translations compare to the identity in their own chart.
+      const both=u.chart===v.chart && u.sign===v.sign;
+      const left=both || u.sign===1,right=both || (!left && v.sign===1);
+      if(!left && !right)return;
+      const term=left?u:v;
+      const d=both?qAdd(u.offset,qNeg(v.offset))[0]:left?u.offset[0]:-v.offset[0];
+      if(d) {
+        const side=sign*(typeof term.chart==='string'?-1:1)*(d>0n?1:-1);
+        if(order && order!==side)return;
+        order=side;
+      }
+      sign*=term.sign;
+      if(left)u=u.prev;
+      if(right)v=v.prev;
+    }
+    return order;
+  }
+  const h=loop(first);let shared=true;
+  for(const {e} of extra.values())if(e!==first) {
+    const g=loop(e),order=compare(product(h,g),product(g,h));
+    if(order || compare(h,g))return false;
+    if(order===undefined)shared=undefined;
+  }
+  return shared;
 }
 
 // Strip trees by incidence, never by endpoint pairs (parallel edges count).

@@ -1128,3 +1128,38 @@ test('[radial/cut] re-rooting a star through its mother and changing units prese
     assert.equal(radius(f),0);assert.deepEqual(authored(f),inputs);
   }
 });
+
+test('[radial/holonomy] an extra return can be the square of a decreasing return, not an identity',()=>{
+  for(const twice of [false,true]) {
+    const f=fixture(),A=[-3,-3,3*Math.SQRT2],B=[1,0,0],C=[0,2,0];
+    const pts=[B,C,A,C,B,C,A,B,C,B,C];if(twice)pts.push(C,A,B);
+    const [b,c,a,p,q,u,h,k,v,w,x,m,n,l]=star(f,pts,{lengths:false});
+    // In the second loop the first three steps give 13²-22²+18²=3².
+    // The four last steps give 10²-22²+20²-4²=0. Between them: H or H².
+    const rows=[[b,c,3],[b,a,7],[c,a,8],[b,p,13],[p,q,22],[q,u,18],[u,h,8],[h,k,7],
+      ...(twice?[[k,m,3],[m,n,8],[n,l,7]]:[]),[b,x,10],[x,w,22],[w,v,20]];
+    const end=twice?l:k;
+    for(const [r,s,d] of rows)f.ok('dim.setAngle',r,s,d===7 || d===8?2*Math.PI/3:Math.PI/2);
+    right(f,v,end);const inputs=authored(f);
+    for(const row of rows)dist(f,...row);
+    for(const delta of [-1e-12,1e-12]) {
+      const error=f.reject('E-CONFLICT','dim.setSibDist',v[1],end[1],4+delta);
+      assert.equal(error.params.reason,'empty-monotone-radial-cut');
+    }
+    dist(f,v,end,4);
+    const [block]=f.ok('model.normalForm').radial.blocks;
+    assert.equal(block.existenceProof,'monotone-cut');assert.equal(block.exactWitness,false);
+    const rs=radii(f);near(rs[0],1.261070028436318);near(rs[7],rs[0]);near(rs[5],rs[1]);
+    if(twice)near(rs.at(-1),rs[0]);
+    assert.equal(radius(f),0);assert.deepEqual(authored(f),inputs);
+  }
+});
+
+test('[radial/holonomy] noncommutation alone cannot exclude an exact common fixed point',()=>{
+  // Two scaled copies of (13,35,120) share only the reading 35*13=13*35.
+  const {f,a,tail:[p,q],block}=signCore(35,false,125,[[169/35,0,0],[0,1560/35,0]]);
+  for(const x of [a,q])f.ok('dim.setAngle',p,x,2*Math.PI/3);
+  right(f,a,q);dist(f,p,a,43*13);dist(f,p,q,127*13);dist(f,a,q,125*13);
+  assert.equal(block().witness,'rational');assert.equal(block().existenceProof,undefined);
+  assert.equal(radius(f),0);
+});
