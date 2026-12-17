@@ -933,3 +933,82 @@ test('[radial-closure/orientation] a strict positive radius excludes one differe
     f.ok('history.undo');assert.equal(radius(f),1);f.ok('history.redo');assert.equal(radius(f),0);
   }
 });
+
+// 13^2 + 13*35 + 35^2 = 43^2, likewise 120 -> 127; 35^2 + 120^2 = 125^2.
+function signCore(k=1,reverse=false,last=125,extra=[]) {
+  const f=fixture(),[a,b,c,...tail]=star(f,[[-6.5,-6.5,13/Math.SQRT2],[35,0,0],[0,120,0],...extra]
+    .map(p=>p.map(x=>x*k)),{lengths:false});
+  for(const x of [b,c])f.ok('dim.setAngle',a,x,2*Math.PI/3);
+  right(f,b,c);const inputs=authored(f),rows=[[a,b,43],[a,c,127],[b,c,last]];
+  for(const [x,y,d] of reverse?rows.reverse():rows)dist(f,x,y,k*d);
+  const block=()=>f.ok('model.normalForm').radial.blocks.find(b=>b.variables.includes(1));
+  return {f,a,b,tail,inputs,block};
+}
+test('[radial/secants] global bound, exact witness and orientation uniqueness are separate claims',()=>{
+  for(const reverse of [true,false]) {
+    const {f,block,inputs}=signCore(1,reverse);
+    assert.deepEqual(radii(f),[13,35,120]);assert.deepEqual(authored(f),inputs);
+    assert.equal(block().proof,'global-sign-lock');assert.equal(block().upperBound,'one');
+    assert.equal(block().exactWitness,true);assert.equal(radius(f),0);
+    const {solution}=f.ok('model.definition');
+    assert.equal(solution.cardinality,'finite');assert.notEqual(solution.uniqueness,'unique');
+  }
+  const {block}=signCore(1,false,125.000000001);
+  assert.equal(block().upperBound,'one');assert.equal(block().exactWitness,false);
+});
+test('[radial/secants] reverse peeling evaluates dependent trees without driving or persisting the circuit',()=>{
+  for(const k of [.125,1,16])for(const reverse of [true,false]) {
+    const {f,a,tail:[t,u],block,inputs}=signCore(k,reverse,125,[[1,1,1],[-1,4,0]]);
+    f.ok('dim.setAngle',a,t,Math.PI/3);dist(f,a,t,k*43);
+    assert.equal(block().exactWitness,true);assert.equal(block().upperBound,'one');
+    f.ok('dim.setAngle',t,u,2*Math.PI/3);dist(f,t,u,k*56);
+    const verify=()=>{
+      assert.deepEqual(radii(f).slice(0,4),[13,35,120,48].map(x=>x*k));
+      near(radii(f)[4],k*(Math.sqrt(56**2-3*24**2)-24));
+      assert.equal(block().upperBound,'one');assert.equal(block().witness,'analytic-tree');
+      assert.deepEqual(authored(f),inputs);
+    };
+    verify();f.ok('history.undo');f.ok('history.redo');verify();f.ok('file.open',f.ok('file.save'));verify();
+  }
+});
+test('[radial/secants] the same two-valued chord may select different outputs at a common input',()=>{
+  const {f,b,tail,block}=signCore(1,false,125,[[1,1,1],[20,-20,1]]);
+  for(const t of tail){f.ok('dim.setAngle',b,t,Math.PI/3);dist(f,b,t,31);}
+  assert.deepEqual(radii(f),[13,35,120,11,24]);assert.equal(block().proof,'finite-sign-lock');
+  assert.equal(block().upperBound,'finite');assert.equal(block().exactWitness,true);
+  assert.equal(f.ok('model.definition').solution.uniqueness,'multiple');
+});
+test('[radial/congruence] function equality propagates around odd cycles, even cycles retain a free scale',()=>{
+  const u=[2,0,0],v=[-1,Math.sqrt(3),0],w=[-1,-Math.sqrt(3),0];
+  for(const positions of [[u,v,w],[u,v,w,v],[u,v,u,v,w]]) {
+    const f=fixture(),r=star(f,positions,{lengths:false}),inputs=authored(f);
+    const pairs=r.map((x,i)=>[x,r[(i+1)%r.length]]);
+    for(const [a,b] of pairs)f.ok('dim.setAngle',a,b,2*Math.PI/3);
+    for(const [a,b] of pairs)dist(f,a,b,6);
+    const blocks=f.ok('model.normalForm').radial.blocks;
+    assert.deepEqual(authored(f),inputs);assert.equal(radius(f),1-r.length%2);
+    if(r.length%2) {
+      assert.deepEqual(blocks.map(b=>b.parameter),r.map(()=>12));
+      for(const s of radii(f))near(s,Math.sqrt(12));
+    } else {
+      assert.equal(blocks[0].proof,'local-path-identity');
+      assert.notEqual(radii(f)[0],radii(f)[1]);assert.equal(radii(f)[0],radii(f)[2]);
+    }
+  }
+});
+
+test('[radial/secants] a near-satisfied drawing cannot bypass outward evaluation',()=>{
+  const {f,a,tail:[t],block,inputs}=signCore(1,false,125,[[48.000000001,0,0]]);
+  f.ok('dim.setAngle',a,t,Math.PI/3);dist(f,a,t,43);
+  assert.equal(radii(f).at(-1),48);assert.equal(block().witness,'rational');assert.deepEqual(authored(f),inputs);
+});
+
+test('[radial/secants] a symbolic chain extends a witness, never repairs an approximate circuit',()=>{
+  for(const last of [125,125.000000001]) {
+    const {f,a,tail:[t,u],block}=signCore(1,false,last,[[1,1,1],[-1,4,0]]);
+    f.ok('dim.setAngle',a,t,2*Math.PI/3);dist(f,a,t,48);
+    f.ok('dim.setAngle',t,u,Math.PI*.39);dist(f,t,u,64);
+    assert.equal(block().upperBound,'one');assert.equal(block().exactWitness,last===125);
+    assert.equal(block().witness,last===125?'analytic-tree':null);
+  }
+});

@@ -1801,8 +1801,13 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
   }
   // |r_a-r_b| <= d <= r_a+r_b also holds on folded paths. Shortest
   // upper bounds use input lengths only, never a current placement.
+  const upper=new Map();
+  const bounded=(id,d)=>upper.has(id) && !less(rational(d),upper.get(id));
+  // Given r, s has at most one positive root if c<=0 or r<=d.
+  // An oriented parallel difference also has a unique inverse.
+  const functional=(e,id)=>e.angle>=PI/2 || !!e.difference || bounded(id,e.d);
   function radialBounds() {
-    const upper=new Map(),front=new Set(),links=new Map(),tight=new Set();
+    const front=new Set(),links=new Map(),tight=new Set();
     function offer(id,value) {
       if(!upper.has(id) || less(value,upper.get(id))){upper.set(id,value);front.add(id);}
     }
@@ -1836,8 +1841,8 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
     // |a-b|=d: a<=d rules out a=b+d because b is strictly positive.
     // No sign is ever borrowed from the current drawing.
     for(const e of chords)if(e.angle===0) {
-      const bounded=id=>upper.has(id) && !less(rational(e.d),upper.get(id));
-      if(bounded(e.a)!==bounded(e.b))e.difference=bounded(e.a)?-1:1;
+      const a=bounded(e.a,e.d),b=bounded(e.b,e.d);
+      if(a!==b)e.difference=a?-1:1;
     }
     const forced=new Map();
     for(const id of tight) {
@@ -1847,12 +1852,37 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
     }
     return forced;
   }
+  // Congruence of partial functions: identical arguments and labels force
+  // identical outputs. Merge smaller transition tables into larger ones.
+  function radialQuotient(group,edges) {
+    const eq=components(),out=new Map(),pending=[];
+    function arc(a,key,b) {
+      if(!out.has(a))out.set(a,new Map());
+      const row=out.get(a);
+      if(row.has(key))pending.push([row.get(key),b]);else row.set(key,b);
+    }
+    for(const chart of group)for(const id of chart.values.keys())for(const e of graph.get(id))
+      arc(id,'R'+qText(e.value),e.a===id?e.b:e.a);
+    for(const e of edges)for(const id of [e.a,e.b])if(functional(e,id)) {
+      const sign=(e.difference??0)*(id===e.a?1:-1);
+      arc(id,[cosine(e.angle),e.d,sign].join(':'),id===e.a?e.b:e.a);
+    }
+    let changed=false;
+    for(const [x,y] of pending) {
+      let a=eq.find(x),b=eq.find(y);if(a===b)continue;
+      if((out.get(a)?.size??0)<(out.get(b)?.size??0))[a,b]=[b,a];
+      eq.join(a,b);changed=true;
+      for(const [key,id] of out.get(b)??[])arc(a,key,id);
+      out.delete(b);
+    }
+    return changed?eq:null;
+  }
   // Work in radii BEFORE squaring away dependencies. Reduce products first:
   // every remaining linear pivot removes one free radius from all products.
   // A projection is only a support; the original signed edges still decide it.
-  function radialClosure(group,edges,changed) {
+  function radialClosure(group,edges,changed,eq) {
     const zero=rational(0),one=rational(1),forms=new Map();
-    for(const chart of group)for(const id of chart.values.keys())forms.set(id,new Map([[String(id),one]]));
+    for(const chart of group)for(const id of chart.values.keys())forms.set(id,new Map([[String(eq?eq.find(id):id),one]]));
     const product=(a,b)=>!a?b:!b?a:a<b?a+':'+b:b+':'+a;
     const quadratic=k=>k.includes(':');
     function add(row,key,q) {
@@ -2104,8 +2134,8 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
       else if((internal || ready.length>1) && !chart.block.variables.some(id=>external.has(id)))
         commitDomain(chart,domain.mask,'signed-chord-intersection');
     }
-    // Without a linear seed these homogeneous quadratic parts cannot
-    // yield a linear pivot. Trees already have an analytic lift.
+    // A linear seed or a functional identification can collapse products.
+    // Trees already have an analytic lift.
     for(const start of unseeded) {
       const group=new Set([start]),edges=new Set();let linear=false;
       for(const chart of group)for(const e of chart.pending) {
@@ -2113,7 +2143,9 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
         group.add(peer);edges.add(e);if(e.angle===PI || e.difference)linear=true;
       }
       for(const chart of group)unseeded.delete(chart);
-      if(linear && edges.size>=group.size)radialClosure(group,edges,changed);
+      if(edges.size<group.size)continue;
+      const eq=radialQuotient(group,edges);
+      if(linear || eq)radialClosure(group,edges,changed,eq);
     }
     if(changed.size)relay(changed);
     const seen=new Set();
@@ -2192,8 +2224,38 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
       return {variable:id,sign,offset:number(offset)};
     });
   }
+  // A candidate is not a dimension. Check the original signed chords,
+  // including rows eliminated by the pair quotient, without a residual band.
+  function witness(pieces,radius,edges,steps) {
+    const squares=new Map(),checks=new Set(edges),bounds=new Map();
+    for(const block of pieces)for(const id of block.variables) {
+      if(!(radius(id)>=EPS))return null;
+      squares.set(id,square(radius(id)));
+    }
+    for(const [id,x] of squares)for(const {a,b,d,value} of graph.get(id))if(id===a) {
+      if(minus(qAdd(x,squares.get(b)),value)[0])return null;
+      if(d===undefined)for(const e of pairs.get(angleKey([a,b])))checks.add(e);
+    }
+    function holds({a,b,d,angle}) {
+      if(!exactFactor(angle))return false;
+      const x=squares.get(a),y=squares.get(b),l=minus(qAdd(x,y),qSquare(d));
+      return l[0] && (l[0]>0n)===(angle<PI/2) && !minus(qSquare(l),qMul(cosineFactor(angle),qMul(x,y)))[0];
+    }
+    // A single-radius pendant has a constructive witness even if its root
+    // is irrational: r<=B and d>=B+EPS imply EPS<=s<=d+B for every angle.
+    // Propagate only independently proved bounds, not the displayed root.
+    for(const {e,from,to} of steps) {
+      checks.delete(e);
+      if(!bounds.has(from) && holds(e))continue;
+      const b=bounds.get(from)??rational(radius(from)),d=rational(e.d);
+      if(graph.get(to).length || less(d,qAdd(b,rational(EPS))))return null;
+      bounds.set(to,e.angle>=PI/2?d:qAdd(d,b));
+    }
+    for(const e of checks)if(!holds(e))return null;
+    return bounds.size?'analytic-tree':'rational';
+  }
   const remaining=chords.filter(e=>!covered.has(e.key));
-  if(remaining.length)linkRadialBlocks(program,remaining,graph,classes,lengths,order,external);
+  if(remaining.length)linkRadialBlocks(program,remaining,graph,classes,lengths,order,external,functional,witness);
   lengths.radial=program; return program;
 }
 
@@ -2206,16 +2268,36 @@ function radialSides(r,s,angle) {
 // Compare two actual solutions of a chord: (r+r'-c(s+s'))Δr +
 // (s+s'-c(r+r'))Δs = 0. Strict signs persist on a neighbourhood.
 // A negative cycle forces zero change. A balanced graph proves nothing.
-function radialSignLock(edges,parts,radius) {
-  const parity=components();
-  for(const {a,b,angle} of edges) {
-    const sides=radialSides(radius(a),radius(b),angle);if(!sides)continue;
-    const u=parts.get(a),v=parts.get(b),i=u.block.variables[0],j=v.block.variables[0];
-    const sign=-sides[0]*sides[1]*u.sign*v.sign;
+function radialSignLock(edges,parts,radius,functional) {
+  const parity=components(),arcs=new Map();
+  function link(e,sign) {
+    const u=parts.get(e.a),v=parts.get(e.b),i=u.block.variables[0],j=v.block.variables[0];
+    sign*=u.sign*v.sign;
     parity.join(i,sign*j);parity.join(-i,-sign*j);
-    if(parity.find(i)===parity.find(-i))return true;
+    return parity.find(i)===parity.find(-i);
   }
-  return false;
+  // Global secants first. A one-way function transports equality but
+  // not a sign. A two-root edge transports only finiteness.
+  for(const e of edges) {
+    const a=parts.get(e.a).block.variables[0],b=parts.get(e.b).block.variables[0];
+    if(!arcs.has(a))arcs.set(a,[]);
+    if(!arcs.has(b))arcs.set(b,[]);
+    const x=functional(e,e.a),y=functional(e,e.b);
+    if(x)arcs.get(a).push(b);
+    if(y)arcs.get(b).push(a);
+    if(x && y && (e.angle || e.difference))link(e,e.angle===0?1:-1);
+  }
+  const fixed=new Set();
+  for(const i of arcs.keys())if(parity.find(i)===parity.find(-i))fixed.add(i);
+  if(fixed.size) {
+    for(const i of fixed)for(const j of arcs.get(i))fixed.add(j);
+    return fixed.size===arcs.size?'global-sign-lock':'finite-sign-lock';
+  }
+  for(const e of edges) {
+    const sides=radialSides(radius(e.a),radius(e.b),e.angle);
+    if(sides && link(e,-sides[0]*sides[1]))return 'local-sign-lock';
+  }
+  return null;
 }
 
 // A strict chord acts by z' = sign*z + offset in a scalar chart. For an
@@ -2240,6 +2322,27 @@ function radialStep(pool,prev,{angle,d,value},[x,y]) {
   return pool.get(key);
 }
 
+// Strip trees by incidence, never by endpoint pairs (parallel edges count).
+// Reverse deletion order is an outward analytic evaluation plan.
+function radialLeaves(edges,owner) {
+  const links=new Map(),leaves=[],steps=[];
+  for(const e of edges)for(const id of [e.a,e.b]) {
+    const b=owner(id);
+    if(!links.has(b))links.set(b,[]);
+    links.get(b).push({e,to:id,from:id===e.a?e.b:e.a});
+  }
+  const degree=new Map();
+  for(const [b,list] of links){degree.set(b,list.length);if(list.length===1)leaves.push(b);}
+  for(const b of leaves) {
+    if(!degree.get(b))continue;
+    const step=links.get(b).find(s=>degree.get(owner(s.from)));
+    steps.push(step);degree.set(b,0);
+    const next=owner(step.from),n=degree.get(next)-1;
+    degree.set(next,n);if(n===1)leaves.push(next);
+  }
+  return steps.reverse();
+}
+
 function radialPathProof(edges,graph,radius) {
   const links=new Map(), pool=new Map(), seen=new Set();
   const incident=id=>{
@@ -2258,15 +2361,8 @@ function radialPathProof(edges,graph,radius) {
     else if(words.get(b)!==v)same=false;
   }
   if(same)return 'local-path-identity';
-  // Strict pendant maps extend both ways. Only the 2-core needs a converse;
-  // deleting edge objects rather than endpoint pairs preserves parallel edges.
-  const leaves=[];
-  for(const [a,list] of links)if(list.size===1)leaves.push(a);
-  for(const a of leaves) {
-    const e=links.get(a).values().next().value,b=e.a===a?e.b:e.a;
-    seen.delete(e);links.get(b).delete(e);
-    if(links.get(b).size===1)leaves.push(b);
-  }
+  // Strict pendant maps extend both ways; only the 2-core needs a converse.
+  for(const {e} of radialLeaves(seen,id=>id))seen.delete(e);
   // Only affine/power germs have the converse here (Panazzolo, Thm 1.7).
   // Nonidentity isolates an EXISTING solution; a small residual is not one.
   for(const {a,b,angle,d,value} of seen) {
@@ -2281,7 +2377,7 @@ function radialPathProof(edges,graph,radius) {
 // Contracted blocks expose one signed-affine parameter each. In a rooted
 // tree a strict chord lifts it analytically, not by searching assemblies.
 // Keep each whole substitution local until every positive interval checks.
-function linkRadialBlocks(program,chords,graph,classes,lengths,order,external) {
+function linkRadialBlocks(program,chords,graph,classes,lengths,order,external,functional,witness) {
   const parts=new Map(), links=new Map(), anchors=new Map();
   for(const block of program.blocks) {
     links.set(block,[]);
@@ -2309,17 +2405,21 @@ function linkRadialBlocks(program,chords,graph,classes,lengths,order,external) {
     }
     const values=new Map(), joins=[], radius=id=>values.get(id)??lengths.get(id).value;
     const closed=edges.size!==plan.length;
-    let proof=fixed?'finite-propagation':closed && radialSignLock(edges,parts,radius)?'local-sign-lock':null;
+    let proof=fixed?'finite-propagation':closed?radialSignLock(edges,parts,radius,functional):null;
+    const global=proof==='global-sign-lock' || proof==='finite-sign-lock';
     let locked=!!proof;
     const satisfied=()=>[...edges].every(({a,b,d,angle})=>Math.abs(Math.hypot(radius(a)-radius(b)*cosine(angle),
       radius(b)*sine(angle))-d)<=TOL*d);
     // All fixed boundaries must pass the same edge and path checks below.
     const lift=!closed || !locked || (fixed && !satisfied());
+    // An unanchored circuit can still be a source for its dependent trees.
+    // Grow outwards only; no pendant may set the locked core's radius.
+    const steps=lift?plan:global?radialLeaves(edges,id=>parts.get(id).block):[];
     let branch=closed, multiple=false;
-    if(lift)for(const {e:{angle,d,key},from,to} of plan) {
+    for(const {e:{angle,d,key},from,to} of steps) {
       const {block,sign,offset}=parts.get(to);
-      const r=radius(from), h=r*cosine(angle), p=r*sine(angle);
-      const gap=(d-p)*(d+p), minimum=h<=0?r:p;
+      const r=radius(from), c=cosine(angle), h=r*c, p=r*sine(angle);
+      const gap=angle===PI/3 || angle===2*PI/3 || angle===PI-PI/3?d*d-.75*r*r:(d-p)*(d+p), minimum=h<=0?r:p;
       if(fixed && !branch)assert(d>=minimum-TOL*Math.max(d,r),'E-CONFLICT',
         {reason:'radial-chord-domain',related:key.split(':').map(Number),required:d,minimum});
       if(!(gap>TOL*Math.max(r,d)**2))break; // tangency is not a strict chart
@@ -2343,14 +2443,26 @@ function linkRadialBlocks(program,chords,graph,classes,lengths,order,external) {
         const side=lengths.get(to).value-h;
         if(!side)break;
         s=side>0?far:other;branch=true;
-        if(links.get(block).length===1)multiple=true;
+        if(links.get(block).length===1) {
+          if(fixed)multiple=true;
+          else if(global && block.variables.length===1 && !external.has(to)) {
+            // Only an isolated leaf can change independently. Vieta's other
+            // root is exact once the whole rational witness checks below.
+            const y=rational(s),alt=qDiv(qAdd(qSquare(r),qNeg(qSquare(d))),y);
+            multiple ||= qAdd(alt,rational(-EPS))[0]>=0n && !!qAdd(y,qNeg(alt))[0];
+          }
+        }
       }
       const t=parameter(s);
       for(const x of block.expressions)values.set(x.variable,Math.sqrt(x.sign*t+x.offset));
       if(!block.variables.every(id=>values.get(id)>EPS && finite(values.get(id))) || Math.abs(values.get(to)-s)>TOL*s)break;
       joins.push({key,from,to,angle,d,side:Math.sign(s-h),...(a && b?{twoRoots:true}:{})});
     }
-    if(lift && joins.length!==plan.length)continue;
+    if(joins.length!==steps.length) {
+      if(!global)continue;
+      // At a non-strict lift keep only an independently verified placement.
+      values.clear();multiple=false;
+    }
     if(closed) {
       if(!satisfied())continue;
       if(lift) {
@@ -2361,6 +2473,8 @@ function linkRadialBlocks(program,chords,graph,classes,lengths,order,external) {
       if(locked)for(const b of pieces)for(const id of b.variables)values.set(id,radius(id));
     }
     const variables=pieces.flatMap(b=>b.variables).sort((a,b)=>a-b);
+    const exact=global && witness(pieces,radius,edges,steps);
+    if(exact && proof==='global-sign-lock')branch=false;
     // A merely local pin cannot enter a reduction assuming global constants.
     if(locked && branch && variables.some(id=>external.has(id)))continue;
     for(const [id,value] of values)for(const n of classes.get(id))
@@ -2369,9 +2483,11 @@ function linkRadialBlocks(program,chords,graph,classes,lengths,order,external) {
     for(const b of pieces)replaced.add(b);
     program.dof-=pieces.length-Number(!locked);
     if(locked && branch)program.branch=true;
-    if(closed && locked && !fixed)program.local=true;
-    if(fixed && multiple)program.multiple=true;
-    merged.push({variables,dimension:locked?0:1,pieces,...(closed?{proof,closure:[...edges]}:{joins})});
+    if(closed && locked && !fixed && !global)program.local=true;
+    if((fixed || exact==='rational') && multiple)program.multiple=true;
+    const bound=global?{upperBound:proof==='global-sign-lock'?'one':'finite',exactWitness:!!exact,witness:exact}:{};
+    merged.push({variables,dimension:locked?0:1,pieces,...bound,
+      ...(closed?{proof,closure:[...edges]}:{joins})});
   }
   if(merged.length) {
     program.kind='chord-linked-squared-lengths';
