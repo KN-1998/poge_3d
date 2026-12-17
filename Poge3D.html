@@ -1485,7 +1485,9 @@ function evaluate(model, targets, prefer) {
       const parent = cache.get(n.parent), rels = equations(n), sources = rels.map(a => cache.get(a.base));
       const frames = sources.map(e => e.n.parent===n.parent ? e.localFrame : e.f.map(v => local(parent.f,v)));
       const length=lengths.get(n.id), fixedR=length?.fixed ?? (n.r.kind==='dim');
-      let rValue=length?.value ?? n.r.value;
+      // Only materialize an implicit radius for coordinate output, after
+      // compilation. It supplies no square or coefficient to any equation.
+      let rValue=length?.read?.() ?? length?.value ?? n.r.value;
       const basis = frames[0];
       const uncertain = !legacy && sources.some(e => e.n.parent===n.parent ? !e.axisFixed : !e.oriented || !parent.oriented);
       const axis=program?.signed.get(n.id), stage=spheres && program.plan.find(step=>step.id===axis.axis);
@@ -1558,10 +1560,12 @@ function evaluate(model, targets, prefer) {
   // angle targets. A stale compilation must never commit an invalid model.
   for(const {points,value} of model.distances??[]) {
     const actual=norm(sub(...points.map(id=>cache.get(id).p)));
+    if(Math.abs(actual-value)<=TOL*Math.max(1,value))continue;
     const unresolved=compiled.couplings.some(r=>r.points && angleKey(r.points)===angleKey(points));
     const general=!points.every(id=>id && nodes.get(id).parent===nodes.get(points[0]).parent);
-    assert(Math.abs(actual-value)<=TOL*Math.max(1,value),general&&!unresolved?'E-CONFLICT':'E-SOLVE',
-      {reason:unresolved?'unreduced-endpoint-distance-block':general?'inconsistent-endpoint-distance':'distance-equation-residual',related:points,required:value,available:actual});
+    const implicit=general && pathBetween(id=>nodes.get(id),points).some(t=>lengths.get(t.id)?.read);
+    assert(false,general&&!unresolved&&!implicit?'E-CONFLICT':'E-SOLVE',
+      {reason:implicit?'implicit-radial-readout':unresolved?'unreduced-endpoint-distance-block':general?'inconsistent-endpoint-distance':'distance-equation-residual',related:points,required:value,available:actual});
   }
   for(const group of model.equalAngles??[]) {
     const cosine=t=>t.sign*dot(...t.lines.map(id=>cache.get(id).f[2]));
@@ -1779,15 +1783,19 @@ const qDiv = (a,b) => {assert(b[0]!==0n,'E-INTERNAL',{reason:'zero-algebraic-piv
 const qText = a => a[1]===1n ? String(a[0]) : `${a[0]}/${a[1]}`;
 // sqrt(n/d) is rational iff n*d is a square. Long division consumes
 // one base-4 digit per bit; no root search or tolerance.
-function qRoot(q) {
-  if(!q)return null;
-  const [n,d]=q;let r=0n, rest=0n;
-  for(const digit of (n*d).toString(4)) {
+function integerRoot(n) {
+  let r=0n,rest=0n;
+  for(const digit of n.toString(4)) {
     rest=4n*rest+BigInt(digit);r*=2n;
     const step=2n*r+1n;
     if(rest>=step){rest-=step;r++;}
   }
-  return rest?null:rational(r,d);
+  return r;
+}
+function qRoot(q) {
+  if(!q)return null;
+  const [n,d]=q,r=integerRoot(n*d);
+  return r*r===n*d?rational(r,d):null;
 }
 // Two irrational factors can cancel in an equal-angle ratio even
 // when neither product alone is rational.
@@ -2289,7 +2297,7 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
       arc(id,'R'+qText(e.value),e.a===id?e.b:e.a);
     for(const e of edges)for(const id of [e.a,e.b])if(functional(e,id)) {
       const sign=(e.difference??0)*(id===e.a?1:-1);
-      arc(id,[cosine(e.angle),e.d,sign].join(':'),id===e.a?e.b:e.a);
+      arc(id,[exactCos(e.angle)?cosine(e.angle):'angle'+e.angle,e.d,sign].join(':'),id===e.a?e.b:e.a);
     }
     let changed=false;
     for(const [x,y] of pending) {
@@ -2678,9 +2686,210 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
     for(const e of checks)if(!holds(e))return null;
     return bounds.size?'analytic-tree':'rational';
   }
+  // A cut is a statement about the input graph, not the rendered radii.
+  // Restore original right-angle rows; a synthetic pair row is not a chord.
+  function cutProof(pieces,edges,free) {
+    for(const e of edges)if(!functional(e,e.a) || !functional(e,e.b) || (!e.angle && !e.difference))return;
+    const group=pieces.map(b=>charts.get(b.variables[0])),rows=new Set(edges);
+    for(const chart of group)for(const id of chart.values.keys())for(const e of graph.get(id)) {
+      if(e.d===undefined)return;
+      rows.add(e);
+    }
+    const eq=radialQuotient(group,edges)??components(),labels=new Map();
+    for(const c of group)for(const id of c.values.keys()) {
+      const rep=eq.find(id);labels.set(rep,Math.min(labels.get(rep)??id,id));
+    }
+    const label=id=>labels.get(eq.find(id)),input=[];
+    for(const {a,b,d,angle,difference} of rows) {
+      let u=label(a),v=label(b);
+      if(difference?difference>0:u>v)[u,v]=[v,u]; // oriented differences: smaller radius first
+      const k=angle===PI/2?0n:exactFactor(angle)?cosineFactor(angle)[0]:null;
+      input.push({u,v,angle,d,value:qSquare(d),
+        factor:k===null?chordFactorBounds(angle):[k,k,1n]});
+    }
+    const driver=free && handleOf(pieces[0].variables);
+    const cut=monotoneCut(input.sort((a,b)=>a.u-b.u || a.v-b.v || a.angle-b.angle || a.d-b.d),free && label(driver));
+    if(cut===false)assert(false,'E-CONFLICT',{reason:'empty-monotone-radial-cut',related:pieces.flatMap(b=>b.variables)});
+    if(!cut)return;
+    if(!free)return id=>cut(label(id));
+    // A free drawing preference is not an extra pin. Change it only when
+    // even the outer projection excludes it, never during an exact move.
+    const seed=square(lengths.get(driver).value);
+    if(!less(seed,cut.low) && !less(cut.high,seed))return;
+    if(driver===required)assert(false,'E-CONFLICT',{reason:'radial-driver-outside-positive-interval',
+      related:pieces.flatMap(b=>b.variables),required:number(seed),range:[number(cut.low),number(cut.high)]});
+    const chart=charts.get(driver),{sign,offset}=chart.values.get(driver),t=signed(sign,minus(cut.middle,offset));
+    for(const [id,row] of chart.values)free.set(id,Math.sqrt(number(image(row,t))));
+  }
   const remaining=chords.filter(e=>!covered.has(e.key));
-  if(remaining.length)linkRadialBlocks(program,remaining,graph,classes,lengths,order,external,functional,witness);
+  if(remaining.length)linkRadialBlocks(program,remaining,graph,classes,lengths,order,external,functional,witness,cutProof);
   lengths.radial=program; return program;
+}
+
+// Enclose 4 cos² with a fixed polynomial, not a rounded cosine. The
+// degree-64 remainder, Horner truncations and declared-angle convention
+// are bounded separately in the monotone-cut proof.
+function chordFactorBounds(angle) {
+  const p=10n**48n,pi=3141592653589793238462643383279502884197169399375n,t=angleTicks(angle);
+  const [n,d]=t===undefined?rational(angle):[BigInt(t)*pi,BigInt(HALF_TURN)*p];
+  let c=p;
+  for(let i=64n;i;i-=2n)c=p-c*n*n/(d*d*i*(i-1n));
+  const k=4n*c*c/p,margin=1024n;
+  return [k<margin?0n:k-margin,k+margin>4n*p?4n*p:k+margin,p];
+}
+
+// Squared readings on a decimal lattice. D and EPS² are exact; only
+// message endpoints round. Each edge is invertible on its certified domain.
+function monotoneCut(rows,driver) {
+  const digits=60n,unit=10n**digits,scaled=([n,d])=>unit%d?null:n*(unit/d),floor=scaled(qSquare(EPS));
+  const nodes=new Map(),tree=[],extra=new Map(),seen=new Set(),pool=new Map();
+  function vertex(id,d) {
+    if(!nodes.has(id))nodes.set(id,{links:[],cap:d,min:floor,safe:floor});
+    const v=nodes.get(id);if(d<v.cap)v.cap=d;return v;
+  }
+  // Equal input functions cannot disagree at their common output, even
+  // when each individual return has a zero. Compare sorted labels once.
+  let last;
+  for(const row of rows) {
+    if(last && last.u===row.u && last.v===row.v && last.angle===row.angle) {
+      if(last.d!==row.d)return false;
+      continue;
+    }
+    last=row;
+    const d=scaled(row.value);if(d===null)return;
+    const shift=!row.angle,acute=!shift && row.angle<PI/2;
+    const a=vertex(row.u,d),b=vertex(row.v,shift?4n*d:d),e={a,b,d,shift,acute,row};
+    // On r,s <= d an acute chord exchanges [K D,D]. A directed
+    // difference maps [0,d] onto [d,2d] in unsquared radii.
+    if(acute || shift) {
+      const [l,h,p]=shift?[1n,1n,1n]:row.factor;
+      if(l>p)return false;
+      if(h>p)return;
+      const low=l*d/p,high=(h*d+p-1n)/p;
+      for(const v of shift?[b]:[a,b]) {
+        if(low>v.min)v.min=low;
+        if(high>v.safe)v.safe=high;
+      }
+    }
+    a.links.push(e);b.links.push(e);
+  }
+  const root=nodes.get(driver)??nodes.values().next().value,order=[root];root.even=true;root.word={id:0};
+  // Pull both terminal actions back to the edge chart. Different cuts
+  // can be the same affine row on two common path prefixes.
+  function close(e,u,v,{chart,sign,offset}) {
+    if(u.chart===chart) {
+      offset=qAdd(offset,sign===1?u.offset:qNeg(u.offset));sign*=u.sign;u=u.prev;
+    }
+    if(v.chart===chart) {
+      offset=qAdd(offset,qNeg(v.offset));if(v.sign<0)offset=qNeg(offset);
+      sign*=v.sign;v=v.prev;
+    }
+    // z(v) = sign*z(u) + offset. Inverting changes offset by -sign.
+    if(u===v && sign===1)return !offset[0];
+    if(u.id>v.id && sign===1)offset=qNeg(offset);
+    const key=chart+'|'+angleKey([u.id,v.id])+'|'+sign;
+    if(extra.has(key))return !qAdd(extra.get(key).offset,qNeg(offset))[0];
+    extra.set(key,{e,offset});return true;
+  }
+  // A path word is valid on the whole projected interval, not just a germ.
+  for(const a of order)for(const e of a.links)if(!seen.has(e)) {
+    seen.add(e);
+    const b=e.a===a?e.b:e.a,side=e.shift?(a===e.a?[-1,1]:[1,-1]):[1,1];
+    if(b.word) {
+      if(!close(e,a.word,b.word,radialAction(e.row,side)))return false;
+      continue;
+    }
+    b.word=radialStep(pool,a.word,e.row,side);b.even=e.shift===a.even;
+    order.push(b);tree.push({a,b,e});
+  }
+  if(order.length!==nodes.size)return;
+  const cuts=[...extra.values()].map(r=>r.e).filter(({a,b,shift})=>(a.even===b.even)!==shift);
+  function image({a,d,shift,acute,row},from,x,up) {
+    if(shift) {
+      const plus=from===a;
+      if(!plus && x<=d)return 0n;
+      const z=4n*x*d,s=integerRoot(z),delta=s+BigInt(up===plus && s*s!==z);
+      return x+d+(plus?delta:-delta);
+    }
+    const [lo,hi,p]=row.factor,k=up===acute?hi:lo;
+    if(x>d)x=d;
+    if(acute && p*x<=k*d)return d;
+    if(!k)return d-x;
+    const h=2n*p*(d-x)+k*x,z=k*x*(4n*p*(d-x)+k*x),s=integerRoot(z);
+    const delta=s+BigInt(up===acute && s*s!==z);
+    return (h+(acute?delta:-delta)+(up?2n*p-1n:0n))/(2n*p);
+  }
+  // Inward messages prove every point extends. Outward messages contain
+  // every solution. Intersections include all pendants, even off the cycle.
+  function project(inner) {
+    for(const v of order){v.lo=inner?v.safe:v.min;v.hi=v.cap;if(v.hi<v.lo)return false;}
+    for(let i=tree.length-1;i>=0;i--) {
+      const {a,b,e}=tree[i],lo=image(e,b,e.shift?b.lo:b.hi,inner),hi=image(e,b,e.shift?b.hi:b.lo,!inner);
+      if(lo>a.lo)a.lo=lo;
+      if(hi<a.hi)a.hi=hi;
+      if(a.lo>a.hi)return false;
+    }
+    return true;
+  }
+  if(driver!==undefined) {
+    if(extra.size)return;
+    if(!project(false))return false;
+    const low=rational(root.lo,unit),high=rational(root.hi,unit);
+    if(project(true) && root.lo<root.hi)return {low,high,middle:rational(root.lo+root.hi,2n*unit)};
+    return;
+  }
+  if(!cuts.length)return;
+  // Compare two oppositely ordered functions, b and F(a). An inward
+  // test uses their worst separation; an outward test their best.
+  function trace(x,lowerEven,path=tree) {
+    root.x=x;
+    for(const {a,b,e} of path)b.x=image(e,a,a.x,b.even!==lowerEven);
+  }
+  function fits(e,left,inner) {
+    const {a,b}=e,below=b.even===left,y=image(e,a,a.x,below!==inner);
+    return below?b.x<=y:b.x>=y;
+  }
+  function signs(inner) {
+    trace(root.lo,!inner);if(!cuts.every(e=>fits(e,true,inner)))return false;
+    trace(root.hi,inner);return cuts.every(e=>fits(e,false,inner));
+  }
+  if(extra.size!==1 || !project(true) || !signs(true)) {
+    if(!project(false) || !signs(false))return false;
+    return;
+  }
+  // Existence and uniqueness are settled. A request for a coordinate is
+  // the only consumer of the order oracle; never feed its digits back.
+  let output;
+  return id=>{
+    if(!output) {
+      const needed=new Set([cuts[0].a,cuts[0].b]);
+      for(let i=tree.length-1;i>=0;i--)if(needed.has(tree[i].b))needed.add(tree[i].a);
+      const path=tree.filter(({b})=>needed.has(b));
+      const compare=x=>{trace(x,false,path);return fits(cuts[0],true,true);};
+      const x=displayReading(root.lo,root.hi,compare),next=x+1n+(x>>55n);
+      const check=ok=>assert(ok,'E-SOLVE',{reason:'implicit-radial-readout',radialCardinality:'one'});
+      trace(next<root.hi?next:root.hi,true);check(fits(cuts[0],false,true));
+      trace(x,true);for(const v of order)v.left=v.x;
+      trace(next<root.hi?next:root.hi,false);output=new Map();
+      for(const [key,v] of nodes) {
+        const [lo,hi]=v.even?[v.left,v.x]:[v.x,v.left];
+        check(lo>0n && hi>=lo && (hi-lo)*10000000000n<=lo);
+        const r=Math.sqrt(Number(`${(lo+hi)/2n}e-${digits}`));
+        check(finite(r) && r>=EPS);output.set(key,r);
+      }
+    }
+    return output.get(id);
+  };
+}
+
+// Coordinate conversion only: emit a binary fixed-point prefix from order
+// comparisons. No pose, residual tolerance or trial geometry is involved.
+function displayReading(lo,hi,atMost) {
+  let x=lo;
+  for(let bit=1n<<BigInt(hi.toString(2).length-1);bit && (bit<<64n)>=x;bit>>=1n) {
+    const y=x+bit;if(y<=hi && atMost(y))x=y;
+  }
+  return x;
 }
 
 function radialSides(r,s,angle) {
@@ -2727,7 +2936,7 @@ function radialSignLock(edges,parts,radius,functional) {
 // A strict chord acts by z' = sign*z + offset in a scalar chart. For an
 // oblique chord z=acos(r sin(angle)/d), z'=x*(angle-y*z). Compare exact
 // angle labels, never computed phases, sines or rounded block offsets.
-function radialStep(pool,prev,{angle,d,value},[x,y]) {
+function radialAction({angle,d,value},[x,y]) {
   let chart,offset,sign=-x*y;
   if(pole(angle)) {chart=1;offset=rational(y*d);}
   else if(angle===PI/2) {chart=2;offset=value;}
@@ -2736,6 +2945,10 @@ function radialStep(pool,prev,{angle,d,value},[x,y]) {
     chart=d+':'+(t===undefined?'raw:'+angle:Math.min(t,HALF_TURN-t));
     offset=rational(x*(t??1));
   }
+  return {chart,offset,sign};
+}
+function radialStep(pool,prev,edge,side) {
+  let {chart,offset,sign}=radialAction(edge,side);
   if(prev.chart===chart) {
     offset=qAdd(offset,sign===1?prev.offset:qNeg(prev.offset));
     sign*=prev.sign;prev=prev.prev;
@@ -2801,7 +3014,7 @@ function radialPathProof(edges,graph,radius) {
 // Contracted blocks expose one signed-affine parameter each. In a rooted
 // tree a strict chord lifts it analytically, not by searching assemblies.
 // Keep each whole substitution local until every positive interval checks.
-function linkRadialBlocks(program,chords,graph,classes,lengths,order,external,functional,witness) {
+function linkRadialBlocks(program,chords,graph,classes,lengths,order,external,functional,witness,cutProof) {
   const parts=new Map(), links=new Map(), anchors=new Map();
   for(const block of program.blocks) {
     links.set(block,[]);
@@ -2829,7 +3042,9 @@ function linkRadialBlocks(program,chords,graph,classes,lengths,order,external,fu
     }
     const values=new Map(), joins=[], radius=id=>values.get(id)??lengths.get(id).value;
     const closed=edges.size!==plan.length;
+    const variables=pieces.flatMap(b=>b.variables).sort((a,b)=>a-b),coupled=variables.some(id=>external.has(id));
     let proof=fixed?'finite-propagation':closed?radialSignLock(edges,parts,radius,functional):null;
+    if(!proof && !coupled)cutProof(pieces,edges,values);
     const global=proof==='global-sign-lock' || proof==='finite-sign-lock';
     let locked=!!proof;
     const satisfied=()=>[...edges].every(({a,b,d,angle})=>Math.abs(Math.hypot(radius(a)-radius(b)*cosine(angle),
@@ -2887,29 +3102,30 @@ function linkRadialBlocks(program,chords,graph,classes,lengths,order,external,fu
       // At a non-strict lift keep only an independently verified placement.
       values.clear();multiple=false;
     }
+    const cut=proof==='global-sign-lock'?cutProof(pieces,edges):null;
+    const placed=closed && satisfied(),exact=global && placed?witness(pieces,radius,edges,steps):null;
+    const implicit=cut && !exact && !coupled;
     if(closed) {
-      if(!satisfied())continue;
+      if(!implicit && !placed)continue;
       if(lift) {
         const path=radialPathProof(edges,graph,radius);
         if(!path || (fixed && path!=='local-path-identity'))continue;
         if(!fixed){proof=path;locked=path==='local-power-lock';}
       }
-      if(locked)for(const b of pieces)for(const id of b.variables)values.set(id,radius(id));
+      if(locked)for(const id of variables)values.set(id,implicit?undefined:radius(id));
     }
-    const variables=pieces.flatMap(b=>b.variables).sort((a,b)=>a-b);
-    const exact=global && witness(pieces,radius,edges,steps);
-    if(exact && proof==='global-sign-lock')branch=false;
+    if((exact || implicit) && proof==='global-sign-lock')branch=false;
     // A merely local pin cannot enter a reduction assuming global constants.
-    if(locked && branch && variables.some(id=>external.has(id)))continue;
+    if(locked && branch && coupled)continue;
     for(const [id,value] of values)for(const n of classes.get(id))
-      lengths.set(n.id,{...lengths.get(n.id),fixed:locked,value});
+      lengths.set(n.id,{...lengths.get(n.id),fixed:locked,value,...(implicit?{read:()=>cut(id)}:{})});
     for(const e of edges)program.covered.add(e.key);
     for(const b of pieces)replaced.add(b);
     program.dof-=pieces.length-Number(!locked);
     if(locked && branch)program.branch=true;
     if(closed && locked && !fixed && !global)program.local=true;
     if((fixed || exact==='rational') && multiple)program.multiple=true;
-    const bound=global?{upperBound:proof==='global-sign-lock'?'one':'finite',exactWitness:!!exact,witness:exact}:{};
+    const bound=global?{upperBound:proof==='global-sign-lock'?'one':'finite',exactWitness:!!exact,witness:exact,...(cut?{existenceProof:'monotone-cut'}:{})}:{};
     merged.push({variables,dimension:locked?0:1,pieces,...bound,
       ...(closed?{proof,closure:[...edges]}:{joins})});
   }
@@ -4159,6 +4375,8 @@ function frameTreeFibres(doc) {
 // predicates, NOT extra equations. A 3D hull on V points has <=2V-4 facets;
 // attaining this bound with fixed triangles proves Cauchy rigidity locally.
 function convexMetricBranch(doc,compiled,solved) {
+  // This certificate reads numerical lengths; never promote implicit digits.
+  if(compiled.radial?.blocks.some(b=>b.existenceProof && !b.exactWitness))return null;
   const adj=new Map(doc.nodes.map(n=>[n.id,new Set()]));let edges=0;
   const connect=(a,b)=>{if(!adj.get(a).has(b)){adj.get(a).add(b);adj.get(b).add(a);edges++;}};
   // Use proved radial fixity, not dimension syntax or the witness length.

@@ -235,9 +235,10 @@ test('[algebra/path-sum] unequal offsets close exactly; a decimal near miss does
     for(let i=0;i<3;i++)f.ok('dim.setAngle',l[i],l[i+1],sign<0?Math.PI:0);
     const ds=sign<0?[7,9,11,9]:[1,1,1,3];
     for(let i=3;i>0;i--)dist(f,l[i],l[(i+1)%4],ds[i]);
-    if(delta && sign>0){f.reject('E-SOLVE','dim.setSibDist',l[0][1],l[1][1],ds[0]+delta);continue;}
-    dist(f,l[0],l[1],ds[0]+delta);
-    if(delta){assert.equal(radius(f),null);continue;}
+    // Opposite rays force the alternating sum to vanish exactly. Same-ray
+    // differences have no certified orientation in this component.
+    if(delta){f.reject(sign<0?'E-CONFLICT':'E-SOLVE','dim.setSibDist',l[0][1],l[1][1],ds[0]+delta);continue;}
+    dist(f,l[0],l[1],ds[0]);
     assert.equal(radius(f),1);
     f.ok('edit.move',[l[1][1]],[sign*4.25,0,0],{scope:'follow'});
     const {lengths}=geometry(f.api);rs.forEach((r,i)=>near(lengths.get(i+1),r+.25*(i%2?1:sign)));
@@ -1010,5 +1011,120 @@ test('[radial/secants] a symbolic chain extends a witness, never repairs an appr
     f.ok('dim.setAngle',t,u,Math.PI*.39);dist(f,t,u,64);
     assert.equal(block().upperBound,'one');assert.equal(block().exactWitness,last===125);
     assert.equal(block().witness,last===125?'analytic-tree':null);
+  }
+});
+
+// No root is supplied to the model. The cubic below is an independent
+// oracle for this instance, not part of the production decision procedure.
+function implicitStar(angle=2*Math.PI/3,seed=6,extra=[]) {
+  const f=fixture(),[a,b,c,...rest]=star(f,[[-seed/2,-seed/2,seed/Math.SQRT2],[1,0,0],[0,2,0],...extra],{lengths:false});
+  for(const x of [b,c])f.ok('dim.setAngle',a,x,angle);
+  right(f,b,c);return {f,a,b,c,rest};
+}
+test('[radial/cut] an irreducible cubic is defined and redrawn independently of the seed, edit order and history',()=>{
+  for(const seed of [2,6]) {
+    const {f,a,b,c}=implicitStar(undefined,seed),inputs=authored(f),rows=[[a,b,7],[a,c,8],[b,c,3]];
+    for(const row of seed===2?rows.reverse():rows)dist(f,...row);
+    const check=()=>{
+      const [r]=radii(f),x=r*r;
+      assert.ok(x>39 && x<40);near(((4*x-1010)*x+79937)*x,1827904);
+      const {radial,residuals}=f.ok('model.normalForm'),[block]=radial.blocks;
+      assert.equal(block.upperBound,'one');assert.equal(block.existenceProof,'monotone-cut');
+      assert.equal(block.exactWitness,false);assert.equal(block.witness,null);
+      assert.equal(residuals.filter(r=>r.kind==='angle-product').length,2);
+      assert.equal(radius(f),0);assert.notEqual(f.ok('model.definition').solution.uniqueness,'unique');
+      assert.deepEqual(authored(f),inputs);
+    };
+    check();dist(f,b,c,4);assert.ok(radii(f)[0]<6.28);f.ok('history.undo');check();
+    f.ok('file.open',f.ok('file.save'));check();
+  }
+});
+test('[radial/cut] both excluded endpoints and an impossible pendant are exact conflicts, not readout failures',()=>{
+  const {f,a,b,c,rest:[p]}=implicitStar(undefined,6,[[0,1,0]]);
+  dist(f,a,b,7);dist(f,a,c,8);
+  const empty=(x,y,d)=>assert.equal(f.reject('E-CONFLICT','dim.setSibDist',x[1],y[1],d).params.reason,'empty-monotone-radial-cut');
+  // At a=7 the other reading h solves h²+7h=15, hence h>1.5.
+  // At a=0 the largest hypot is sqrt(113)<11. Both pass the ordinary triangle test.
+  empty(b,c,1.5);empty(b,c,11);dist(f,b,c,3);
+  f.ok('dim.setAngle',a,p,2*Math.PI/3);empty(a,p,6);dist(f,a,p,6.5);
+  assert.equal(radius(f),0);assert.ok(radii(f)[3]>0);
+});
+test('[radial/cut] congruent returns share a root, a different target cannot be accepted separately',()=>{
+  const {f,a,b,c,rest:[h,k,r,s,t]}=implicitStar(undefined,6,[[1,0,0],[0,2,0],[1,0,0],[0,1,0],[1,0,0]]);
+  for(const x of [h,k])f.ok('dim.setAngle',a,x,2*Math.PI/3);
+  for(const pair of [[h,k],[c,r],[r,s],[s,t],[t,c]])right(f,...pair);
+  for(const row of [[a,b,7],[a,c,8],[b,c,3],[a,h,7],[a,k,8]])dist(f,...row);
+  f.reject('E-CONFLICT','dim.setSibDist',h[1],k[1],3.0000000001);
+  // 10²-22²+20²-4²=0: an extra, non-duplicate return is an identity.
+  for(const row of [[h,k,3],[c,r,10],[r,s,22],[s,t,20],[t,c,4]])dist(f,...row);
+  assert.equal(f.ok('model.normalForm').radial.blocks[0].existenceProof,'monotone-cut');
+  const [,x,y,u,v]=radii(f);near(x,u);near(y,v);assert.equal(radius(f),0);
+});
+test('[radial/cut] arbitrary radian and degree labels are enclosed, not snapped to a tabulated angle',()=>{
+  for(const angle of [1.93,111*Math.PI/180,3*Math.PI/4]) {
+    const {f,a,b,c}=implicitStar(angle);dist(f,a,b,7);dist(f,a,c,8);dist(f,b,c,3);
+    const [x,y,z]=radii(f);
+    near(x*x+y*y-2*x*y*Math.cos(angle),49);near(x*x+z*z-2*x*z*Math.cos(angle),64);
+    near(y*y+z*z,9);assert.equal(f.ok('model.normalForm').radial.blocks[0].existenceProof,'monotone-cut');
+  }
+});
+test('[radial/cut] odd cycles without right angles use the same projection, not a triangle formula',()=>{
+  for(const n of [5,9]) {
+    const f=fixture(),target=Array.from({length:n},(_,i)=>5+i/4);
+    const lines=star(f,target.map((x,i)=>(i===n-1?[-.5,-Math.sqrt(.75),0]:i%2?[-.5,Math.sqrt(.75),0]:[1,0,0])
+      .map(t=>t*(x+.01))),{lengths:false});
+    for(const [i,a] of lines.entries())f.ok('dim.setAngle',a,lines[(i+1)%n],2*Math.PI/3);
+    for(const [i,x] of target.entries()) {
+      const j=(i+1)%n,y=target[j];dist(f,lines[i],lines[j],Math.sqrt(x*x+y*y+x*y));
+    }
+    radii(f).forEach((x,i)=>near(x,target[i]));assert.equal(radius(f),0);
+  }
+});
+test('[radial/cut] different returns reduce to the same affine row on path prefixes',()=>{
+  const {f,a,b,c,rest:[p,q]}=implicitStar(undefined,6,[[0,8,0],[4,0,0]]);
+  for(const pair of [[b,p],[c,q],[p,q]])right(f,...pair);
+  for(const row of [[a,b,7],[a,c,8],[b,c,3],[b,p,13],[c,q,18]])dist(f,...row);
+  // p²=169-b² and q²=324-c². Both returns say b²+c²=9.
+  f.reject('E-CONFLICT','dim.setSibDist',p[1],q[1],22.0000000001);
+  dist(f,p,q,22);
+  assert.equal(f.ok('model.normalForm').radial.blocks[0].existenceProof,'monotone-cut');
+  assert.equal(radius(f),0);near(radii(f)[0],6.283745627145389);
+});
+test('[radial/cut] two-sided caps certify a decreasing acute branch, not the drawn side',()=>{
+  for(const degrees of [50,60,70,80]) {
+    const f=fixture(),[a,b,c]=star(f,[[-3,-3,4],[1,0,0],[0,2,0]],{lengths:false});
+    for(const x of [b,c])f.ok('dim.setAngle',a,x,2*Math.PI/3);
+    f.ok('dim.setAngle',b,c,degrees*Math.PI/180);dist(f,a,b,7);dist(f,a,c,8);
+    if(degrees<=60) {
+      f.reject('E-CONFLICT','dim.setSibDist',b[1],c[1],8.5);continue;
+    }
+    dist(f,b,c,8.5);assert.equal(radius(f),0);
+    const [,r,s]=radii(f),low=17*Math.cos(degrees*Math.PI/180);
+    assert.ok(r>=low && r<=7 && s>=low && s<=8);
+    assert.equal(f.ok('model.normalForm').radial.blocks[0].existenceProof,'monotone-cut');
+  }
+});
+test('[radial/cut] a directed difference preserves order in both tree directions',()=>{
+  for(const reverse of [false,true]) {
+    const f=fixture(),pts=[[-3,-3,4],[1,0,0],[0,2,0],[11,0,0]];
+    const lines=star(f,reverse?pts.reverse():pts,{lengths:false});
+    const [a,b,c,p]=reverse?lines.reverse():lines;
+    for(const x of [b,c])f.ok('dim.setAngle',a,x,2*Math.PI/3);
+    right(f,b,c);f.ok('rel.parallel',p,b,'same');const inputs=authored(f);
+    for(const row of [[a,b,7],[a,c,8],[b,c,3],[b,p,8]])dist(f,...row);
+    const rs=radii(f),[,x,,y]=reverse?rs.reverse():rs;
+    near(y-x,8);assert.equal(radius(f),0);assert.deepEqual(authored(f),inputs);
+    assert.equal(f.ok('model.normalForm').radial.blocks[0].existenceProof,'monotone-cut');
+  }
+});
+test('[radial/cut] re-rooting a star through its mother and changing units preserves the same solution',()=>{
+  for(const k of [.001,1e5]) {
+    const f=fixture(),a=f.ok('draw.start',[0,0,5*k]),b=f.ok('draw.extend',a,[k,0,6*k]),c=f.ok('draw.extend',a,[0,k,6*k]);
+    for(const u of [b,c])f.ok('dim.setAngle',[O,a],[a,u],2*Math.PI/3);
+    right(f,[a,b],[a,c]);const inputs=authored(f);
+    for(const [x,y,d] of [[O,b,7],[O,c,8],[b,c,3]])f.ok('dim.setDistance',x,y,d*k);
+    const [x,y,z]=radii(f).map(v=>v/k);
+    near(x,6.283745627145389);near(y,1.261070028436318);near(z,2.7220768511156375);
+    assert.equal(radius(f),0);assert.deepEqual(authored(f),inputs);
   }
 });

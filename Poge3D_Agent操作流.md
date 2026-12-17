@@ -176,6 +176,7 @@ return await page.evaluate(() => window.Poge3D.agent.inspect());
 - `affine`：以 `Gᵢⱼ = boneᵢ · boneⱼ` 为共同坐标，长度、等长、任意端点距离及可线性化夹角合并到精确有理行最简式。只在**相同线标签及有限系数的同一仿射行空间**内唯一；不承诺换标签、所有三角恒等式或一般非线性几何等价。
 - `residuals`：未线性化的角度乘积、等角乘积、移动母架零位角。空数组也不等于已完成几何实现：Gram 半正定、秩≤3、正长度及定向/分支条件仍在 `realization` 中。
 - `radial`：直角距离图、等长固定角距离形成的平方长度块。`blocks[].dimension` 只数该径向块；不能与 `affine.rank` 拼凑成结构 DOF。
+- `radial.blocks[]` 的 `upperBound:"one"` 只证至多一个径向解；另有 `existenceProof:"monotone-cut"` 才表示切口已证存在，即使 `exactWitness:false`。不要把隐式读数回填为长度或据此推断整体唯一。`empty-monotone-radial-cut` 表示已证冲突，`implicit-radial-readout` 表示坐标读数未通过核验。
 - `complete:false`：有理消元不是任意闭环求解器。浮点容差下相容不等于所有有限有理系数精确相等；`affine.inconsistent` 本身不替代生产可行性判定。
 
 径向块按整个连通图归约 `xᵢ=±t+cᵢ`，不枚举树、环长或姿态组合。拖动可由任一成员驱动；不满足正长度区间的指定径向目标明确拒绝。联动失败不再做 24 次二分试探提交。屏幕投影的既有采样/细化另属交互取点，仍保留。
