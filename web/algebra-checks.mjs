@@ -1042,13 +1042,169 @@ test('[radial/cut] an irreducible cubic is defined and redrawn independently of 
 test('[radial/cut] both excluded endpoints and an impossible pendant are exact conflicts, not readout failures',()=>{
   const {f,a,b,c,rest:[p]}=implicitStar(undefined,6,[[0,1,0]]);
   dist(f,a,b,7);dist(f,a,c,8);
-  const empty=(x,y,d)=>assert.equal(f.reject('E-CONFLICT','dim.setSibDist',x[1],y[1],d).params.reason,'empty-monotone-radial-cut');
+  const empty=(x,y,d,reason='empty-monotone-radial-cut')=>
+    assert.equal(f.reject('E-CONFLICT','dim.setSibDist',x[1],y[1],d).params.reason,reason);
   // At a=7 the other reading h solves h²+7h=15, hence h>1.5.
   // At a=0 the largest hypot is sqrt(113)<11. Both pass the ordinary triangle test.
-  empty(b,c,1.5);empty(b,c,11);dist(f,b,c,3);
+  empty(b,c,1.5);empty(b,c,11,'empty-radial-projection');dist(f,b,c,3);
   f.ok('dim.setAngle',a,p,2*Math.PI/3);empty(a,p,6);dist(f,a,p,6.5);
   assert.equal(radius(f),0);assert.ok(radii(f)[3]>0);
 });
+function radialProjection(order,directions,initial) {
+  const f=fixture(),rays=star(f,order.map(i=>directions[i].map(x=>x*initial[i])),{lengths:false});
+  const lines=Array.from({length:order.length},(_,i)=>rays[order.indexOf(i)]);
+  const check=squares=>{
+    const readings=f.api.snapshot().points;
+    lines.forEach((line,i)=>{
+      const r=readings.find(p=>p.ref.path.at(-1)===line[1].path.at(-1)).params.r.value;
+      near(r*r,squares[i],`squared radius at ${line[1].path.at(-1)}`);
+    });
+  };
+  return {f,lines,check};
+}
+
+test('[radial/projection] an exact contact locks two different chords; an inward edit retains motion',()=>{
+  const h=Math.sqrt(3)/2;
+  for(const [order,initial] of [[[0,1,2,3],[3.4,1.4,1.94,1.5]],[[3,2,1,0],[3.39,2,1.91,1.7]]]) {
+    const {f,lines:[a,b,c,d],check}=radialProjection(order,[[1,0,0],[.5,0,h],[0,1,0],[0,h,.5]],initial);
+    f.ok('dim.setAngle',a,b,Math.PI/3);right(f,a,c);f.ok('dim.setAngle',c,d,Math.PI/6);
+    dist(f,a,b,3);dist(f,c,d,1);
+    const inputs=authored(f);
+    dist(f,a,c,4);check([12,3,4,3]);assert.equal(radius(f),0);
+    const locked=f.ok('model.normalForm').radial.blocks;
+    assert.ok(locked.some(b=>b.proof==='radial-projection-contact'));
+    assert.deepEqual(authored(f),inputs);
+    f.ok('file.open',f.ok('file.save'));check([12,3,4,3]);
+    const error=f.reject('E-CONFLICT','dim.setSibDist',a[1],c[1],4.01);
+    assert.equal(error.params.reason,'empty-radial-projection');
+    dist(f,a,c,3.9);assert.equal(radius(f),1);
+    f.ok('history.undo');check([12,3,4,3]);assert.equal(radius(f),0);
+  }
+});
+
+test('[radial/projection] two opposite chart sums force equality even when no individual radius bound is tight',()=>{
+  const h=Math.sqrt(3)/2;
+  for(const order of [[0,1,2,3],[3,0,2,1]]) {
+    const {f,lines:[a,b,c,d],check}=radialProjection(order,[[1,0,0],[.5,h,0],[0,0,1],[.75,-h/2,.5]],[2.8,3.1,3.8,4.1]);
+    right(f,a,c);right(f,b,d);
+    f.ok('dim.setAngle',a,b,Math.PI/3);f.ok('dim.setAngle',c,d,Math.PI/3);
+    dist(f,a,c,5);dist(f,b,d,5);dist(f,a,b,3);
+    const inputs=authored(f);
+    // x_A+x_B <= 18 and x_C+x_D <= 32. The two right rows fix their sum at 50.
+    dist(f,c,d,4);check([9,9,16,16]);assert.equal(radius(f),0);
+    assert.deepEqual(authored(f),inputs);
+    const error=f.reject('E-CONFLICT','dim.setSibDist',c[1],d[1],3.99);
+    assert.equal(error.params.reason,'empty-radial-projection');
+    assert.ok(error.params.budget.startsWith('-'));
+    f.ok('dim.removeSibDist',c[1],d[1]);assert.equal(radius(f),1);
+  }
+});
+test('[radial/projection] opposing square differences expose both contacts without individual caps',()=>{
+  const c=Math.sqrt(3)/2;
+  const directions=[[1,0,0],[c,.5,0],[0,1,0],[.5,c,0],[0,0,1],[0,0,1]];
+  for(const order of [[0,1,2,3,4,5],[5,3,0,4,2,1]]) {
+    const {f,lines:[a,b,c,d,e,g],check}=radialProjection(order,directions,[1.72,1.02,1.05,1.69,1.42,1.42]);
+    for(const [u,v,n] of [[a,e,2.25],[c,e,1.75],[b,g,1.75],[d,g,2.25]]) {
+      right(f,u,v);dist(f,u,v,n);
+    }
+    f.ok('dim.setAngle',a,b,Math.PI/6);f.ok('dim.setAngle',c,d,Math.PI/6);
+    dist(f,a,b,1);
+    const inputs=authored(f);
+    // (x_a-x_b)+(x_d-x_c)=4; each positive difference is at most 2.
+    dist(f,c,d,1);check([3,1,1,3,33/16,33/16]);assert.equal(radius(f),0);
+    const blocks=f.ok('model.normalForm').radial.blocks;
+    assert.ok(blocks.every(b=>b.proof==='radial-projection-contact'));
+    assert.deepEqual(authored(f),inputs);
+    const error=f.reject('E-CONFLICT','dim.setSibDist',c[1],d[1],.99);
+    assert.equal(error.params.reason,'empty-radial-projection');assert.ok(error.params.budget.startsWith('-'));
+    f.ok('dim.removeSibDist',c[1],d[1]);assert.equal(radius(f),1);
+  }
+});
+
+test('[radial/projection] a zero-weight cycle containing a strict chord bound is empty',()=>{
+  const a75=75*Math.PI/180,c=Math.cos(a75),s=Math.sin(a75);
+  const {f,lines:[a,b,u,v]}=radialProjection([0,1,2,3],[[1,0,0],[c,s,0],[0,0,1],[s*s,-s*c,c]],[2,2.8,2.24,2.85]);
+  right(f,a,u);right(f,b,v);dist(f,a,u,3);dist(f,b,v,4);
+  f.ok('dim.setAngle',a,b,a75);f.ok('dim.setAngle',u,v,a75);dist(f,a,b,3);
+  assert.equal(radius(f),1);
+  // Neither positive product can vanish: (x_a+x_b)+(x_u+x_v) > 9+16.
+  const error=f.reject('E-CONFLICT','dim.setSibDist',u[1],v[1],4);
+  assert.equal(error.params.reason,'empty-radial-projection');
+  assert.equal(error.params.budget,'0');assert.equal(error.params.strict,true);
+});
+function closeRadial(f,rows) {
+  for(const [a,b,angle] of rows) {
+    if(angle===90)right(f,a,b);else f.ok('dim.setAngle',a,b,angle*Math.PI/180);
+  }
+  for(const [a,b,,d] of rows)dist(f,a,b,d);
+}
+
+test('[radial/phase] shared charts retain motion across scales and do not persist inferred lengths',()=>{
+  const shape=[[7,0,0],[4,4,0],[3,3,0],[42,0,0],[24,24,0],[18,18,0],[0,0,2],[0,0,1.5]];
+  for(const order of [shape.map((_,i)=>i),[3,6,1,7,4,2,5,0]]) {
+    const f=fixture(),lines=star(f,order.map(i=>shape[i]),{lengths:false});
+    const [x,v,w,z,v2,w2,p,q]=shape.map((_,i)=>lines[order.indexOf(i)]);
+    const inputs=authored(f);
+    const rows=[[v,p,90,6],[v2,p,90,34],[w,q,90,4.5],[w2,q,90,25.5]];
+    const closure=[[x,v,45,5],[x,w,45,5],[z,v2,45,30],[z,w2,45,30]];
+    closeRadial(f,[...rows,...(order[0]===0?closure:closure.toReversed())]);
+    assert.equal(radius(f),1);
+    assert.ok(f.ok('model.normalForm').radial.blocks.every(b=>b.proof==='local-phase-fibre'));
+    assert.deepEqual(authored(f),inputs);
+    const saved=f.ok('file.save');f.ok('history.undo');f.ok('history.redo');
+    assert.equal(radius(f),1);assert.equal(f.ok('file.save'),saved);
+  }
+});
+
+test('[radial/phase] matching leading contact is compatible in one chart, not after changing the closing equation',()=>{
+  const s=Math.sqrt(3);
+  for(const open of [true,false]) {
+    const f=fixture(),[u,a,c,b,e,z,v]=star(f,[[0,0,1],[s,0,0],[0,s,0],[s,s,Math.sqrt(6)],
+      [-s,s,Math.sqrt(6)],[0,2/s,2*Math.sqrt(2/3)],...(open?[]:[[Math.sqrt(33)/4,0,0]])],{lengths:false});
+    const inputs=authored(f);
+    closeRadial(f,[[u,a,90,2],...(open?[[u,c,90,2]]:[[u,v,90,1.75],[v,c,90,2.25]]),
+      [a,b,60,3],[c,e,60,3],[b,z,30,2],[e,z,30,2]]);
+    assert.equal(radius(f),open?1:0);
+    if(!open)assert.ok(f.ok('model.normalForm').radial.blocks.some(b=>b.proof==='local-conic-lock'));
+    assert.deepEqual(authored(f),inputs);
+  }
+});
+
+test('[radial/phase] projected fields detect a mismatched return on a path of any length',async()=>{
+  const {readFileSync}=await import('node:fs');
+  const src=readFileSync(new URL('./engine.js',import.meta.url),'utf8');
+  const {radialPhaseBlock,radialSeam,radialContactGraph,rational,qAdd,qMul,qNeg,qText}=Function(src+
+    '\nreturn {radialPhaseBlock,radialSeam,radialContactGraph,rational,qAdd,qMul,qNeg,qText};')();
+  // A circle chart projects along rational unit vectors (a,b). All first
+  // derivatives are b at (1,0); the return has the same b, but flips a.
+  const edge=(u,v,[a,b],[c,d],h=1)=>{
+    [a,b,c,d]=[a,b,c,d].map(x=>rational(x));
+    const s=qAdd(qMul(a,c),qMul(b,d)),scale=rational(2*h);
+    return [u,v,{from:u,to:v,mix:qMul(rational(-2),s),L:qMul(scale,qAdd(a,qNeg(qMul(s,c)))),M:qMul(scale,qAdd(c,qNeg(qMul(s,a))))}];
+  };
+  const start=[.6,.8],mid=Array.from({length:8},(_,i)=>[i%2?.8:-.8,.6]);
+  const loop=back=>[start,...mid].map((from,i)=>edge(i+1,i===mid.length?1:i+2,from,mid[i]??back));
+  assert.equal(radialPhaseBlock(loop(start)),'fibre');
+  assert.equal(radialPhaseBlock(loop([-.6,.8])),'lock');
+  // Two different-radius circles share the two readings. Different
+  // fields allow a shared affine reading only with the same reversal.
+  const second=back=>[edge(1,4,start,[.8,.6],2),edge(4,2,[.8,.6],back,2)];
+  const first=[edge(1,3,start,[.8,.6]),edge(3,2,[.8,.6],start)];
+  assert.equal(radialPhaseBlock([...first,...second(start)]),undefined);
+  assert.equal(radialPhaseBlock([...first,...second([-.6,.8])]),'lock');
+  // Two positive roots (11 and 24) of the same 60-degree chord from 35
+  // project to a 120-degree chord; this seam is affine but not an alias.
+  const chord=(to,L,M)=>({from:1,to,mix:rational(1),L:rational(L),M:rational(M)});
+  const joined=radialSeam(chord(2,649,-455),chord(3,1104,455));
+  assert.deepEqual([joined.mix,joined.L,joined.M].map(qText),['1','-1104','-649']);
+  // The common pivot has two distinct profiles. A parabolic difference
+  // row between their targets is still a monic conic, not a third freedom.
+  const ids=[1,2,3],squares=new Map(ids.map((id,i)=>[id,rational([105,33,280][i]**2)]));
+  const parts=new Map(ids.map(id=>[id,{sign:1,block:{variables:[id]}}]));
+  const rows=[[1,2,93,Math.PI/3],[1,3,245,Math.PI/3],[2,3,247,0]].map(([a,b,d,angle])=>({a,b,d,angle}));
+  assert.equal(radialContactGraph(rows,parts,squares,angle=>rational(angle?1:4),true),'local-conic-lock');
+});
+
 test('[radial/cut] congruent returns share a root, a different target cannot be accepted separately',()=>{
   const {f,a,b,c,rest:[h,k,r,s,t]}=implicitStar(undefined,6,[[1,0,0],[0,2,0],[1,0,0],[0,1,0],[1,0,0]]);
   for(const x of [h,k])f.ok('dim.setAngle',a,x,2*Math.PI/3);
