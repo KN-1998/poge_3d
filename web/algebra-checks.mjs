@@ -1200,3 +1200,22 @@ test('[radial/curvature] a separating reading proves two assemblies, not conflic
     dist(f,c,d,6.85);assert.equal(radius(f),0);
   }
 });
+
+test('[radial/secant] adjacent bends cancel in sign but the return gain excludes one',()=>{
+  for(const [reverse,k] of [[false,1],[true,.25],[false,16]]) {
+    const f=fixture(),t=Math.sqrt(2),pts=[[.5,0,0],[-1.3,1.3*Math.sqrt(3),0],[0,-3.6,3.6*t],[0,.5*t,.5]];
+    const lines=star(f,(reverse?pts.reverse():pts).map(p=>p.map(x=>k*x)),{lengths:false});
+    const [a,b,c,d]=reverse?lines.reverse():lines;
+    for(const x of [a,c])f.ok('dim.setAngle',b,x,2*Math.PI/3);
+    right(f,c,d);right(f,d,a);const inputs=authored(f);
+    const rows=[[a,b,3],[b,c,8],[d,a,1]];
+    for(const [x,y,v] of reverse?rows.reverse():rows)dist(f,x,y,k*v);
+    dist(f,c,d,6.5*k);
+    const [block]=f.ok('model.normalForm').radial.blocks;
+    assert.equal(block.existenceProof,'secant-cut');assert.equal(radius(f),0);
+    const rs=radii(f).map(v=>v/k),[u,v,w,z]=reverse?rs.reverse():rs;
+    near(u*u+u*v+v*v,9);near(v*v+v*w+w*w,64);near(w*w+z*z,42.25);near(z*z+u*u,1);
+    f.reject('E-CONFLICT','dim.setSibDist',c[1],d[1],6*k);
+    assert.deepEqual(authored(f),inputs);assert.deepEqual(radii(f).map(v=>v/k),reverse?rs.reverse():rs);
+  }
+});

@@ -2864,7 +2864,41 @@ function monotoneCut(rows,driver) {
     if(!cuts.length)trace(high?lo:hi,high,path);
     return x-image(cut,a,a.x,!upper);
   }
-  let increasing=cut.b.even;
+  // Two distinct assemblies must transport the same squared difference
+  // around the cycle. Bound the exact secant gain, including its diagonal.
+  function separatedReturn() {
+    for(const left of [true,false]) {
+      trace(left?root.lo:root.hi,left);
+      for(const v of order) {
+        if(left===v.even){if(v.x>v.lo)v.lo=v.x;}
+        else if(v.x<v.hi)v.hi=v.x;
+      }
+    }
+    const flow=new Map([[cut.a,-1],[cut.b,1]]);
+    let lower=unit,upper=unit;
+    function gain(a,b,e) {
+      if(e.row.angle===PI/2)return true;
+      if(a.lo<=0n || b.lo<=0n || a.lo>a.hi || b.lo>b.hi)return false;
+      const [l,h,p]=e.shift?[4n,4n,1n]:e.row.factor;
+      function factor(u,v) {
+        const lo=integerRoot(unit*unit*l*v.lo/(4n*p*u.hi));
+        const hi=integerRoot(unit*unit*h*v.hi/(4n*p*u.lo))+1n;
+        return e.shift?[lo,hi]:e.acute?[unit-hi,unit-lo]:[unit+lo,unit+hi];
+      }
+      const [n,N]=factor(a,b),[d,D]=e.shift?[unit,unit]:factor(b,a);
+      if(n<=0n || d<=0n)return false;
+      lower=lower*n/D;upper=(upper*N+d-1n)/d;
+      return true;
+    }
+    if(!gain(cut.a,cut.b,cut))return false;
+    for(let i=tree.length-1;i>=0;i--) {
+      const {a,b,e}=tree[i],w=flow.get(b);if(!w)continue;
+      if(!(w>0?gain(b,a,e):gain(a,b,e)))return false;
+      flow.set(a,(flow.get(a)??0)+w);
+    }
+    return lower>unit || upper<unit;
+  }
+  let increasing=cut.b.even,proof=cuts.length?'monotone-cut':'curvature-cut';
   if(cuts.length) {
     const shared=extra.size===1 || commonRadialRoot(cut,extra);
     if(shared===false)return false;
@@ -2875,15 +2909,18 @@ function monotoneCut(rows,driver) {
   } else {
     if(extra.size!==1)return;
     const bends=radialCurvature(tree,cut);
-    if(!bends.length)return;
     if(!project(false))return false;
+    if(!bends.length) {
+      if(!separatedReturn())return;
+      proof='secant-cut';
+    }
     const {lo,hi}=root;
     if(!project(true))return;
     const sign=(l,h)=>residual(l,h,true)<0n?-1:residual(l,h,false)>0n?1:0;
     const left=sign(lo,root.lo),right=sign(root.hi,hi);
     if(!left || !right)return;
     if(left===right) {
-      if(bends.includes(-left))return false;
+      if(!bends.length || bends.includes(-left))return false;
       // A single interior separator gives two disjoint sign changes.
       // Lack of separation is inconclusive, never a request to sample.
       const mid=(root.lo+root.hi)/2n;
@@ -2916,7 +2953,7 @@ function monotoneCut(rows,driver) {
     }
     return output.get(id);
   }
-  return {read,proof:cuts.length?'monotone-cut':'curvature-cut'};
+  return {read,proof};
 }
 
 // Signed composition in r and r². Opposite weights cancel at the last
@@ -3147,7 +3184,8 @@ function linkRadialBlocks(program,chords,graph,classes,lengths,order,external,fu
     const cut=proof==='global-sign-lock'?cutProof(pieces,edges):
       !proof && !coupled?cutProof(pieces,edges,values):null;
     if(cut?.proof==='curvature-cut')proof='global-curvature-lock';
-    const one=proof==='global-sign-lock' || (proof==='global-curvature-lock' && !cut.two);
+    if(cut?.proof==='secant-cut')proof='global-secant-lock';
+    const one=proof==='global-sign-lock' || proof==='global-secant-lock' || (proof==='global-curvature-lock' && !cut.two);
     const global=one || cut?.two || proof==='finite-sign-lock';
     let locked=!!proof;
     const satisfied=()=>[...edges].every(({a,b,d,angle})=>Math.abs(Math.hypot(radius(a)-radius(b)*cosine(angle),
