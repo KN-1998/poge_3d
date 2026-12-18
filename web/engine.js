@@ -2287,7 +2287,7 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
     const cut=monotoneCut(input.sort((a,b)=>a.u-b.u || a.v-b.v || a.angle-b.angle || a.d-b.d),free && label(driver));
     if(cut===false)assert(false,'E-CONFLICT',{reason:'empty-monotone-radial-cut',related:pieces.flatMap(b=>b.variables)});
     if(!cut)return;
-    if(cut.two)return cut;
+    if(cut.two || cut.upperOnly)return cut;
     if(cut.read)return {proof:cut.proof,read:id=>cut.read(label(id))};
     // A free drawing preference is not an extra pin. Change it only when
     // even the outer projection excludes it, never during an exact move.
@@ -2450,10 +2450,9 @@ function monotoneCut(rows,driver) {
         else if(v.x<v.hi)v.hi=v.x;
       }
     }
-    const flow=new Map([[cut.a,-1],[cut.b,1]]);
-    let lower=unit,upper=unit;
+    const arcs=[];
     function gain(a,b,e) {
-      if(e.row.angle===PI/2)return true;
+      if(e.row.angle===PI/2){arcs.push([a,b,1n,1n],[b,a,1n,1n]);return;}
       if(a.lo<=0n || b.lo<=0n || a.lo>a.hi || b.lo>b.hi)return false;
       const [l,h,p]=e.shift?[4n,4n,1n]:e.row.factor;
       function factor(u,v) {
@@ -2463,16 +2462,10 @@ function monotoneCut(rows,driver) {
       }
       const [n,N]=factor(a,b),[d,D]=e.shift?[unit,unit]:factor(b,a);
       if(n<=0n || d<=0n)return false;
-      lower=lower*n/D;upper=(upper*N+d-1n)/d;
-      return true;
+      arcs.push([a,b,n,D],[b,a,d,N]);
     }
-    if(!gain(cut.a,cut.b,cut))return false;
-    for(let i=tree.length-1;i>=0;i--) {
-      const {a,b,e}=tree[i],w=flow.get(b);if(!w)continue;
-      if(!(w>0?gain(b,a,e):gain(a,b,e)))return false;
-      flow.set(a,(flow.get(a)??0)+w);
-    }
-    return lower>unit || upper<unit;
+    for(const e of seen)gain(e.a,e.b,e);
+    return radialGainConflict(order,arcs);
   }
   let increasing=cut.b.even,proof=cuts.length?'monotone-cut':'curvature-cut';
   if(cuts.length) {
@@ -2483,11 +2476,11 @@ function monotoneCut(rows,driver) {
       return;
     }
   } else {
-    if(extra.size!==1)return;
-    const bends=radialCurvature(tree,cut);
+    const bends=extra.size===1?radialCurvature(tree,cut):[];
     if(!project(false))return false;
     if(!bends.length) {
       if(!separatedReturn())return;
+      if(extra.size>1)return {upperOnly:true};
       proof='secant-cut';
     }
     const {lo,hi}=root;
@@ -2530,6 +2523,22 @@ function monotoneCut(rows,driver) {
     return output.get(id);
   }
   return {read,proof};
+}
+
+// Max-times closure by path length. Only a strict gain on layer |V|
+// rules out a positive difference vector; equality never certifies a pose.
+function radialGainConflict(vertices,arcs) {
+  let best=new Map(vertices.map(v=>[v,[1n,1n]]));
+  for(const _ of vertices) {
+    const next=new Map(best);let changed=false;
+    for(const [a,b,n,d] of arcs) {
+      const [x,y]=best.get(a),[u,v]=next.get(b);
+      if(x*n*v>y*d*u){next.set(b,rational(x*n,y*d));changed=true;}
+    }
+    if(!changed)return false;
+    best=next;
+  }
+  return vertices.length>0;
 }
 
 // Signed composition in r and r². Opposite weights cancel at the last
@@ -2760,7 +2769,7 @@ function linkRadialBlocks(program,chords,graph,classes,lengths,order,external,fu
     const cut=proof==='global-sign-lock'?cutProof(pieces,edges):
       !proof && !coupled?cutProof(pieces,edges,values):null;
     if(cut?.proof==='curvature-cut')proof='global-curvature-lock';
-    if(cut?.proof==='secant-cut')proof='global-secant-lock';
+    if(cut?.upperOnly || cut?.proof==='secant-cut')proof='global-secant-lock';
     const one=proof==='global-sign-lock' || proof==='global-secant-lock' || (proof==='global-curvature-lock' && !cut.two);
     const global=one || cut?.two || proof==='finite-sign-lock';
     let locked=!!proof;
@@ -2820,6 +2829,7 @@ function linkRadialBlocks(program,chords,graph,classes,lengths,order,external,fu
       values.clear();multiple=false;
     }
     const placed=closed && satisfied(),exact=global && placed?witness(pieces,radius,edges,steps):null;
+    if(cut?.upperOnly && !exact)continue;
     if(cut?.two && !exact)assert(false,'E-SOLVE',{
       reason:'ambiguous-radial-cut',radialCardinality:'two',related:variables});
     const implicit=!!cut?.read && !exact && !coupled;
@@ -2844,7 +2854,7 @@ function linkRadialBlocks(program,chords,graph,classes,lengths,order,external,fu
     if(closed && locked && !fixed && !global)program.local=true;
     if(cut?.two || ((fixed || exact==='rational') && multiple))program.multiple=true;
     const bound=global?{upperBound:one?'one':cut?.two?'two':'finite',exactWitness:!!exact,witness:exact,
-      ...(cut?{existenceProof:cut.proof}:{})}:{};
+      ...(cut?.proof?{existenceProof:cut.proof}:{})}:{};
     merged.push({variables,dimension:locked?0:1,pieces,...bound,
       ...(closed?{proof,closure:[...edges]}:{joins})});
   }

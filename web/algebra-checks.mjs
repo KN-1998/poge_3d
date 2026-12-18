@@ -1219,3 +1219,16 @@ test('[radial/secant] adjacent bends cancel in sign but the return gain excludes
     assert.deepEqual(authored(f),inputs);assert.deepEqual(radii(f).map(v=>v/k),reverse?rs.reverse():rs);
   }
 });
+
+test('[radial/closure] overlapping gain intervals require a common difference, not pairwise tree agreement',async()=>{
+  const {readFileSync}=await import('node:fs');
+  const src=readFileSync(new URL('./engine.js',import.meta.url),'utf8');
+  const check=Function('rational','return '+src.match(/function radialGainConflict[^]*?\n}/)[0])((n,d)=>[n,d]);
+  const interval=(a,b,l,h)=>[[a,b,l,1n],[b,a,1n,h]];
+  const arcs=[...interval(0,1,1n,4n),...interval(0,2,1n,2n),...interval(2,1,1n,1n)];
+  for(const k of [2n,3n]) {
+    const other=[...interval(0,3,k,4n),...interval(3,1,1n,1n)];
+    assert.equal(check([0,1,2,3],[...arcs,...other]),k===3n);
+    assert.equal(check([3,2,1,0],[...other,...arcs].reverse()),k===3n);
+  }
+});
