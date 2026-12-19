@@ -2815,7 +2815,12 @@ function radialContactGraph(edges,parts,squares,factor,closed) {
       const row=radialOrient(e,id);if(row.M[0])arc(id,label(row),row.to);
     }
   });
-  const graph=new Map(),pending=new Set();
+  const graph=new Map(),leaves=new Set(),seams=new Set();
+  function touch(id) {
+    const size=graph.get(id).size;
+    if(size===1)leaves.add(id);
+    if(size===2)seams.add(id);
+  }
   function put(e) {
     const {from,to}=e;if(from===to)return false;
     const old=graph.get(from)?.get(to);
@@ -2823,7 +2828,7 @@ function radialContactGraph(edges,parts,squares,factor,closed) {
     if(!e.M[0])e=radialOrient(e,to);
     for(const [a,b] of [[from,to],[to,from]]) {
       if(!graph.has(a))graph.set(a,new Map());
-      graph.get(a).set(b,e);pending.add(a);
+      graph.get(a).set(b,e);touch(a);
     }
     return true;
   }
@@ -2831,39 +2836,133 @@ function radialContactGraph(edges,parts,squares,factor,closed) {
   const proof=radialConicProof(graph);
   if(proof || !closed)return proof;
 
-  // Suppress only a two-edge port. Each successful step removes a port,
-  // and only edited neighbours are queued. A removed fold keeps its side.
-  const guards=new Map();let changed=false;
+  // Existential projection at a one-scalar interface. Absent guard = both
+  // sides; an empty intersection isolates the component. Zero always lifts.
+  const guards=new Map(),contactLock='local-contact-lock';let changed=false;
   function guard(id,sign) {
     if(guards.has(id))return guards.get(id)===sign;
     guards.set(id,sign);return true;
   }
-  while(pending.size) {
-    const pivot=pending.values().next().value,peers=graph.get(pivot);pending.delete(pivot);
-    if(peers?.size!==2 || guards.has(pivot))continue;
+  function project(parent,e) {
+    const {to,L,M}=radialOrient(e,parent),side=guards.get(to);
+    if(!M[0])return guard(parent,L[0]>0n?-1:1);
+    if(!L[0])return !side || side===(M[0]>0n?-1:1);
+    return !side || guard(parent,(L[0]>0n)===(M[0]>0n)?-side:side);
+  }
+  function drop(id) {
+    for(const peer of graph.get(id).keys()){graph.get(peer).delete(id);touch(peer);}
+    graph.delete(id);guards.delete(id);changed=true;
+  }
+  while(leaves.size || seams.size) {
+    const queue=leaves.size?leaves:seams;
+    const pivot=queue.values().next().value,peers=graph.get(pivot);queue.delete(pivot);
+    if(queue===leaves) {
+      if(peers?.size!==1)continue;
+      const [parent,e]=peers.entries().next().value;
+      if(!project(parent,e))return contactLock;
+      drop(pivot);continue;
+    }
+    if(peers?.size!==2)continue;
     const [a,b]=[...peers.values()].map(e=>radialOrient(e,pivot)), joined=radialSeam(a,b);
     let u=a.to,v=b.to;
     // Two independent quadratic covers have no third monic conic between
     // their outputs: mixed radicals cannot cancel, nor can the two squares.
     if(joined===false && graph.get(u).has(v))return lock;
     if(!joined)continue;
-    changed=true;
-    graph.delete(pivot);
-    for(const id of [u,v]){graph.get(id).delete(pivot);pending.add(id);}
+    // A non-alias seam has at least one regular output. If both fold,
+    // the alias keeps the common image side, not either inverse branch.
+    const control=a.L[0]?a:b;
+    if(!project(control.to,control))return contactLock;
+    drop(pivot);
     if(!joined.sign){if(!put(joined))return lock;continue;}
-    if(!a.L[0] && !guard(u,a.M[0]>0n?-1:1))return lock;
     if(graph.get(u).size<graph.get(v).size)[u,v]=[v,u];
     const {sign}=joined,signed=x=>sign>0?x:qNeg(x);
-    if(guards.has(v) && !guard(u,sign*guards.get(v)))return lock;
-    guards.delete(v);
-    for(const [id,e] of graph.get(v)) {
-      graph.get(id).delete(v);pending.add(id);
+    if(guards.has(v) && !guard(u,sign*guards.get(v)))return contactLock;
+    const incident=graph.get(v);drop(v);
+    for(const [id,e] of incident) {
       const {mix,L,M}=radialOrient(e,v);
       if(!put({from:u,to:id,mix:signed(mix),L:signed(L),M}))return lock;
     }
-    graph.delete(v);
   }
   if(changed)return radialConicProof(graph,guards);
+}
+
+// At any pole of a hypothetical motion, all readings have the same pole
+// order. Detect incompatible equality classes in its leading coefficient,
+// principal part, and centred constant term without choosing a pole sheet.
+function radialPoleConflict(edges) {
+  const fourth=components(),principal=components(),centres=components(),ports=new Map(),cuts=[];
+  function port(id,h) {
+    if(!ports.has(id))ports.set(id,new Map());
+    const at=ports.get(id),key=qText(h);
+    if(!at.has(key))at.set(key,{});
+    return at.get(key);
+  }
+  for(const [,,{from:u,to:v,mix:C,L,M}] of edges) {
+    const [c,d]=C,s=c===2n*d?1n:c===-2n*d?-1n:0n;
+    if(!c || s)fourth.join(u,v);else cuts.push([fourth,u,v]);
+    if(s && L[0]*M[1]!==s*M[0]*L[1])cuts.push([principal,u,v]);
+    else principal.join(u,v);
+    if(!s) {
+      const D=qAdd([4n,1n],qNeg(qSquare(C)));
+      const h=(a,b)=>qDiv(qAdd(qMul(C,b),qMul([-2n,1n],a)),D);
+      centres.join(port(u,h(L,M)),port(v,h(M,L)));
+    }
+  }
+  if(cuts.some(([eq,u,v])=>eq.find(u)===eq.find(v)))return true;
+  for(const at of ports.values()) {
+    const seen=new Set();
+    for(const id of at.values()) {
+      const k=centres.find(id);
+      if(seen.has(k))return true;
+      seen.add(k);
+    }
+  }
+  return false;
+}
+
+// Strict separable conics are affine/power germs (Panazzolo, Thm 1.7).
+// Normalize the tree derivative at each port. A letter (a,b) represents
+// 1+b*y = (1+a*x)^(b/a); only matching scales join, without expanding powers.
+function radialPowerBlock(edges) {
+  const graph=new Map(),pool=new Map(),two=rational(2),identity={id:0};
+  let complete=true;
+  for(const [,,{from,to,mix,L,M}] of edges) {
+    const c=mix[0],d=2n*mix[1];
+    if(c && c!==d && c!==-d) {complete=false;continue;}
+    const sign=c>0n?1:c<0n?-1:0;
+    if(!L[0] || !M[0] || sign && L[0]*M[1]===BigInt(sign)*M[0]*L[1]) {complete=false;continue;}
+    for(const [u,v,l,m] of [[from,to,L,M],[to,from,M,L]]) {
+      if(!graph.has(u))graph.set(u,[]);
+      graph.get(u).push({to:v,l,m,sign});
+    }
+  }
+  function append(word,a,b) {
+    if(word.b===a){a=word.a;word=word.prev;}
+    if(a===b)return word;
+    const key=word.id+'|'+a+'|'+b;
+    if(!pool.has(key))pool.set(key,{id:pool.size+1,prev:word,a,b});
+    return pool.get(key);
+  }
+  const seen=new Map();
+  for(const root of graph.keys())if(!seen.has(root)) {
+    const queue=[root];seen.set(root,{gain:rational(1),word:identity});
+    for(const u of queue) {
+      const {gain,word}=seen.get(u);
+      for(const {to,l,m,sign} of graph.get(u)) {
+        const g=qNeg(qDiv(qMul(l,gain),m)),old=seen.get(to);
+        if(old && (old.gain[0]!==g[0] || old.gain[1]!==g[1]))return 'lock';
+        const w=sign?qAdd(gain,sign===1?g:qNeg(g)):null;
+        const a=qDiv(qMul(two,w??gain),sign===-1?qNeg(m):sign===1?m:l);
+        const b=qDiv(qMul(two,w??g),sign?l:m);
+        const [x,y,xx,yy]=[a,b,qMul(two,a),qMul(two,b)].map(qText);
+        const next=sign?append(append(word,xx,x),y,yy):append(append(word,x,xx),yy,y);
+        if(old){if(old.word!==next)return 'lock';}
+        else {seen.set(to,{gain:g,word:next});queue.push(to);}
+      }
+    }
+  }
+  if(complete)return 'fibre';
 }
 
 function radialConicProof(graph,guards) {
@@ -2886,15 +2985,19 @@ function radialConicProof(graph,guards) {
     if(!tree.has(v))tree.set(v,{height:h,depth:depth+1,prev:u,edge:e});
     else if(tree.get(v).height!==h)return lock;
   }
-  let liftable=contact;
+  let liftable=true,proved=contact;
   for(const {edges} of edgeBlocks(graph,first))if(edges.length>1) {
     const phase=radialPhaseBlock(edges);
     if(phase==='lock')return 'local-conic-lock';
     if(phase==='fibre')continue;
+    const power=radialPowerBlock(edges);
+    if(power==='lock')return 'local-power-lock';
+    if(power==='fibre'){proved=true;continue;}
+    if(radialPoleConflict(edges))return 'local-conic-lock';
     liftable=false;
     if(contact)for(const [, ,e] of edges)if(tree.get(e.from).edge!==e && tree.get(e.to).edge!==e && contactGainConflict(e,tree))return lock;
   }
-  if(liftable)return guards?'local-phase-fibre':'local-contact-fibre';
+  if(liftable && proved)return !contact || guards?'local-phase-fibre':'local-contact-fibre';
 }
 
 // The tree paths give a cycle basis, not a search over pose branches. At

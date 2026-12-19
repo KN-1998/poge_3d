@@ -1156,6 +1156,102 @@ test('[radial/phase] shared charts retain motion across scales and do not persis
   }
 });
 
+test('[radial/power] exact circuit words distinguish identity and higher-order closure',async()=>{
+  const {readFileSync}=await import('node:fs');
+  const {radialPowerBlock,rational}=Function(readFileSync(new URL('./engine.js',import.meta.url),'utf8')+
+    '\nreturn {radialPowerBlock,rational};')();
+  const row=(from,to,mix,L,M)=>[from,to,{from,to,mix:rational(mix),L:rational(L),M:rational(M)}];
+  const cycle=(values,make)=>values.map((x,i)=>make(x,values[(i+1)%values.length],i+1,i+1===values.length?1:i+2));
+  // All folds/centres are distinct on adjacent profiles. The common readout
+  // U_i²+l_i U_i still alternates sign and a real strict motion exists.
+  const circles=cycle([3,-4,7,-2,9,-8],(x,y,u,v)=>row(u,v,0,x,y));
+  assert.equal(radialPowerBlock(circles),'fibre');
+  assert.equal(radialPowerBlock([row(1,2,0,6,-8),...circles.slice(1)]),'lock'); // same derivative
+  // Parabolic edges use the same letters in reverse order: U_i=t²+b_i*t
+  // (one reading reflected). Restore the common parameter on both ends.
+  const shifted=cycle([2,5,7,11],(x,y,u,v)=>{
+    const i=u===3?-1:1,j=v===3?-1:1;
+    return row(u,v,-2*i*j,i*(x-y)*y,-j*(x-y)*x);
+  });
+  assert.equal(radialPowerBlock(shifted.toReversed()),'fibre');
+  assert.equal(radialPowerBlock([row(1,2,-2,-30,12),...shifted.slice(1)]),'lock');
+});
+
+test('[radial/poles] leading ratios, pole parts and residues use the same transitive obstruction',async()=>{
+  const {readFileSync}=await import('node:fs');
+  const {radialPoleConflict,rational}=Function(readFileSync(new URL('./engine.js',import.meta.url),'utf8')+
+    '\nreturn {radialPoleConflict,rational};')();
+  const row=(from,to,mix,L,M)=>[from,to,{from,to,mix:rational(mix),L:rational(L),M:rational(M)}];
+  // Both the derivative and the pole ratios can close; one half-order pole part cannot.
+  const mixed=[row(1,2,-1,1,-1),row(2,3,-1,2,-1),row(1,3,-2,-2,1)];
+  // All four leading roots have the same phase choices, and the derivative
+  // product is 1. The centre agrees at every port except 1 (49 vs 115).
+  const shifted=[row(1,2,-1,49,-245),row(2,3,-1,-98,-245),
+    row(3,4,-1,-147,-294),row(1,4,-1,15,-375)];
+  const quarter=[row(1,2,0,1,-1),row(2,3,0,2,-1),row(3,4,0,-1,1),row(1,4,1,-2,1)];
+  const balanced=Array.from({length:4},(_,i)=>row(i+1,(i+1)%4+1,-1,-1,-1));
+  for(const edges of [mixed,shifted,quarter]) {
+    assert.equal(radialPoleConflict(edges.slice(0,-1)),false);
+    assert.equal(radialPoleConflict(edges),true);
+    assert.equal(radialPoleConflict(edges.toReversed().map(([u,v,e])=>[v,u,{...e,from:v,to:u,L:e.M,M:e.L}])),true);
+  }
+  assert.equal(radialPoleConflict(balanced),false);
+  // Passing the pole test is not an identity: two centre changes can hide
+  // the exact difference which isolates this strict real circuit.
+  const scales=[3,-4,7,-2];
+  const invisible=scales.map((x,i)=>row(i+1,(i+1)%4+1,0,x*(i?1:2),scales[(i+1)%4]*(i?1:2)));
+  assert.equal(radialPoleConflict(invisible),false);
+});
+
+test('[radial/power] a balanced leading circuit is isolated without storing a fitted length',()=>{
+  const cycle=[[0,1,1],[2,1,2],[2,3,3],[0,3,4]];
+  for(const reverse of [false,true]) {
+    const f=fixture(),shape=[],ports=Array.from({length:4},()=>[]);
+    const closure=cycle.map(([i,j,s])=>{
+      const a=shape.push([7*s,0,0])-1,b=shape.push([4*s,4*s,0])-1;
+      ports[i].push([a,49*s*s]);ports[j].push([b,32*s*s]);
+      return [a,b,45,5*s];
+    });
+    const offsets=ports.flatMap(([[a,x],[b,y]])=>{
+      // Two right-angle relations give y-x=B²-A², an exact dyadic offset.
+      const A=128-(y-x)/512,B=128+(y-x)/512,z=shape.push([0,0,Math.sqrt(A*A-x)])-1;
+      return [[a,z,90,A],[b,z,90,B]];
+    });
+    const order=shape.map((_,i)=>i);if(reverse)order.splice(1,order.length-1,...order.slice(1).reverse());
+    const lines=star(f,order.map(i=>shape[i]),{lengths:false}),line=i=>lines[order.indexOf(i)];
+    const add=rows=>closeRadial(f,rows.map(([a,b,t,d])=>[line(a),line(b),t,d]));
+    const inputs=authored(f),rows=reverse?closure.toReversed():closure;
+    add(offsets);add(rows.slice(0,-1));assert.equal(radius(f),1);
+    add(rows.slice(-1));assert.equal(radius(f),0);
+    assert.equal(f.ok('model.normalForm').radial.blocks[0].proof,'local-power-lock');
+    assert.deepEqual(authored(f),inputs);
+    f.ok('history.undo'); // only the closing distance, not its angle
+    assert.equal(radius(f),1);f.ok('history.redo');assert.equal(radius(f),0);
+  }
+});
+
+test('[radial/phase] one-port attachments compose sides before closing a circuit',()=>{
+  const s=Math.sqrt(3),shape=[[3,0,3],[3,0,0],[3,0,0],[4,4*s,0],[-2.5,2.5*s,0],
+    [8,0,0],[4,-4*s,0],[0,4*s,0],[-3.75,1.25*s,0]];
+  const core=[[0,1,45,3],[0,2,45,3],[1,3,60,7],[3,4,60,7],[4,2,120,7]];
+  const strict=[[3,5,60,8],[5,6,60,8]],folds=[[3,7,30,4],[4,8,30,2.5]];
+  for(const oneSided of [false,true])for(const reverse of [false,true]) {
+    const order=[...(reverse?[1,4,2,0,3]:[1,0,2,3,4]),...(oneSided?[7,8]:[5,6])];
+    const f=fixture(),lines=star(f,order.map(i=>shape[i]),{lengths:false}),line=i=>lines[order.indexOf(i)];
+    const add=rows=>closeRadial(f,rows.map(([a,b,t,d])=>[line(a),line(b),t,d]));
+    const inputs=authored(f);
+    f.ok('rel.parallel',line(1),line(2),'same');add(reverse?core.toReversed():core);
+    assert.equal(radius(f),3); // one circuit and two unused radii
+    const grafts=oneSided && reverse?folds.toReversed():oneSided?folds:strict;
+    add(grafts.slice(0,1));assert.equal(radius(f),2);
+    add(grafts.slice(1));assert.equal(radius(f),oneSided?0:1);
+    assert.deepEqual(f.ok('model.definition').issues,[]);
+    assert.deepEqual(authored(f),inputs);
+    f.ok('history.undo');assert.equal(radius(f),2);
+    f.ok('history.redo');assert.equal(radius(f),oneSided?0:1);
+  }
+});
+
 test('[radial/phase] matching leading contact is compatible in one chart, not after changing the closing equation',()=>{
   const s=Math.sqrt(3);
   for(const open of [true,false]) {
@@ -1170,11 +1266,37 @@ test('[radial/phase] matching leading contact is compatible in one chart, not af
   }
 });
 
+test('[radial/phase] affine aliases can give a non-star graph of branch values',async()=>{
+  const {readFileSync}=await import('node:fs');
+  const {radialContactGraph,radialProjection,rational,qAdd,qMul,qText}=Function(
+    readFileSync(new URL('./engine.js',import.meta.url),'utf8')+
+    '\nreturn {radialContactGraph,radialProjection,rational,qAdd,qMul,qText};')();
+  const Q=(n,d=1)=>rational(BigInt(n),BigInt(d));
+  const data=[[1,2,169,169,13,169],[1,3,169,17689,127,64009],
+    [6,4,5929,1024,67,169],[6,5,5929,27225,143,64009]];
+  const squares=new Map(),parts=new Map(),degrees=new Map(),rows=[];
+  for(const [a,b,x,y,d,n] of data) {
+    const h=x+y-d*d;assert.equal(h*h,x*y);
+    for(const [id,value] of [[a,x],[b,y]]){
+      squares.set(id,Q(value));parts.set(id,{block:{variables:[id===6?1:id]},sign:1});
+    }
+    const left=Q(-x),right=Q(n,3);
+    const profile='q:'+qText(qAdd(Q(x),Q(-n,3)))+':'+qText(qMul(left,right));
+    assert.equal(radialProjection({mix:Q(1),L:Q(2*h-y),M:Q(2*h-x)}),profile);
+    for(const root of [left,right].map(qText))degrees.set(root,(degrees.get(root)??0)+1);
+    rows.push({a,b,d:Q(d),angle:60});
+  }
+  assert.deepEqual([...degrees],[['-169',2],['169/3',2],['64009/3',2],['-5929',2]]);
+  // Four distinct edges on four vertices form K2,2, with one independent
+  // square-class relation. Unknown is not locked; a stronger proof is OK.
+  assert.doesNotMatch(radialContactGraph(rows,parts,squares,()=>Q(1),true)??'',/lock$/);
+});
+
 test('[radial/phase] projected fields detect a mismatched return on a path of any length',async()=>{
   const {readFileSync}=await import('node:fs');
   const src=readFileSync(new URL('./engine.js',import.meta.url),'utf8');
-  const {radialPhaseBlock,radialSeam,radialContactGraph,rational,qAdd,qMul,qNeg,qText}=Function(src+
-    '\nreturn {radialPhaseBlock,radialSeam,radialContactGraph,rational,qAdd,qMul,qNeg,qText};')();
+  const {radialPhaseBlock,radialSeam,radialOrient,radialProjection,radialContactGraph,rational,qAdd,qMul,qNeg,qSquare,qText}=Function(src+
+    '\nreturn {radialPhaseBlock,radialSeam,radialOrient,radialProjection,radialContactGraph,rational,qAdd,qMul,qNeg,qSquare,qText};')();
   // A circle chart projects along rational unit vectors (a,b). All first
   // derivatives are b at (1,0); the return has the same b, but flips a.
   const edge=(u,v,[a,b],[c,d],h=1)=>{
@@ -1197,6 +1319,52 @@ test('[radial/phase] projected fields detect a mismatched return on a path of an
   const chord=(to,L,M)=>({from:1,to,mix:rational(1),L:rational(L),M:rational(M)});
   const joined=radialSeam(chord(2,649,-455),chord(3,1104,455));
   assert.deepEqual([joined.mix,joined.L,joined.M].map(qText),['1','-1104','-649']);
+  // Two valid radial rows share the pivot cover {-1, 27/5}. Elimination
+  // must retain each outer endpoint's own zero-radius branch value.
+  const Q=(n,d=1)=>rational(BigInt(n),BigInt(d)),minus=(a,b)=>qAdd(a,qNeg(b));
+  const radial=(to,y,D,k)=>{
+    const x=Q(1),s=minus(qAdd(x,y),D);
+    return {from:1,to,mix:minus(Q(2),k),L:minus(qMul(Q(2),s),qMul(k,y)),M:minus(qMul(Q(2),s),qMul(k,x))};
+  };
+  const parseQ=s=>{const [n,d='1']=s.split('/');return rational(BigInt(n),BigInt(d));};
+  const hasBranch=(key,root)=>{
+    const [kind,b,c]=key.split(':');
+    return kind==='q'?!qAdd(qAdd(qSquare(root),qMul(parseQ(b),root)),parseQ(c))[0]:!qAdd(root,parseQ(b))[0];
+  };
+  const radialA=radial(2,Q(4),Q(6),Q(1,4));
+  const radialB=radial(3,Q(2,5),Q(12,5),Q(5,2));
+  assert.equal(radialProjection(radialA),radialProjection(radialB));
+  assert.ok(hasBranch(radialProjection(radialA),Q(-1)));
+  const radialJoined=radialSeam(radialA,radialB);
+  assert.ok(hasBranch(radialProjection(radialJoined),Q(-4)));
+  assert.ok(hasBranch(radialProjection(radialOrient(radialJoined,radialJoined.to)),Q(-2,5)));
+  // A collinear (k=4) projection has the same finite anchor and branch at infinity.
+  assert.ok(hasBranch(radialProjection(radial(4,Q(4),Q(1),Q(4))),Q(-1)));
+  // At k=4 the quadratic discriminant degenerates to a linear polynomial.
+  // Equal pivot profiles are still proportional by r^2 and seam preserves
+  // each outer endpoint's finite branch anchor.
+  const foldA=radial(2,Q(4),Q(1),Q(4)),foldB=radial(3,Q(1),Q(4),Q(4));
+  assert.equal(radialProjection(foldA),radialProjection(foldB));
+  assert.ok(hasBranch(radialProjection(foldA),Q(-1)));
+  const foldJoined=radialSeam(foldA,foldB);
+  assert.ok(foldJoined && !('sign' in foldJoined));
+  assert.ok(hasBranch(radialProjection(foldJoined),Q(-4)));
+  assert.ok(hasBranch(radialProjection(radialOrient(foldJoined,foldJoined.to)),Q(-1)));
+  // Endpoint orientation may reverse the C=±2 fold sign; it is still the
+  // same linear-discriminant case and keeps the opposite outer root.
+  const foldOpposite={from:1,to:3,mix:Q(2),L:Q(-8),M:Q(8)};
+  assert.equal(radialProjection(foldA),radialProjection(foldOpposite));
+  const foldOppJoined=radialSeam(foldA,foldOpposite);
+  assert.ok(hasBranch(radialProjection(foldOppJoined),Q(-4)));
+  assert.ok(hasBranch(radialProjection(radialOrient(foldOppJoined,foldOppJoined.to)),Q(1)));
+  // The zero-translation seam is exactly the signed alias case, not a new
+  // conic; both signs are checked without selecting pose branches.
+  const plus=radialSeam({from:1,to:2,mix:Q(1),L:Q(0),M:Q(1)},
+    {from:1,to:3,mix:Q(1),L:Q(0),M:Q(1)});
+  const minusSign=radialSeam({from:1,to:2,mix:Q(1),L:Q(0),M:Q(1)},
+    {from:1,to:3,mix:Q(-1),L:Q(0),M:Q(-1)});
+  assert.deepEqual(plus,{sign:1});
+  assert.deepEqual(minusSign,{sign:-1});
   // The common pivot has two distinct profiles. A parabolic difference
   // row between their targets is still a monic conic, not a third freedom.
   const ids=[1,2,3],squares=new Map(ids.map((id,i)=>[id,rational([105,33,280][i]**2)]));
