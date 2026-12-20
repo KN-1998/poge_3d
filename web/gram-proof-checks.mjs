@@ -5,9 +5,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-const {rational:q,qAdd:add,qMul:mul,qNeg:neg,qDiv:div,qText:text,affineReduce,affineNormalForm}=new Function(
+const {rational:q,qAdd:add,qMul:mul,qNeg:neg,qDiv:div,qText:text,affineReduce,affineCoordinates,affineNormalForm}=new Function(
   readFileSync(new URL('./engine.js',import.meta.url),'utf8')+
-  '\nreturn {rational,qAdd,qMul,qNeg,qDiv,qText,affineReduce,affineNormalForm};')();
+  '\nreturn {rational,qAdd,qMul,qNeg,qDiv,qText,affineReduce,affineCoordinates,affineNormalForm};')();
 const sum=xs=>xs.reduce(add,q(0));
 const equal=(a,b)=>text(a)===text(b);
 const inner=(a,b)=>sum(a.map((v,i)=>mul(v,b[i])));
@@ -192,4 +192,37 @@ test('[Gram proof/recheck] arbitrary within-block label order preserves all form
     const reordered=blocks.map(c=>({labels:c.labels.toReversed(),matrix:c.matrix.toReversed().map(row=>row.toReversed())}));
     assert.deepEqual(verifyTree(reordered,edges),expected);
   }
+});
+
+// A reproducible finite-table witness, not an alternate production solver.
+test('[Gram proof/trace] the whole input table distinguishes a cubic real ratio without roots',()=>{
+  const basis=['','x','y'];
+  const xy=[['x²','xy'],['xy','y²']],keys=xy.flat();
+  const a={terms:[['x²',1],['y',-1]],value:0};
+  const b={terms:[['xy',1],['x',-1]],value:1};
+  const c={terms:[['y²',1],['x',-1],['y',-1]],value:0};
+  const check=(rows,expected)=>{
+    const read=affineCoordinates(affineReduce(rows,(i,j)=>Number(keys.includes(j))-Number(keys.includes(i))||i.localeCompare(j)));
+    const unit=i=>basis.map((_,j)=>q(Number(i===j)));
+    const table=basis.map((_,i)=>basis.map((_,j)=>{
+      if(!i||!j)return unit(i||j);
+      const row=new Map(read(xy[i-1][j-1]));
+      assert.ok([...row.keys()].every(k=>basis.includes(k)));
+      return basis.map(k=>row.get(k)??q(0));
+    }));
+    const times=(u,v)=>basis.map((_,k)=>sum(u.flatMap((p,i)=>v.map((r,j)=>mul(mul(p,r),table[i][j][k])))));
+    for(const [i,products] of table.entries())for(const [j,u] of products.entries())for(const k of [0,1,2])
+      assert.deepEqual(times(u,unit(k)),times(unit(i),table[j][k]));
+    const trace=u=>sum(basis.map((_,i)=>times(u,unit(i))[i]));
+    const H=table.map(row=>row.map(trace));
+    const p=H[0][0],s=add(H[1][1],neg(div(mul(H[1][0],H[1][0]),p)));
+    const t=add(H[2][1],neg(div(mul(H[2][0],H[1][0]),p)));
+    const r=add(add(H[2][2],neg(div(mul(H[2][0],H[2][0]),p))),neg(div(mul(t,t),s)));
+    assert.deepEqual([p,s,r].map(text),expected);
+    return H;
+  };
+  const pivots=['3','2','-23/6'];
+  assert.deepEqual(check([a,b,c],pivots),check([c,{terms:[...a.terms,...b.terms],value:1},a],pivots));
+  // Same quadratic leading columns, three distinct real ratios instead of one.
+  check([a,{...b,value:0},{terms:[['y²',1],['y',-1]],value:0}],['3','2','2/3']);
 });
