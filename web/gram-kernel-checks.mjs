@@ -494,3 +494,44 @@ test('[Gram projection/finite coefficients] incompatible exact consequences do n
   assert.deepEqual(result.kernels,[]);
   assert.ok(!affineDetermines(result,fixed(g(4,5),1)));
 });
+
+// Native expression witnesses for the intrinsic quadratic boundary. The
+// seeds exhibit feasibility; they are not additional dimensions or a solver.
+function orthogonalPaths(lengths,rotate=p=>p) {
+  const f=fixture(),anchors=star(f,[[1,0,0],[0,1,0],[0,0,1]].map(rotate)),groups=new Map();
+  for(const [a,b] of [[0,1],[0,2],[1,2]])f.ok('rel.perpendicular',anchors[a],anchors[b]);
+  const path=terms=>{
+    let from=O,p=[0,0,0];
+    for(const [axis,sign,r] of terms) {
+      p[axis]+=sign*(lengths[r]??r);
+      const to=f.ok('draw.extend',from,rotate(p)),line=[from,to];
+      f.ok('rel.parallel',anchors[axis],line,sign>0?'same':'opposite');
+      if(typeof r==='number')f.ok('dim.setLength',line,r);
+      else if(groups.has(r))f.ok('rel.equalLength',groups.get(r),line);
+      else groups.set(r,line);
+      from=to;
+    }
+    return from;
+  };
+  return {f,path,groups};
+}
+
+test('[Gram section/native] two indefinite comparisons can force a unique relative structure',()=>{
+  const {f,path,groups}=orthogonalPaths({a:1,b:1,z:1});
+  const a=[0,1,'a'],b=[1,1,'b'],z=[2,1,'z'],p=[0,-1,1],q=[1,-1,1];
+  const tips=[path([a,p,b,q,z]),path([a,p,[1,1,'a'],q,z]),path([a,[0,1,'b'],p,p,z])];
+  expectDefinition(f,{dof:3});
+  for(const tip of tips)f.ok('dim.setDistance',O,tip,1);
+  for(const [,line] of groups)assert.equal(f.api.snapshot().points.find(x=>JSON.stringify(x.ref)===JSON.stringify(line[1])).params.r.kind,'free');
+  assert.equal(JSON.parse(f.ok('file.save')).distances.length,3);
+});
+
+test('[Gram section/native] common-carrier endpoint distances express a product',()=>{
+  const {f,path}=orthogonalPaths({a:3,b:3,t:3,z:1.5},([x,y,z])=>[-y,z,x]);
+  const z=[2,1,'z'],a=[0,1,'a'],t=[1,1,'t'];
+  const plus=path([a,[0,1,'b'],[0,-1,4],t,[1,-1,3],z]);
+  const minus=path([a,[0,-1,'b'],t,[1,-1,1],z]);
+  for(const tip of [minus,plus])f.ok('dim.setDistance',O,tip,2.5);
+  const saved=f.ok('file.save');assert.equal(JSON.parse(saved).distances.length,2);
+  f.ok('file.open',saved);
+});
