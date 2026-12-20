@@ -1957,6 +1957,55 @@ function radialSectionRows(equations) {
     value:terms.reduce((v,[i,q])=>qAdd(v,qMul(q,origin(i))),rational(0))}));
 }
 
+// A complete marked product table becomes a finite readout algebra modulo
+// its associator ideal. Weighted trace removes nilpotents and components
+// with zero radii, without factoring, signs or root isolation.
+function radialFiniteRows(equations, positive) {
+  const slots=[...new Set(equations.flatMap(({terms})=>terms.flatMap(([k])=>k.slice(2).split(':'))))]
+    .filter(k=>k!=='0').sort();
+  if(!slots.length || equations.length!==slots.length*(slots.length+1)/2)return [];
+  const ids=['0',...slots],table=new Map();
+  const zero=rational(0),one=rational(1);
+  for(const {terms,value} of equations) {
+    const products=terms.filter(([k])=>!radialLinear(k));
+    if(products.length!==1)return [];
+    const [[key,lead]]=products;
+    table.set(key,[['0',qDiv(value,lead)],...terms.filter(([k])=>radialLinear(k))
+      .map(([k,q])=>[k.slice(4),qDiv(qNeg(q),lead)])].filter(([,q])=>q[0]));
+  }
+  if(table.size!==equations.length)return [];
+  const product=(i,j)=>i==='0'||j==='0'?[[i==='0'?j:i,one]]:table.get(gramKey(Number(i),Number(j)));
+  const combine=terms=>{
+    const sum=new Map();
+    for(const [i,q] of terms)sum.set(i,qAdd(sum.get(i)??zero,q));
+    return [...sum].filter(([,q])=>q[0]);
+  };
+  const times=(i,u)=>combine(u.flatMap(([j,q])=>product(i,j).map(([k,p])=>[k,qMul(q,p)])));
+  const basis=[],queue=[];
+  const add=terms=>{if(extendAffineBasis(basis,terms))queue.push(terms);};
+  for(const [a,i] of slots.entries())for(const j of slots.slice(a+1))for(const k of slots) {
+    add(combine([...times(i,product(j,k)),...times(j,product(i,k)).map(([l,q])=>[l,qNeg(q)])]));
+    if(basis.length===ids.length)return [{terms:[],value:1}];
+  }
+  for(let a=0;a<queue.length;a++)for(const i of slots) {
+    add(times(i,queue[a]));
+    if(basis.length===ids.length)return [{terms:[],value:1}];
+  }
+  const quotient=matrixRows(basis.map(row=>ids.map(i=>row.get(i)??zero)),ids);
+  const read=affineCoordinates(quotient),free=ids.filter(i=>!quotient.pivots.includes(i));
+  const reduce=u=>combine(u.flatMap(([i,q])=>read(i).map(([k,p])=>[k,qMul(p,q)])));
+  const trace=i=>free.reduce((s,j)=>qAdd(s,reduce(product(i,j)).find(([k])=>k===j)?.[1]??zero),zero);
+  let weight=new Map(ids.map(i=>[i,trace(i)]));
+  const pair=(i,j)=>product(i,j).reduce((s,[k,q])=>qAdd(s,qMul(q,weight.get(k))),zero);
+  for(const i of slots)weight=new Map(ids.map(j=>[j,pair(i,j)]));
+  // A removed radius is still nonzero when its affine readout stays here.
+  for(const factor of positive)if(factor.some(([i])=>i) && factor.every(([i])=>!i || slots.includes(i)))
+    weight=new Map(ids.map(j=>[j,factor.reduce((s,[i,q])=>qAdd(s,qMul(q,pair(i||'0',j))),zero)]));
+  const form=matrixRows(ids.map(i=>ids.map(j=>pair(i,j))),ids);
+  return affineKernel(form,ids).map(({terms})=>({terms:terms.filter(([i])=>i!=='0'),
+    value:qNeg(rational(terms.find(([i])=>i==='0')?.[1]??0))}));
+}
+
 function radialSection(equations) {
   const compare=(a,b)=>Number(radialLinear(a))-Number(radialLinear(b)) || a.localeCompare(b);
   let linear=affineReduce([]);
@@ -1976,6 +2025,7 @@ function radialSection(equations) {
         if(root)added.push({terms:[[i,1]],value:root});
       }
     }
+    if(!added.length)added.push(...radialFiniteRows(basis,linear.pivots.map(read)));
     if(!added.length)added.push(...radialSectionRows(basis));
     if(!added.length)return linear;
     const next=affineReduce([...radialRows(linear),...added]);

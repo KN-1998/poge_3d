@@ -639,6 +639,36 @@ test('[Gram section/marker] an uncentred section keeps its affine scale without 
   assert.deepEqual(sectionOf([quadratic([['1:1',1],['2:2',-1],['0:1',-4],['0:2',6]],5)]),[]);
 });
 
+test('[Gram section/finite trace] whole-table reduction removes nilpotents without resolving the remaining conjugates',()=>{
+  // x²=y, xy=z; the table is Q[x]/((x²-2)²). At either point y=2 and z=2x.
+  const rows=[quadratic([['1:1',1],['0:2',-1]]),quadratic([['1:2',1],['0:3',-1]]),
+    quadratic([['1:3',1],['0:2',-4]],-4),quadratic([['2:2',1],['0:2',-4]],-4),
+    quadratic([['2:3',1],['0:3',-4],['0:1',4]]),quadratic([['3:3',1],['0:2',-12]],-16)];
+  const expected=[{terms:[['1',[1n,1n]],['3',[-1n,2n]]],value:[0n,1n]},
+    {terms:[['2',[1n,1n]]],value:[2n,1n]}];
+  assert.deepEqual(sectionOf(rows),expected);
+  const [a,...rest]=rows;
+  assert.deepEqual(sectionOf([a,...rest.map(r=>({...r,terms:[...a.terms,...r.terms]})).reverse()]),expected);
+  // Inconsistent entries xz and y² agree at the points but not on the
+  // nonreduced table: the associator ideal must repair the multiplication.
+  assert.deepEqual(sectionOf(rows.with(2,quadratic([['1:3',1],['0:2',-5]],-6))),expected);
+});
+
+test('[Gram section/finite support] a zero radius removes only its own readout components',()=>{
+  const a=quadratic([['1:1',1],['0:1',-1]]),b=quadratic([['1:2',1],['0:1',-2]]),
+    c=quadratic([['2:2',1],['0:2',-5]],-6);
+  const pin=(i,v)=>({terms:[[String(i),[1n,1n]]],value:[BigInt(v),1n]});
+  // (0,2),(0,3) cannot represent a positive radius, (1,2) can.
+  assert.deepEqual(sectionOf([a,b,c]),[pin(1,1),pin(2,2)]);
+  // x=1 or 2, z=x-1. z can go away during row reduction, not its nonzero domain.
+  const span=quadratic([['2:2',1],['0:2',-3]],-2),link=quadratic([['0:1',1],['0:2',-1]],-1);
+  assert.deepEqual(sectionOf([span,link]),[pin(1,1),pin(2,2)]);
+  const swap=({terms,value})=>({terms:terms.map(([k,q])=>[k.replace(/[12]/g,i=>String(3-Number(i))).replace(':2:1',':1:2'),q]),value});
+  assert.deepEqual(sectionOf([link,span].map(swap)),[pin(1,2),pin(2,1)]);
+  // Weighted trace is not a sign filter. Negative nonzero conjugates stay.
+  assert.deepEqual(sectionOf([quadratic([['1:1',1],['0:1',-1]],2)]),[]);
+});
+
 test('[Gram section/native marker] three original end distances fix both radii without a common centre',()=>{
   const {f,path,groups}=orthogonalPaths({x:2,y:3},([x,y,z])=>[-z,x,-y]);
   const x=[0,1,'x'],y=[1,1,'y'];
