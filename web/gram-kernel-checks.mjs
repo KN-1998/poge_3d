@@ -711,6 +711,26 @@ test('[Gram section/open module] nilpotent action and impossible support leave t
     quadratic([['1:4',1],['0:4',-2],['0:1',-2]],-4)]),expected.slice(1));
 });
 
+test('[Gram section/partial action] a residual product cannot hide a finite scalar action',()=>{
+  // x=1 or 2; (x-1)b=(x-1)c=a, and ad=1. xd is not in the input row space.
+  const rows=[quadratic([['1:1',1],['0:1',-3]],-2),
+    quadratic([['1:2',1],['0:2',-1],['0:4',-1]]),
+    quadratic([['1:3',1],['0:3',-1],['0:4',-1]]),quadratic([['4:5',1]],1)];
+  const eq=i=>({terms:[[String(i),[1n,1n]],['4',[-1n,1n]]],value:[0n,1n]});
+  const expected=[{terms:[['1',[1n,1n]]],value:[2n,1n]},eq(2),eq(3)];
+  assert.deepEqual(sectionOf(rows),expected);
+  const [a,b,c,d]=rows;
+  assert.deepEqual(sectionOf([d,{...b,terms:[...b.terms,...c.terms]},a,c]),expected);
+  // If an eliminated radius was e=x-1, the guard survives even though
+  // e is no longer an action column. The remaining b,c are free but equal.
+  const mix=quadratic([['1:2',1],['1:3',-1],['0:2',-1],['0:3',1]]);
+  const rest=quadratic([['2:4',1]],1),guard=quadratic([['0:1',-1],['0:5',1]],-1);
+  assert.deepEqual(sectionOf([a,mix,rest]),[]);
+  assert.deepEqual(sectionOf([a,mix,rest,guard]),[
+    expected[0],{terms:[['2',[1n,1n]],['3',[-1n,1n]]],value:[0n,1n]},
+    {terms:[['5',[1n,1n]]],value:[1n,1n]}]);
+});
+
 test('[Gram section/native marker] three original end distances fix both radii without a common centre',()=>{
   const {f,path,groups}=orthogonalPaths({x:2,y:3},([x,y,z])=>[-z,x,-y]);
   const x=[0,1,'x'],y=[1,1,'y'];

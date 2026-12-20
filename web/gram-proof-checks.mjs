@@ -226,3 +226,25 @@ test('[Gram proof/trace] the whole input table distinguishes a cubic real ratio 
   // Same quadratic leading columns, three distinct real ratios instead of one.
   check([a,{...b,value:0},{terms:[['y²',1],['y',-1]],value:0}],['3','2','2/3']);
 });
+
+// Shared p=3+t with t²=2. Compute signatures on the common algebra,
+// not on separate witnesses or a list of real roots.
+test('[Gram proof/anchored trace] one signed port tests the same embedding on either side',()=>{
+  const one=[q(1),q(0)],t=[q(0),q(1)];
+  const times=([a,b],[c,d])=>[add(mul(a,c),mul(q(2),mul(b,d))),add(mul(a,d),mul(b,c))];
+  const sign=x=>Number(x[0]>0n)-Number(x[0]<0n);
+  const signature=([a,b])=>{
+    const det=add(mul(q(8),mul(a,a)),neg(mul(q(16),mul(b,b))));
+    return sign(det)<0?0:(sign(det)>0?2:1)*sign(a);
+  };
+  const selected=f=>(signature(times(times(t,t),f))+signature(times(t,f)))/2;
+  assert.equal(signature(one),2);
+  assert.equal(selected(one),1);
+  assert.equal(selected(t),1);
+  assert.equal(selected(t.map(neg)),-1);
+  const inverse=t.map(x=>div(x,q(2)));
+  assert.deepEqual(times(t,inverse),one);
+  // A single dependence g1+g2+g3-t*1: swapping t for -t makes its
+  // coefficients nonnegative, although no one guard is a zero vector.
+  assert.deepEqual([[...t].map(neg),t].map(u=>[selected(u),1,1,1].every(s=>s>=0)),[false,true]);
+});

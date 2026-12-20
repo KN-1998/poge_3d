@@ -2009,39 +2009,17 @@ function radialCyclicTable(slots,read,combine,positive) {
     const coordinate=k=>Number(k.slice(1));
     const names=words.map((_,i)=>'@'+i);
     const action=(k,u)=>combine(u.flatMap(([i,q])=>scale(q,columns.get(i)[coordinate(k)])));
-    const evaluate=(u,i)=>combine(u.flatMap(([k,q])=>scale(q,columns.get(i)[coordinate(k)])));
     const relations=[],queue=[];
     const add=u=>{if(extendAffineBasis(relations,u))queue.push(u);};
     // A word relation at 1 holds on every column. The transitions already
     // include commutation: T_s T_t 1 = T_t T_s 1 by symmetric products.
     for(const i of slots)for(const [a,apply] of operators.entries())
       for(const [j,u] of transitions[a].entries())
-        add(combine([...apply(columns.get(i)[j]),...scale(qNeg(one),evaluate(u,i))]));
+        add(combine([...apply(columns.get(i)[j]),...u.flatMap(([k,q])=>action(k,[[i,qNeg(q)]]))]));
     for(let i=0;i<queue.length && relations.length<ids.length;i++)for(const apply of operators)add(apply(queue[i]));
-    const quotient=()=>matrixRows(relations.map(row=>ids.map(i=>row.get(i)??zero)),ids);
-    const reducing=form=>{
-      const coordinates=affineCoordinates(form);
-      return u=>combine(u.flatMap(([i,q])=>scale(q,coordinates(i))));
-    };
-    const form=quotient(),reduce=reducing(form),free=ids.filter(i=>!form.pivots.includes(i));
-    const trace=new Map(names.map(k=>[k,free.reduce((s,j)=>
-      qAdd(s,reduce(action(k,unit(j))).find(([l])=>l===j)?.[1]??zero),zero)]));
-    const pair=(k,l)=>express(action(k,words[coordinate(l)].terms))
-      .reduce((s,[i,q])=>qAdd(s,qMul(q,trace.get(i))),zero);
-    const kill=kernel=>{
-      for(const {terms} of kernel) {
-        const u=terms.map(([k,q])=>[k,rational(q)]);
-        for(const i of ids)add(evaluate(u,i));
-      }
-    };
-    kill(affineKernel(matrixRows(names.map(k=>names.map(l=>pair(k,l))),names),names));
-    const reduceClean=reducing(quotient());
-    // Keep only characters that can observe every guard, including 1.
-    for(const guard of [...ids.map(unit),...positive.map(u=>u.map(([i,q])=>[i||'0',q]))]) {
-      if(!guard.every(([i])=>columns.has(i)))continue;
-      const actions=names.map(k=>new Map(reduceClean(action(k,guard))));
-      kill(affineKernel(matrixRows(ids.map(i=>actions.map(col=>col.get(i)??zero)),names),names));
-    }
+    radialObservedBasis(ids,names,combine,action,
+      (k,l)=>express(action(k,words[coordinate(l)].terms)),relations,
+      radialGuards(ids,positive));
     return {rows:relations.map(row=>({terms:[...row].filter(([i])=>i!=='0'),value:qNeg(row.get('0')??zero)}))};
   }
   const table=new Map();
@@ -2052,14 +2030,77 @@ function radialCyclicTable(slots,read,combine,positive) {
   return {table};
 }
 
+function radialGuards(ids,extra) {
+  const keys=new Set(ids);
+  return [...ids.map(i=>[[i,rational(1)]]),...extra.map(u=>u.map(([i,q])=>[i||'0',q]))
+    .filter(u=>u.every(([i])=>keys.has(i)))];
+}
+
+// The action is finite even when the readout module has open fibres.
+// Remove nilpotent action, then discard characters blind to a guard.
+function radialObservedBasis(ids,names,combine,action,product,basis,guards) {
+  const zero=rational(0),one=rational(1);
+  const quotient=()=>affineReduce(basis.map(r=>({terms:[...r],value:0})));
+  const reducing=form=>{
+    const read=affineCoordinates(form);
+    return u=>combine(u.flatMap(([i,q])=>read(i).map(([j,p])=>[j,qMul(q,p)])));
+  };
+  const form=quotient(),reduce=reducing(form),free=ids.filter(i=>!form.pivots.includes(i));
+  const trace=new Map(names.map(k=>[k,free.reduce((s,j)=>
+    qAdd(s,reduce(action(k,[[j,one]])).find(([l])=>l===j)?.[1]??zero),zero)]));
+  const H=matrixRows(names.map(k=>names.map(l=>product(k,l).reduce((s,[i,q])=>qAdd(s,qMul(q,trace.get(i))),zero))),names);
+  const kill=kernel=>{for(const terms of kernel) {
+    const scalars=terms.map(([k,q])=>[k,rational(q)]);
+    for(const i of ids)extendAffineBasis(basis,combine(scalars.flatMap(([k,q])=>action(k,[[i,q]]))));
+  }};
+  kill(affineKernel(H,names).map(r=>r.terms));
+  const reduceClean=reducing(quotient()),discard=[];
+  for(const guard of guards) {
+    const actions=names.map(k=>new Map(reduceClean(action(k,guard))));
+    for(const {terms} of affineKernel(matrixRows(ids.map(i=>actions.map(col=>col.get(i)??zero)),names),names))
+      extendAffineBasis(discard,terms.map(([i,q])=>[i,rational(q)]));
+    if(discard.length===names.length)break;
+  }
+  kill(discard.map(r=>[...r]));
+}
+
+// With a certified scalar square, missing action columns stay free.
+// Use two copies of the readouts and impose only the input's full t-linear slice.
+function radialAnchoredRows(reduced,slots,read,combine,positive) {
+  const ids=['0',...slots],one=rational(1),zero=rational(0),input=radialRows(reduced),rows=[];
+  const marked=k=>k.startsWith('@'),tag=k=>'@'+k,guards=radialGuards(ids,positive);
+  for(const t of slots) {
+    const self=gramKey(Number(t),Number(t)),linear=gramKey(0,Number(t)),square=read(self);
+    if(square.some(([k])=>k && k!==linear))continue;
+    const squareTerms=new Map(square),a=squareTerms.get(linear)??zero,b=squareTerms.get('')??zero;
+    const supported=k=>radialLinear(k)||k.slice(2).split(':').includes(t);
+    const chart=affineReduce(input,(i,j)=>Number(supported(i))-Number(supported(j))||i.localeCompare(j));
+    const basis=[],multiply=u=>combine(u.flatMap(([i,q])=>marked(i)?
+      [[i,qMul(a,q)],[i.slice(1),qMul(b,q)]]:[[tag(i),q]]));
+    const add=u=>{extendAffineBasis(basis,u);extendAffineBasis(basis,multiply(u));};
+    add([[t,one],[tag('0'),qNeg(one)]]);
+    for(const {terms,value} of radialRows(chart).slice(chart.pivots.filter(k=>!supported(k)).length)) {
+      add(combine([['0',qNeg(value)],...terms.map(([k,q])=>{
+        const [i,j]=k.slice(2).split(':');return [i==='0'?j:tag(i===t?j:i),q];
+      })]));
+    }
+    const action=(k,u)=>k==='0'?u:multiply(u);
+    radialObservedBasis([...ids,...ids.map(tag)],['0','1'],combine,action,
+      (i,j)=>i==='0'||j==='0'?[[i==='0'?j:i,one]]:[['0',b],['1',a]],basis,guards);
+    const projected=affineReduce(basis.map(r=>({terms:[...r].filter(([i])=>i!=='0'),value:qNeg(r.get('0')??zero)})),
+      (i,j)=>Number(marked(j))-Number(marked(i))||i.localeCompare(j));
+    if(affineInconsistent(projected))return [{terms:[],value:1}];
+    rows.push(...radialRows(projected).slice(projected.pivots.filter(marked).length));
+  }
+  return rows;
+}
+
 // A marked product table becomes a finite readout algebra modulo its
 // associator ideal. Weighted trace removes nilpotents and zero radii.
 function radialFiniteRows(reduced,positive) {
   const slots=[...new Set(reduced.columns
     .flatMap(k=>k.slice(2).split(':')))].filter(k=>k!=='0').sort();
-  // A nonconstant full multiplier needs dim(slots) independent leading
-  // rows: multiplication by its linear part is injective on linear forms.
-  if(!slots.length || reduced.rank<slots.length)return [];
+  if(!slots.length)return [];
   const ids=['0',...slots],zero=rational(0),one=rational(1),readout=affineCoordinates(reduced);
   const combine=terms=>{
     const sum=new Map();
@@ -2067,9 +2108,10 @@ function radialFiniteRows(reduced,positive) {
     return [...sum].filter(([,q])=>q[0]);
   };
   const complete=reduced.rank===slots.length*(slots.length+1)/2;
+  // A global multiplier needs one independent leading row per readout.
   const built=complete?{table:new Map(reduced.pivots.map(k=>[k,readout(k).map(([i,q])=>[i?i.slice(4):'0',q])]))}:
-    radialCyclicTable(slots,readout,combine,positive);
-  if(!built?.table)return built?.rows??[];
+    reduced.rank>=slots.length?radialCyclicTable(slots,readout,combine,positive):undefined;
+  if(!built?.table)return [...(built?.rows??[]),...radialAnchoredRows(reduced,slots,readout,combine,positive)];
   const {table}=built;
   const product=(i,j)=>i==='0'||j==='0'?[[i==='0'?j:i,one]]:table.get(gramKey(Number(i),Number(j)));
   const times=(i,u)=>combine(u.flatMap(([j,q])=>product(i,j).map(([k,p])=>[k,qMul(q,p)])));
