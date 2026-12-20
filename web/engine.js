@@ -2622,7 +2622,7 @@ function radialRatioRows(reduced,extra) {
       const [entry,gain]=locate(powers([[i,one],[d,minus]].filter(([j])=>j!=='0')),false);
       if(entry)images.push([i,entry.image.map(([k,q])=>[k,qMul(q,gain)])]);
     }
-    if(images.length>2)for(const {terms,value} of radialPullback(images))
+    if(images.length>2)for(const {terms,value} of radialPullback(images).map(radialAffineRow))
       rows.push({terms:terms.map(([i,q])=>[gramKey(0,Number(i)),q]),value});
   }
   return rows;
@@ -2642,8 +2642,8 @@ function radialPositiveClosure(reduced,compare) {
     reduced=next;
   }
 }
-// Pull the entire quadratic row space back through multiplication by a
-// certified nonzero affine readout. No factorization or row-choice test.
+// Orthogonality here means a product vanishes in the quadratic quotient.
+// S -> S^perp -> S^perp-perp gives the largest equivalent guard space.
 function radialUnitRows(reduced,substituted) {
   const read=affineCoordinates(reduced),stars=new Map(),pivotEnds=new Set();
   const ends=k=>k.slice(2).split(':');
@@ -2653,31 +2653,62 @@ function radialUnitRows(reduced,substituted) {
     const [i,j]=ends(k);connect(i,j);connect(j,i);
   }
   const key=(i,j)=>i==='0'&&j==='0'?'':gramKey(Number(i),Number(j));
-  // Dual rays: coefficients with the same positive ratio on ALL rows
-  // give a positive sum at a shared endpoint, never an unsigned difference.
-  const guards=new Map(),basis=reduced.rows.slice(0,reduced.rank);
-  const add=u=>{
-    if(u.length>1)guards.set(radialRay(u.sort(([a],[b])=>a.localeCompare(b)))[0],u);
+  const basis=reduced.rows.slice(0,reduced.rank),guards=new Map();
+  const add=(space,safe)=>{
+    if(!space.length)return;
+    const id=JSON.stringify(space.map(u=>radialRay(u)[0]));
+    if(safe || !guards.has(id))guards.set(id,{space,safe});
   };
-  for(const u of substituted)add(u.map(([i,q])=>[i||'0',q]));
+  for(const u of substituted)if(u.length>1)add([u.map(([i,q])=>[i||'0',q])],true);
   for(const [i,adj] of stars) {
     if(adj.size<2)continue;
-    const rays=new Map();
+    // Polarize the whole row space along i. A square contributes twice.
+    const cols=new Map(),rays=new Map();
     for(const j of adj) {
-      const k=key(i,j),col=basis.flatMap((row,t)=>row.get(k)?.[0]?[[t,row.get(k)]]:[]);
+      const k=key(i,j);
+      cols.set(j,basis.flatMap((row,t)=>{
+        const q=row.get(k);return q?.[0]?[[t,i===j?qAdd(q,q):q]]:[];
+      }));
+    }
+    const slice=basis.map(()=>({terms:[],value:0}));
+    for(const [j,col] of cols)for(const [t,q] of col)slice[t].terms.push([j,q]);
+    const space=radialRows(affineReduce(slice)).map(r=>r.terms);
+    if(space.length===adj.size)continue; // individual radii already handled
+    add(space,space.some(u=>u.every(([,q])=>q[0]>0n)));
+    // Positive dual rays are safe subspaces even if the star is larger.
+    for(const [j,col] of cols) {
       const [label,c]=radialRay(col),ray=(c[0]<0n?'-':'+')+label;
       if(!rays.has(ray))rays.set(ray,[]);
       rays.get(ray).push([j,c]);
     }
-    for(const u of rays.values())add(u);
+    for(const u of rays.values())if(u.length>1)add([u],true);
   }
-  return [...guards.values()].flatMap(u=>{
-    if(!u.some(([i])=>pivotEnds.has(i)))return [];
-    // Outside the guard's own support, a missing mixed column cannot
-    // cancel against another term in this product.
-    const targets=[...new Set(u.flatMap(([i])=>[i,...stars.get(i)??[]]))];
-    return radialPullback(targets.map(j=>[j,u.flatMap(([i,p])=>read(key(i,j)).map(([k,q])=>[k,qMul(p,q)]))]));
-  });
+  // Two flattenings of the same product tensor: common kernel and span.
+  const polar=space=>{
+    const support=new Set(space.flatMap(u=>u.map(([i])=>i)));
+    const targets=new Set([...support].flatMap(i=>[i,...stars.get(i)??[]]));
+    const products=[];
+    const images=[...targets].map(j=>[j,space.flatMap((u,t)=>{
+      const terms=u.flatMap(([i,p])=>read(key(i,j)).map(([k,q])=>[k||'#',qMul(p,q)]));
+      products.push({terms,value:0});
+      return terms.map(([k,q])=>[t+'/'+k,q]);
+    })]);
+    return {kernel:()=>radialPullback(images),nonzero:()=>radialRows(affineReduce(products))
+      .some(({terms})=>terms.every(([,q])=>q[0]>0n))};
+  };
+  return [...guards.values()].flatMap(({space,safe})=>{
+    if(!space.some(u=>u.some(([i])=>pivotEnds.has(i))))return [];
+    const kernel=polar(space).kernel();
+    if(!kernel.length || safe)return kernel;
+    const opposite=polar(kernel),dual=opposite.kernel();
+    if(opposite.nonzero())return dual;
+    if(polar(dual).nonzero())return kernel;
+    // Even without a guard, the intersection squares to zero.
+    return polar([...kernel,...dual]).kernel();
+  }).map(radialAffineRow);
+}
+function radialAffineRow(u) {
+  return {terms:u.filter(([j])=>j!=='0'),value:qNeg(u.find(([j])=>j==='0')?.[1]??rational(0))};
 }
 function radialPullback(images) {
   const transposed=new Map();
@@ -2686,8 +2717,7 @@ function radialPullback(images) {
     transposed.get(column).push([j,q]);
   }
   const image=affineReduce([...transposed.values()].map(terms=>({terms,value:0})));
-  return affineKernel(image,images.map(([j])=>j)).map(({terms})=>({terms:terms.filter(([j])=>j!=='0'),
-    value:qNeg(rational(terms.find(([j])=>j==='0')?.[1]??0))}));
+  return affineKernel(image,images.map(([j])=>j)).map(({terms})=>terms.map(([i,q])=>[i,rational(q)]));
 }
 function radialSection(equations,positiveRadii=false) {
   const compare=(a,b)=>Number(radialLinear(a))-Number(radialLinear(b)) || a.localeCompare(b);

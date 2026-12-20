@@ -693,6 +693,31 @@ test('[Gram section/localization] dual positive rays survive mixed rows but diff
   assert.deepEqual(sectionOf(rows(1),false),[]);
 });
 
+test('[Gram section/localization] a multiplier space need not contain a single safe factor',()=>{
+  // A=a-b, B=c-d, F=x-y. AF=BF=0 and pA+qB=1. Either A or B can vanish.
+  const A=quadratic([['1:5',1],['2:5',-1],['1:6',-1],['2:6',1]]);
+  const B=quadratic([['3:5',1],['4:5',-1],['3:6',-1],['4:6',1]]);
+  const guard=quadratic([['1:7',1],['2:7',-1],['3:8',1],['4:8',-1]],1);
+  const mixed={...A,terms:[...A.terms,...B.terms,...guard.terms],value:guard.value};
+  const expected=[{terms:[['5',[1n,1n]],['6',[-1n,1n]]],value:[0n,1n]}];
+  assert.deepEqual(sectionOf([mixed,B,guard],true),expected);
+  // Neither x nor y now exposes the whole multiplier space directly.
+  const cross=quadratic([['5:9',1],['6:10',1],['11:12',-1]]);
+  assert.deepEqual(sectionOf([A,B,guard,cross],true),expected);
+  assert.deepEqual(sectionOf([A,B,{...guard,value:rational(0)}],true),[]);
+  assert.deepEqual(sectionOf([A,guard],true),[]);
+});
+
+test('[Gram section/localization] unguarded polar intersection kills only the common square',()=>{
+  // A=a-b, B=c-d, C=e-f. A²=AB=AC=BC=0; neither B nor C must vanish.
+  const product=(i,j)=>quadratic([[i+':'+j,1],[i+':'+(j+1),-1],
+    [Math.min(i+1,j)+':'+Math.max(i+1,j),-1],[(i+1)+':'+(j+1),1]]);
+  const others=[product(1,3),product(1,5),product(3,5)];
+  assert.deepEqual(sectionOf(others,true),[]);
+  assert.deepEqual(sectionOf([...others,product(1,1)],true),
+    [{terms:[['1',[1n,1n]],['2',[-1n,1n]]],value:[0n,1n]}]);
+});
+
 test('[Gram section/localization] a substituted radius retains only its original nonzero certificate',()=>{
   const product=quadratic([['1:4',1],['1:5',1],['1:6',-1],['0:1',-2]]);
   const original=quadratic([['0:1',1],['0:2',-1],['0:3',1]]);
