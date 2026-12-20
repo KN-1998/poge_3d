@@ -346,6 +346,52 @@ test('[Gram zero-energy/row-space] invertible input-row changes preserve the can
   assert.deepEqual(mixed.kernels,canonical.kernels);
   assert.deepEqual(mixed.consequences,canonical.consequences);
 });
+test('[Gram scale/row-space] a hidden shared-scale face yields all column equations',()=>{
+  const g=(a,b)=>`g:${Math.min(a,b)}:${Math.max(a,b)}`,ids=[1,2,3,4];
+  const eq=[{terms:[[g(1,1),1],[g(2,2),-1]],value:0},
+    {terms:[[g(1,2),1],[g(2,2),1]],value:0}];
+  const r=gramReduce(eq,ids);
+  assert.deepEqual(r.kernels,[{terms:[['1',rational(1)],['2',rational(1)]],value:0}]);
+  const total={terms:[[g(1,4),1],[g(2,4),1]],value:0};
+  assert.ok(affineDetermines(r,total));
+  assert.ok(!affineDetermines(r,{terms:[[g(1,1),1]],value:1}));
+  const mixed=[{terms:[...eq[0].terms,...eq[1].terms],value:0},eq[1]];
+  assert.deepEqual(gramReduce(mixed,[4,2,3,1]).kernels,r.kernels);
+});
+test('[Gram scale/gluing] overlapping charts give the full kernel with no fixed lengths',()=>{
+  const g=(a,b)=>`g:${Math.min(a,b)}:${Math.max(a,b)}`,ids=[1,2,3,4,5,6];
+  // Two planar vector blocks share only vector 3; no inter-block dots are set.
+  const blocks=[[[1,2,3],[[1,0,1],[0,1,1],[1,1,2]],2],
+    [[3,4,5],[[2,0,2],[0,2,2],[2,2,4]],2]];
+  const eq=blocks.flatMap(([bag,H,base])=>bag.flatMap((a,i)=>bag.slice(i).flatMap((b,j)=>
+    a===3 && b===3?[]:[{terms:[[g(a,b),base],[g(3,3),-H[i][i+j]]],value:0}])));
+  const r=gramReduce(eq,ids);
+  assert.equal(r.kernels.length,2);
+  for(const [a,b,c] of [[1,2,3],[3,4,5]])assert.ok(affineDetermines(r,{terms:[[g(a,6),1],[g(b,6),1],[g(c,6),-1]],value:0}));
+  assert.deepEqual(gramReduce([...eq].reverse(),[...ids].reverse()).kernels,r.kernels);
+});
+test('[Gram scale/guard] an independent length offset or cross readout does not share the scale',()=>{
+  const eq=[{terms:[['g:1:1',1],['g:2:2',-1]],value:2},
+    {terms:[['g:1:2',1],['g:2:2',-1]],value:0}];
+  assert.equal(gramReduce(eq,[1,2]).kernels.length,0);
+  eq[0].value=0;eq[1]={terms:[['g:1:2',1]],value:1};
+  assert.equal(gramReduce(eq,[1,2]).kernels.length,0);
+});
+
+test('[Gram scale/native] a shared-radius direction block propagates through the raw bone Gram',()=>{
+  const f=fixture(),l=star(f,[[1,0,0],[-.5,Math.sqrt(3)/2,0],[-.5,-Math.sqrt(3)/2,0],[0,0,1]],{lengths:false});
+  for(const [a,b] of [[0,1],[1,2],[0,2]])f.ok('dim.setAngle',l[a],l[b],2*Math.PI/3);
+  f.ok('rel.equalLength',l[0],l[1]);
+  const projected=(a,b)=>a.rows.some(row=>row.value==='0' && row.terms.map(([k,v])=>`${k}=${v}`).join(';')===b);
+  const partial=f.ok('model.normalForm').affine,key='g:1:4=1;g:2:4=1;g:3:4=1';
+  assert.ok(!projected(partial,key));
+  f.ok('rel.equalLength',l[1],l[2]);
+  const full=f.ok('model.normalForm').affine;assert.ok(projected(full,key));
+  const saved=f.ok('file.save');assert.ok(JSON.parse(saved).nodes.slice(1).every(n=>n.r.kind==='free'));
+  f.ok('history.undo');assert.deepEqual(f.ok('model.normalForm').affine,partial);
+  f.ok('history.redo');assert.deepEqual(f.ok('model.normalForm').affine,full);
+});
+
 test('[Gram zero-energy/native] endpoint cancellation closes the normal form without saving measured lengths',()=>{
   const f=fixture(),a=f.ok('draw.start',[1,0,0]),b=f.ok('draw.extend',a,[1,1,0]),c=f.ok('draw.extend',b,[1,0,0]);
   f.ok('dim.setLength',[O,a],1);f.ok('rel.perpendicular',[O,a],[a,b]);f.ok('rel.perpendicular',[O,a],[b,c]);

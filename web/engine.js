@@ -1437,6 +1437,7 @@ function affineReduce(equations,compare) {
     row.set('',rational(value)); return row;
   });
   const columns=[...new Set(rows.flatMap(row=>[...row].filter(([k,q])=>k && q[0]).map(([k])=>k)))].sort(compare);
+  const pivots=[];
   let rank=0;
   for(const column of columns) {
     const pivot=rows.findIndex((r,i)=>i>=rank && r.get(column)?.[0]); if(pivot<0) continue;
@@ -1447,9 +1448,9 @@ function affineReduce(equations,compare) {
       const row=rows[i], factor=row.get(column);
       for(const [key,v] of base) row.set(key,qAdd(row.get(key)??rational(0),qNeg(qMul(factor,v))));
     }
-    rank++;
+    pivots.push(column);rank++;
   }
-  return {rows,columns,rank};
+  return {rows,columns,pivots,rank};
 }
 // Exact congruence of a CONSTANT Gram block. Zero Schur pivots supply
 // vector identities, not numerical rank at a displayed pose. A missing entry,
@@ -1482,11 +1483,51 @@ function fixedGramEntries(reduced) {
   }
   return entries;
 }
+// A chart records G[bag,bag] = scale * H, not fixed metric entries.
+// Compare the exact affine coordinate functions modulo the input equations.
+function gramChartEntries(reduced,ids) {
+  const fixed=fixedGramEntries(reduced), charts=new Map(), entries=new Map();
+  const pivots=new Map(reduced.pivots.map((k,i)=>[k,reduced.rows[i]]));
+  const form=key=>{
+    const row=pivots.get(key);
+    if(!row)return [`${key}=1`,rational(1)];
+    const terms=[...row].filter(([k,q])=>k!==key && q[0]).sort(([a],[b])=>a<b?-1:1)
+      .map(([k,q])=>[k,k?qNeg(q):q]);
+    const scale=terms[0][1]; // fixed, including zero, was already separated
+    return [terms.map(([k,q])=>`${k}=${qText(qDiv(q,scale))}`).join(';'),scale];
+  };
+  for(const id of ids) {
+    const key=gramKey(id,id);if(fixed.has(key))continue;
+    const [ray,weight]=form(key);
+    if(!charts.has(ray))charts.set(ray,[]);
+    charts.get(ray).push([id,weight]);
+  }
+  for(const [key,q] of fixed) {
+    const [,a,b]=key.split(':').map(Number);
+    if(fixed.has(gramKey(a,a)) && fixed.has(gramKey(b,b)))entries.set(key,q);
+  }
+  const labels=new Map();
+  for(const [ray,members] of charts) if(members.length>1) {
+    const scale=members[0][1];
+    for(const [id,weight] of members) {
+      entries.set(gramKey(id,id),qDiv(weight,scale));labels.set(id,{ray,scale});
+    }
+  }
+  if(labels.size)for(const key of reduced.columns) {
+    const [,a,b]=key.split(':').map(Number), chart=labels.get(a);
+    if(a===b || !chart || chart.ray!==labels.get(b)?.ray)continue;
+    const q=fixed.get(key);
+    if(q) {if(!q[0])entries.set(key,q);continue;}
+    const [ray,weight]=form(key);
+    if(ray===chart.ray)entries.set(key,qDiv(weight,chart.scale));
+  }
+  return entries;
+}
 function affineDetermines(reduced,{terms,value}) {
   const row=new Map([['',rational(value)]]);
   for(const [k,v] of terms)row.set(k,qAdd(row.get(k)??rational(0),rational(v)));
-  for(const base of reduced.rows.slice(0,reduced.rank)) {
-    const pivot=reduced.columns.find(k=>base.get(k)?.[0]),factor=row.get(pivot);
+  for(const [i,base] of reduced.rows.slice(0,reduced.rank).entries()) {
+    const factor=row.get(reduced.pivots[i]);
     if(!factor?.[0])continue;
     for(const [k,v] of base)row.set(k,qAdd(row.get(k)??rational(0),qNeg(qMul(factor,v))));
   }
@@ -1495,15 +1536,18 @@ function affineDetermines(reduced,{terms,value}) {
   return [...row].every(([k,q])=>!k || !q[0]);
 }
 // PSD zero energy <S,G>=0 implies GS=0, hence WHOLE-column equations.
-// Scan fixed edges and simplicial bags, then bounded reference frontiers; never fill an
+// Scan constant or scaled edges and simplicial bags, then reference frontiers; never fill an
 // unknown dot from the current witness. Each saturation pass increases the
 // exact vector-kernel dimension (at most ids.length), not a convergence loop.
 function gramReduce(equations,ids) {
   const domain=new Set(ids);
   let reduced=affineReduce(equations),kernels=[],kernelRank=0,consequences=[];
   for(;;) {
-    const entries=fixedGramEntries(reduced),vertices=ids.filter(id=>entries.has(gramKey(id,id)));
-    const graph=new Map(vertices.map(a=>[a,new Set(vertices.filter(b=>a!==b && entries.has(gramKey(a,b))))]));
+    const entries=gramChartEntries(reduced,ids), graph=new Map(ids.filter(id=>entries.has(gramKey(id,id))).map(id=>[id,new Set()]));
+    for(const key of entries.keys()) {
+      const [,a,b]=key.split(':').map(Number);
+      if(a!==b && graph.has(a) && graph.has(b)) {graph.get(a).add(b);graph.get(b).add(a);}
+    }
     const candidates=[];
     // Canonical zero-RHS rows can expose a PSD face before any radius is fixed.
     // Off-diagonal coefficients are halved because trace(SG) counts them twice.
@@ -1528,7 +1572,7 @@ function gramReduce(equations,ids) {
     // A fixed principal edge is valid in ANY graph. Non-simplicial neighbours
     // cannot hide its zero-energy identity; this is not pose/clique enumeration.
     for(const [id,peers] of graph)for(const peer of peers)if(id<peer)record([id,peer]);
-    const queue=[...vertices];
+    const queue=[...graph.keys()];
     for(let k=0;k<queue.length;k++) {
       const id=queue[k],peers=graph.get(id);if(!peers)continue;
       const bag=[...peers,id];
