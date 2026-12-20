@@ -2567,10 +2567,6 @@ function radialAnchorModule(input,ids,combine,guards,{names,times,scalar,a,b}) {
   const lift=(u,j)=>u.map(([k,q])=>[label(k,j),q]);
   const term=(i,k)=>radialLinear(k)?label(i,k.slice(4)):'q'+label(i,k);
   const compare=(i,j)=>Number(!i.startsWith('q'))-Number(!j.startsWith('q'))||i.localeCompare(j);
-  const chart=affineReduce(names.flatMap(k=>[
-    ...input.map(({terms,value})=>({terms:[...terms.map(([j,q])=>[term(k,j),q]),[label(k,'0'),qNeg(value)]],value:0})),
-    ...ids.map(j=>({terms:[...scalar.flatMap((u,i)=>times(unit(k),u).map(([l,q])=>
-      [term(l,gramKey(Number(ids[i+1]),Number(j))),q])),[label(tag(k),j),qNeg(one)]],value:0}))]),compare);
   const table=new Map(keys.flatMap((i,k)=>keys.slice(k).map(j=>{
     const u=times(unit(marked(i)?i.slice(1):i),unit(marked(j)?j.slice(1):j));
     const raised=v=>v.map(([l,q])=>[tag(l),q]);
@@ -2580,11 +2576,33 @@ function radialAnchorModule(input,ids,combine,guards,{names,times,scalar,a,b}) {
   const action=(i,u)=>combine(u.flatMap(([k,q])=>{
     const [j,l]=k.split('/');return lift(product(i,j),l).map(([m,p])=>[m,qMul(p,q)]);
   }));
-  const basis=[];
-  for(const {terms} of radialRows(chart).slice(chart.pivots.filter(k=>k.startsWith('q')).length))
-    for(const k of keys)extendAffineBasis(basis,action(k,terms));
-  radialObservedBasis(keys.flatMap(k=>ids.map(i=>label(k,i))),keys,combine,action,product,basis,
-    guards.map(u=>u.map(([i,q])=>[label('0',i),q])));
+  const columns=keys.flatMap(k=>ids.map(i=>label(k,i)));
+  const scope=keys.flatMap(k=>input.map(({terms,value})=>({terms:[
+    ...terms.map(([j,q])=>[term(k,j),q]),[label(k,'0'),qNeg(value)]],value:0})));
+  const guardRows=guards.map(u=>u.map(([i,q])=>[label('0',i),q]));
+  const relations=[],basis=[],square=k=>k.startsWith('q');
+  const include=u=>{
+    u=combine(u);
+    if(!extendAffineBasis(relations,u))return;
+    scope.push({terms:u,value:0});
+    for(const j of ids.slice(1))scope.push({terms:u.map(([k,q])=>{
+      const [a,i]=k.split('/');return [term(a,gramKey(Number(i),Number(j))),q];
+    }),value:0});
+  };
+  const t=scalar.flatMap((u,i)=>lift(u,ids[i+1]));
+  const anchor=[...t,[label(tag('0'),'0'),qNeg(one)]];
+  for(const k of keys)include(action(k,anchor));
+  // Conditional affine relations may reduce a quadratic even when no
+  // rational affine row survived projection yet. Lift each new independent
+  // relation once; the loop is bounded by the size of the readout module.
+  for(;;) {
+    const chart=affineReduce(scope,compare);
+    for(const {terms} of radialRows(chart).slice(chart.pivots.filter(square).length))extendAffineBasis(basis,terms);
+    radialObservedBasis(columns,keys,combine,action,product,basis,guardRows);
+    const rank=relations.length;
+    for(const row of basis)include([...row]);
+    if(relations.length===rank || relations.length===columns.length)break;
+  }
   const reduced=affineReduce(basis.map(r=>({terms:[...r],value:0})),
     (i,j)=>Number(marked(j))-Number(marked(i))||i.localeCompare(j));
   return radialRows(reduced).slice(reduced.pivots.filter(marked).length).flatMap(({terms})=>{

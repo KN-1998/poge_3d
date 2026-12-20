@@ -810,6 +810,19 @@ test('[Gram section/anchor support] a flat component survives a nonflat neighbou
   assert.deepEqual(anchorRows([tied,v,uv,link]),[], 'discarding the outside terms would create a false anchor');
 });
 
+test('[Gram section/conditional products] lift a conditional vector equality before projecting the anchor',()=>{
+  // x=2 would force y=2 and z=3. The lifted products force yz=6 in that
+  // component only. The x=1 component leaves y,z,d open on y*z=7, y*d=1.
+  const p=quadratic([['1:1',1],['0:1',-3]],-2);
+  const y=quadratic([['1:2',1],['0:2',-1],['0:1',-2]],-2);
+  const z=quadratic([['1:3',1],['0:3',-1],['0:1',-3]],-3);
+  const guard=quadratic([['2:4',1]],1),product=n=>quadratic([['2:3',1]],n);
+  const expected=[{terms:[['1',rational(1)]],value:rational(1)}];
+  assert.deepEqual(sectionOf([p,y,z,product(7),guard]),expected);
+  assert.deepEqual(sectionOf([guard,z,{terms:[...y.terms,...p.terms],value:rational(-4)},p,product(7)]),expected);
+  assert.deepEqual(sectionOf([p,y,z,product(6),guard]),[],'both anchor factors still have realizations');
+});
+
 test('[Gram section/native marker] three original end distances fix both radii without a common centre',()=>{
   const {f,path,groups}=orthogonalPaths({x:2,y:3},([x,y,z])=>[-z,x,-y]);
   const x=[0,1,'x'],y=[1,1,'y'];
