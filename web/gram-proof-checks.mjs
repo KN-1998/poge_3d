@@ -292,6 +292,39 @@ test('[Gram proof/thin border] a single missing character becomes a complete act
   check(U);check([U[0],...U.slice(1).reverse()]);
 });
 
+test('[Gram proof/sparse border] a wide tensor border closes on sparse exact relations',()=>{
+  const pairs=[0,...charPairs(7)],U=pairs.map(String);
+  const W=[...new Set(pairs.flatMap(i=>pairs.map(j=>String(i^j))))];
+  const product=(a,b)=>charRead(Number(a)^Number(b));
+  const check=u=>{
+    const first=radialBorderStep(u.slice(1),u,W,product,exactTerms);
+    assert.equal(first.space.length,57);assert.equal(first.tail.length,7);
+    assert.ok(first.tail.length*(u.length-1)>first.space.length);
+    const A=radialBorderAction(u,W,product,exactTerms);
+    assert.equal(A.ids.length,64);assert.equal(A.cyclic,true);
+    // All commutators vanish and every nonconstant generator squares to 1.
+    for(const g of u.slice(1))for(const k of A.ids) {
+      const image=A.action.get(g).get(k);
+      assert.equal(image.length,1);
+      assert.deepEqual(A.action.get(g).get(image[0][0]),charRead(k));
+    }
+    for(const g of u.slice(2))for(const k of A.ids) {
+      const a=A.action.get(g),b=A.action.get(u[1]);
+      assert.deepEqual(a.get(b.get(k)[0][0]),b.get(a.get(k)[0][0]));
+    }
+  };
+  check(U);check([U[0],...U.slice(1).reverse()]);
+  // Shear the first reading by a second, so single-term matching is insufficient.
+  const [x,y]=U.slice(1),slant=(key,sign)=>key===x?[[x,q(1)],[y,q(2*sign)]]:charRead(key);
+  const sheared=(a,b)=>exactTerms(slant(a,1).flatMap(([i,p])=>slant(b,1).flatMap(([j,r])=>
+    slant(String(Number(i)^Number(j)),-1).map(([k,c])=>[k,mul(mul(p,r),c)]))));
+  const A=radialBorderAction(U,W,sheared,exactTerms);
+  assert.equal(A.ids.length,64);assert.equal(A.cyclic,true);
+  const apply=(i,v)=>exactTerms(v.flatMap(([k,c])=>A.action.get(i).get(k).map(([j,p])=>[j,mul(c,p)])));
+  for(const k of A.ids)assert.deepEqual(new Map(apply(x,apply(x,charRead(k)))),new Map(exactTerms([
+    [k,q(5)],...apply(x,apply(y,charRead(k))).map(([j,p])=>[j,mul(q(4),p)]),[k,q(-8)]])));
+});
+
 test('[Gram proof/partial core] the finite support retains a quadratic readout beside a polynomial fibre',()=>{
   // Product of the eight-character algebra with Q[x]. The global unit
   // is separate from the unit e of the finite factor. No x value is read.

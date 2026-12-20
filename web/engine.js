@@ -2078,32 +2078,57 @@ function radialRestrictLift(lift,relations,combine) {
 
 // Extend the shared products from a known domain by commutation, keeping
 // a complement only for columns that are not read by existing coordinates.
-function radialBorderStep(generators,domain,frame,product,combine) {
-  const one=rational(1),unit=k=>[[k,one]],inside=new Set(frame);
+function radialBorderStep(generators,domain,frame,product,combine,budget=Infinity) {
+  const one=rational(1),zero=rational(0),unit=k=>[[k,one]],known=new Set(domain);
   const scale=(u,q)=>u.map(([i,p])=>[i,qMul(p,q)]);
-  const difference=(u,v)=>combine([...u,...scale(v,qNeg(one))]);
-  const border=k=>k.startsWith('!'),known=new Set(domain);
+  const border=k=>k.startsWith('!');
+  const compare=(i,j)=>Number(border(j))-Number(border(i))||Number(i==='0')-Number(j==='0')||i.localeCompare(j);
   const column=(u,w)=>known.has(w)?product(u,w):unit('!'+u+'/'+w);
   const apply=(u,v)=>combine(v.flatMap(([w,q])=>scale(column(u,w),q)));
-  const rows=[];
+  const basis=new Map(),pure=[];
+  let fill=0;
+  const add=terms=>{
+    const row=new Map(terms);
+    while(row.size) {
+      let p;
+      for(const k of row.keys())if(p===undefined || compare(k,p)<0)p=k;
+      const q=row.get(p),base=basis.get(p);
+      row.delete(p);
+      if(!base) {
+        const normalized=scale([...row],qDiv(one,q));
+        basis.set(p,normalized);
+        if(!border(p))pure.push([...normalized,[p,one]]);
+        fill+=row.size+1;
+        return;
+      }
+      for(const [k,v] of base) {
+        const c=qAdd(row.get(k)??zero,qNeg(qMul(q,v)));
+        if(c[0])row.set(k,c);else row.delete(k);
+      }
+    }
+  };
   if(frame.length!==domain.length)for(const [i,u] of generators.entries())
-    for(const v of generators.slice(i+1))for(const w of domain)
-      extendAffineBasis(rows,difference(apply(u,product(v,w)),apply(v,product(u,w))));
-  let form,read,relations=0;
-  for(;;) {
-    form=affineReduce(rows.map(r=>({terms:[...r],value:0})),
-      (i,j)=>Number(border(j))-Number(border(i))||Number(i==='0')-Number(j==='0')||i.localeCompare(j));
-    const pure=form.pivots.filter(k=>inside.has(k)).length;
-    if(pure===frame.length)return;
-    if(pure===relations)break;
-    const count=rows.length;
-    for(const {terms} of radialRows(form).slice(form.rank-pure))
-      for(const u of generators)extendAffineBasis(rows,apply(u,terms));
-    if(rows.length===count)break;
-    relations=pure;
+    for(const v of generators.slice(i+1))for(const w of domain) {
+      add(combine([...apply(u,product(v,w)),...scale(apply(v,product(u,w)),qNeg(one))]));
+      if(fill>budget)return null;
+    }
+  // Only relations already inside the frame have a defined next product.
+  // Each added generator of that intersection is propagated exactly once.
+  for(let i=0;i<pure.length;i++) {
+    if(pure.length===frame.length)return;
+    for(const u of generators) {
+      add(apply(u,pure[i]));
+      if(fill>budget)return null;
+    }
   }
-  read=affineCoordinates(form);
-  const space=frame.filter(i=>!form.pivots.includes(i)),spill=new Map();
+  const reduced=new Map(),read=k=>reduced.get(k)??unit(k);
+  for(const p of [...basis.keys()].sort(compare).reverse()) {
+    const row=combine(basis.get(p).flatMap(([k,q])=>scale(read(k),qNeg(q))));
+    fill+=row.length;
+    if(fill>budget)return null;
+    reduced.set(p,row);
+  }
+  const space=frame.filter(i=>!basis.has(i)),spill=new Map();
   let next=frame.reduce((n,k)=>Math.max(n,Number(k)+1),0);
   const label=k=>{
     if(!border(k))return k;
@@ -2120,11 +2145,14 @@ function radialBorderAction(names,frame,product,combine) {
   let chart=radialBorderStep(generators,names,frame,product,combine);
   if(!chart)return;
   const {space,tail,columns}=chart;
-  // One bounded extension for a thin border: fewer new slots than the
-  // retained reading space. Never grow the polynomial degree in a loop.
-  if(tail.length && tail.length*generators.length<=space.length) {
-    chart=radialBorderStep(generators,space,[...space,...tail],(u,w)=>columns.get(u).get(w),combine);
-    if(!chart)return;
+  // The size of the formal tensor border is not its elimination cost.
+  // Allow one sparse extension, bounding retained coefficients, not degree.
+  if(tail.length) {
+    const wide=tail.length*generators.length>space.length;
+    const next=radialBorderStep(generators,space,[...space,...tail],(u,w)=>columns.get(u).get(w),combine,
+      wide?2*space.length*space.length:Infinity);
+    if(next===undefined)return;
+    if(next)chart=next;
   }
   const free=chart.space,known=new Set(free),actions=new Map(),annihilator=[],queue=[];
   const scale=(u,q)=>u.map(([i,p])=>[i,qMul(p,q)]);
