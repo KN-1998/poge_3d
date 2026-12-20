@@ -669,6 +669,27 @@ test('[Gram section/finite support] a zero radius removes only its own readout c
   assert.deepEqual(sectionOf([quadratic([['1:1',1],['0:1',-1]],2)]),[]);
 });
 
+test('[Gram section/cyclic table] a hidden multiplier recovers a whole table from three input rows',()=>{
+  // s=b-a, b=s², c=s³. Only s's three products are supplied.
+  const rows=[quadratic([['1:1',-1],['1:2',1],['0:3',-1],['0:2',1]]),
+    quadratic([['1:2',-1],['2:2',1],['0:3',-1]]),quadratic([['1:3',-1],['2:3',1],['0:2',-4]],-4)];
+  const expected=[{terms:[['1',[1n,1n]],['3',[1n,2n]]],value:[2n,1n]},
+    {terms:[['2',[1n,1n]]],value:[2n,1n]}];
+  assert.deepEqual(sectionOf(rows),expected);
+  const [a,b,c]=rows;
+  assert.deepEqual(sectionOf([c,{...b,terms:[...a.terms,...b.terms]},a]),expected);
+  assert.deepEqual(sectionOf([a,b]),[],'an incomplete orbit is not a finite table');
+});
+
+test('[Gram section/cyclic constraints] structure completion does not replace the residual rows',()=>{
+  const a=quadratic([['1:1',1],['0:2',-1]]),b=quadratic([['1:2',1],['0:3',-1]]),
+    c=quadratic([['1:3',1],['0:2',-3]],-2),d=quadratic([['2:2',1],['0:2',-4]],-4);
+  // (x²-1)(x²-2)=0 spans all four lifted readouts over C before d.
+  assert.deepEqual(sectionOf([a,b,c]),[]);
+  assert.deepEqual(sectionOf([c,d,b,a]),[{terms:[['1',[1n,1n]],['3',[-1n,2n]]],value:[0n,1n]},
+    {terms:[['2',[1n,1n]]],value:[2n,1n]}]);
+});
+
 test('[Gram section/native marker] three original end distances fix both radii without a common centre',()=>{
   const {f,path,groups}=orthogonalPaths({x:2,y:3},([x,y,z])=>[-z,x,-y]);
   const x=[0,1,'x'],y=[1,1,'y'];

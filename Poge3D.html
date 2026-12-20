@@ -2381,32 +2381,83 @@ function radialSectionRows(equations) {
     value:terms.reduce((v,[i,q])=>qAdd(v,qMul(q,origin(i))),rational(0))}));
 }
 
-// A complete marked product table becomes a finite readout algebra modulo
-// its associator ideal. Weighted trace removes nilpotents and components
-// with zero radii, without factoring, signs or root isolation.
-function radialFiniteRows(equations, positive) {
-  const slots=[...new Set(equations.flatMap(({terms})=>terms.flatMap(([k])=>k.slice(2).split(':'))))]
-    .filter(k=>k!=='0').sort();
-  if(!slots.length || equations.length!==slots.length*(slots.length+1)/2)return [];
-  const ids=['0',...slots],table=new Map();
-  const zero=rational(0),one=rational(1);
-  for(const {terms,value} of equations) {
-    const products=terms.filter(([k])=>!radialLinear(k));
-    if(products.length!==1)return [];
-    const [[key,lead]]=products;
-    table.set(key,[['0',qDiv(value,lead)],...terms.filter(([k])=>radialLinear(k))
-      .map(([k,q])=>[k.slice(4),qDiv(qNeg(q),lead)])].filter(([,q])=>q[0]));
+// Multipliers whose whole action is read from the input: s*x_j has no
+// free quadratic coordinate for any j. Close the orbit of 1 by rank.
+// When it spans the readouts, applying the same words gives every product.
+function radialCyclicTable(slots,read,combine) {
+  const zero=rational(0),one=rational(1),ids=['0',...slots],obstructions=[];
+  const key=(i,j)=>gramKey(Number(i),Number(j));
+  const expansions=new Map();
+  for(const j of slots) {
+    const rows=new Map();
+    for(const i of slots) {
+      const k=key(i,j);
+      if(!expansions.has(k))expansions.set(k,read(k));
+      for(const [l,q] of expansions.get(k))if(l && !radialLinear(l)) {
+        if(!rows.has(l))rows.set(l,[]);
+        rows.get(l).push([i,q]);
+      }
+    }
+    for(const row of rows.values()) {
+      extendAffineBasis(obstructions,row);
+      if(obstructions.length===slots.length)return;
+    }
   }
-  if(table.size!==equations.length)return [];
-  const product=(i,j)=>i==='0'||j==='0'?[[i==='0'?j:i,one]]:table.get(gramKey(Number(i),Number(j)));
+  const generators=affineKernel(matrixRows(obstructions.map(row=>slots.map(i=>row.get(i)??zero)),slots),slots);
+  const unit=i=>[[i,one]],scale=(q,u)=>u.map(([i,p])=>[i,qMul(q,p)]);
+  const operators=generators.map(({terms})=>{
+    const form=terms.map(([i,q])=>[i,rational(q)]);
+    const columns=new Map([['0',form],...slots.map(j=>[j,
+      combine(form.flatMap(([i,q])=>scale(q,expansions.get(key(i,j)))))
+        .map(([k,p])=>[k?k.slice(4):'0',p])])]);
+    return u=>combine(u.flatMap(([i,q])=>scale(q,columns.get(i))));
+  });
+  const basis=[new Map(unit('0'))],words=[{terms:unit('0')}];
+  for(let parent=0;parent<words.length && words.length<ids.length;parent++)for(const apply of operators) {
+    const terms=apply(words[parent].terms);
+    if(extendAffineBasis(basis,terms))words.push({terms,parent,apply});
+    if(words.length===ids.length)break;
+  }
+  if(words.length!==ids.length)return;
+  const marker=k=>k.startsWith('@');
+  const chart=affineCoordinates(affineReduce(words.map(({terms},i)=>({terms:[...terms,['@'+i,qNeg(one)]],value:0})),
+    (a,b)=>Number(marker(a))-Number(marker(b)) || a.localeCompare(b)));
+  const table=new Map();
+  for(const [a,j] of slots.entries()) {
+    const values=[unit(j)];
+    for(const {parent,apply} of words.slice(1))values.push(apply(values[parent]));
+    for(const i of slots.slice(a))table.set(key(i,j),combine(chart(i).flatMap(([k,q])=>scale(q,values[Number(k.slice(1))]))));
+  }
+  return table;
+}
+
+// A marked product table becomes a finite readout algebra modulo its
+// associator ideal. Weighted trace removes nilpotents and zero radii.
+function radialFiniteRows(reduced,positive) {
+  const slots=[...new Set(reduced.columns
+    .flatMap(k=>k.slice(2).split(':')))].filter(k=>k!=='0').sort();
+  if(!slots.length || reduced.rank<slots.length)return [];
+  const ids=['0',...slots],zero=rational(0),one=rational(1),readout=affineCoordinates(reduced);
   const combine=terms=>{
     const sum=new Map();
     for(const [i,q] of terms)sum.set(i,qAdd(sum.get(i)??zero,q));
     return [...sum].filter(([,q])=>q[0]);
   };
+  const complete=reduced.rank===slots.length*(slots.length+1)/2;
+  const table=complete?new Map(reduced.pivots.map(k=>[k,readout(k).map(([i,q])=>[i?i.slice(4):'0',q])])):
+    radialCyclicTable(slots,readout,combine);
+  if(!table)return [];
+  const product=(i,j)=>i==='0'||j==='0'?[[i==='0'?j:i,one]]:table.get(gramKey(Number(i),Number(j)));
   const times=(i,u)=>combine(u.flatMap(([j,q])=>product(i,j).map(([k,p])=>[k,qMul(q,p)])));
   const basis=[],queue=[];
   const add=terms=>{if(extendAffineBasis(basis,terms))queue.push(terms);};
+  // Synthesized products are consequences, not a substitute for input.
+  if(!complete)for(const {terms,value} of radialRows(reduced)) {
+    add(combine([['0',qNeg(value)],...terms.flatMap(([k,q])=>{
+      const [a,b]=k.slice(2).split(':');return product(a,b).map(([i,p])=>[i,qMul(q,p)]);
+    })]));
+    if(basis.length===ids.length)return [{terms:[],value:1}];
+  }
   for(const [a,i] of slots.entries())for(const j of slots.slice(a+1))for(const k of slots) {
     add(combine([...times(i,product(j,k)),...times(j,product(i,k)).map(([l,q])=>[l,qNeg(q)])]));
     if(basis.length===ids.length)return [{terms:[],value:1}];
@@ -2449,7 +2500,7 @@ function radialSection(equations) {
         if(root)added.push({terms:[[i,1]],value:root});
       }
     }
-    if(!added.length)added.push(...radialFiniteRows(basis,linear.pivots.map(read)));
+    if(!added.length)added.push(...radialFiniteRows(reduced,linear.pivots.map(read)));
     if(!added.length)added.push(...radialSectionRows(basis));
     if(!added.length)return linear;
     const next=affineReduce([...radialRows(linear),...added]);
