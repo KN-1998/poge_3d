@@ -731,6 +731,25 @@ test('[Gram section/partial action] a residual product cannot hide a finite scal
     {terms:[['5',[1n,1n]]],value:[1n,1n]}]);
 });
 
+test('[Gram section/hidden partial action] a rank-one coefficient direction need not be a named readout',()=>{
+  // Let t=x+y. The t-linear part is the same partial module, but neither
+  // x nor y has a finite scalar relation in the original names.
+  const rows=[quadratic([['1:1',1],['1:2',2],['2:2',1],['0:1',-3],['0:2',-3]],-2),
+    quadratic([['1:3',1],['2:3',1],['0:3',-1],['0:5',-1]]),
+    quadratic([['1:4',1],['2:4',1],['0:4',-1],['0:5',-1]]),quadratic([['5:6',1]],1)];
+  const eq=(i,j,gain,value)=>({terms:[[String(i),[1n,1n]],[String(j),[BigInt(gain),1n]]],value:[BigInt(value),1n]});
+  const expected=[eq(1,2,1,2),eq(3,5,-1,0),eq(4,5,-1,0)];
+  assert.deepEqual(sectionOf(rows),expected);
+  const [p,q,r,s]=rows;
+  assert.deepEqual(sectionOf([s,{...p,terms:[...p.terms,...r.terms]},q,r]),expected);
+  // t=x-y now has to be zero. A derived scalar is not an original radius
+  // and must not receive a nonzero guard of its own.
+  assert.deepEqual(sectionOf([quadratic([['1:1',1],['1:2',-2],['2:2',1],['0:1',-1],['0:2',1]]),
+    quadratic([['1:3',1],['2:3',-1],['0:3',-1],['0:5',1]]),
+    quadratic([['1:4',1],['2:4',-1],['0:4',-1],['0:5',1]]),s]),
+  [eq(1,2,-1,0),...expected.slice(1)]);
+});
+
 test('[Gram section/native marker] three original end distances fix both radii without a common centre',()=>{
   const {f,path,groups}=orthogonalPaths({x:2,y:3},([x,y,z])=>[-z,x,-y]);
   const x=[0,1,'x'],y=[1,1,'y'];

@@ -1802,22 +1802,25 @@ const matrixRows=(matrix,keys)=>affineReduce(matrix.map(row=>({terms:row.map((q,
 // Pull the second compound back to the section coefficients. It transforms
 // by congruence, so the coefficient row space does not depend on the chart.
 // For a pencil or ternary section it has at most six columns.
-function radialParameterSpan(section) {
-  const basis=[],n=section[0].length,ids=section.map((_,i)=>String(i+1));
+function radialCompound(section,symmetric) {
+  const basis=[],ids=section.map((_,i)=>String(i+1));
   const pairs=k=>Array.from({length:k},(_,i)=>Array.from({length:k-i-1},(_,j)=>[i,i+j+1])).flat();
-  const minors=pairs(n),slots=[...ids.map((_,i)=>[i,i]),...pairs(ids.length)];
-  const keys=slots.map(([a,b])=>gramKey(a+1,b+1));
-  scan: for(const [u,[i,j]] of minors.entries())for(let v=u;v<minors.length;v++) {
-    const [k,l]=minors[v];
+  const minors=pairs(section[0].length),columns=symmetric?minors:pairs(section[0][0].length);
+  const slots=[...ids.map((_,i)=>[i,i]),...pairs(ids.length)],keys=slots.map(([a,b])=>gramKey(a+1,b+1));
+  scan: for(const [u,[i,j]] of minors.entries())for(let v=symmetric?u:0;v<columns.length;v++) {
+    const [k,l]=columns[v];
     const term=(A,B)=>qAdd(qMul(A[i][k],B[j][l]),qNeg(qMul(A[i][l],B[j][k])));
     extendAffineBasis(basis,slots.map(([a,b],c)=>{
       const A=section[a],B=section[b],q=term(A,B);
       return [keys[c],a===b?q:qAdd(q,term(B,A))];
     }));
-    // A one-dimensional remaining lift allows at most one coefficient ray.
-    // The caller verifies the rank of its image against the entire section.
+    // With one lift direction left, verify the final image directly.
     if(basis.length===slots.length-1)break scan;
   }
+  return {basis,ids,keys};
+}
+function radialParameterSpan(section) {
+  const {basis,ids}=radialCompound(section,true);
   const rows=radialHomogeneousRows(basis.map(row=>({terms:[...row],value:rational(0)})),ids.length);
   return affineKernel(affineReduce(rows),ids).map(({terms})=>section[0].map((row,i)=>row.map((_,j)=>
     terms.reduce((sum,[k,q])=>qAdd(sum,qMul(rational(q),section[Number(k)-1][i][j])),rational(0)))));
@@ -2064,25 +2067,56 @@ function radialObservedBasis(ids,names,combine,action,product,basis,guards) {
   kill(discard.map(r=>[...r]));
 }
 
-// With a certified scalar square, missing action columns stay free.
-// Use two copies of the readouts and impose only the input's full t-linear slice.
+// A rectangular rank-one input [Q | linear] certifies a scalar square
+// even if its direction is a combination rather than one named readout.
+function radialHiddenAnchor(input,ids) {
+  const n=ids.length,zero=rational(0);
+  if(input.length>n)return; // leave wide primal sections to other proofs
+  const section=input.map(({terms})=>{
+    const row=new Map(terms),coefficient=(i,j)=>row.get(gramKey(Number(i),Number(j)))??zero;
+    return ids.map(i=>[...ids.map(j=>i===j?coefficient(i,j):qDiv(coefficient(i,j),rational(2))),coefficient('0',i)]);
+  });
+  const {basis,keys}=radialCompound(section,false);
+  if(basis.length!==keys.length-1)return;
+  const [lift]=affineKernel(affineReduce(basis.map(row=>({terms:[...row],value:0}))),keys);
+  const entries=new Map(lift.terms),k=input.findIndex((_,i)=>entries.has(gramKey(i+1,i+1)));
+  if(k<0)return;
+  const weights=input.map((_,j)=>rational(entries.get(gramKey(k+1,j+1))??0));
+  const sum=values=>values.reduce((z,v,j)=>qAdd(z,qMul(weights[j],v)),zero);
+  const Q=ids.map((_,i)=>Array.from({length:n+1},(_,j)=>sum(section.map(M=>M[i][j]))));
+  const i=Q.findIndex((row,j)=>row[j][0]);
+  if(i<0)return;
+  const d=Q[i][i];
+  if(Q.some((row,j)=>row.some((q,l)=>qAdd(qMul(d,q),qNeg(qMul(row[i],Q[i][l])))[0])))return;
+  return {scalar:ids.flatMap((k,j)=>Q[i][j][0]?[[k,qDiv(Q[i][j],d)]]:[]),
+    a:qNeg(qDiv(Q[i][n],d)),b:qDiv(sum(input.map(r=>r.value)),d)};
+}
+
+// Compile t*v without assuming any particular action columns are known.
+// Elimination intersects the entire input with V+tV, then forgets t*v.
 function radialAnchoredRows(reduced,slots,read,combine,positive) {
   const ids=['0',...slots],one=rational(1),zero=rational(0),input=radialRows(reduced),rows=[];
   const marked=k=>k.startsWith('@'),tag=k=>'@'+k,guards=radialGuards(ids,positive);
-  for(const t of slots) {
-    const self=gramKey(Number(t),Number(t)),linear=gramKey(0,Number(t)),square=read(self);
-    if(square.some(([k])=>k && k!==linear))continue;
-    const squareTerms=new Map(square),a=squareTerms.get(linear)??zero,b=squareTerms.get('')??zero;
-    const supported=k=>radialLinear(k)||k.slice(2).split(':').includes(t);
-    const chart=affineReduce(input,(i,j)=>Number(supported(i))-Number(supported(j))||i.localeCompare(j));
+  const anchors=slots.flatMap(t=>{
+    const linear=gramKey(0,Number(t)),square=read(gramKey(Number(t),Number(t)));
+    if(square.some(([k])=>k && k!==linear))return [];
+    const parts=new Map(square);
+    return [{scalar:[[t,one]],a:parts.get(linear)??zero,b:parts.get('')??zero}];
+  });
+  if(!anchors.length) {
+    const hidden=radialHiddenAnchor(input,slots);
+    if(hidden)anchors.push(hidden);
+  }
+  const lifted=k=>marked(k)||radialLinear(k);
+  for(const {scalar,a,b} of anchors) {
+    const chart=affineReduce([...input,...ids.map(j=>({terms:[
+      ...scalar.map(([i,q])=>[gramKey(Number(i),Number(j)),q]),[tag(j),qNeg(one)]],value:0}))],
+      (i,j)=>Number(lifted(i))-Number(lifted(j))||i.localeCompare(j));
     const basis=[],multiply=u=>combine(u.flatMap(([i,q])=>marked(i)?
       [[i,qMul(a,q)],[i.slice(1),qMul(b,q)]]:[[tag(i),q]]));
-    const add=u=>{extendAffineBasis(basis,u);extendAffineBasis(basis,multiply(u));};
-    add([[t,one],[tag('0'),qNeg(one)]]);
-    for(const {terms,value} of radialRows(chart).slice(chart.pivots.filter(k=>!supported(k)).length)) {
-      add(combine([['0',qNeg(value)],...terms.map(([k,q])=>{
-        const [i,j]=k.slice(2).split(':');return [i==='0'?j:tag(i===t?j:i),q];
-      })]));
+    for(const {terms,value} of radialRows(chart).slice(chart.pivots.filter(k=>!lifted(k)).length)) {
+      const u=[['0',qNeg(value)],...terms.map(([k,q])=>[marked(k)?k:k.slice(4),q])];
+      extendAffineBasis(basis,u);extendAffineBasis(basis,multiply(u));
     }
     const action=(k,u)=>k==='0'?u:multiply(u);
     radialObservedBasis([...ids,...ids.map(tag)],['0','1'],combine,action,
