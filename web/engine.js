@@ -332,7 +332,7 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
       couplings.push({reason:'coupled-length-angle-block',lines:pairIds(...lines)});
     if(old && source==='sibling-distance' && !old.provisional && !provisional)
       redundant.push({reason:'distance-implied-by-lengths-and-angle',lines:pairIds(...lines),excess:1});
-    if(!old) rows.set(key,{lines:pairIds(...lines),angle,source,provisional,...(source==='endpoint-boundary'?{derived:true}:{})});
+    if(!old) rows.set(key,{lines:pairIds(...lines),angle,source,provisional,...(source.startsWith('endpoint-')?{derived:true}:{})});
   };
   for(const row of directionEquations(doc)) put(row.lines,row.angle,'angle');
   const endpointRows=[];
@@ -408,14 +408,16 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
     const floating=new Set(freeAngles.flatMap(g=>g.terms.map(t=>angleKey(t.lines))));
     const fixedRows=[...rows.values()].filter(r=>!floating.has(angleKey(r.lines)));
     const base=[{terms:[[gramKey(0,0),1]],value:1}], pending=[], paths=new Map(), boundaries=new Map();
-    const {square,weight,product,ratio}=radialMetric(lengths);
+    const metric=radialMetric(lengths), {square,weight,ratio}=metric, owner=id=>lengths.get(id)?.group?.[0]??id;
     // A measured radius or acos of a chord is not a rational Gram coefficient.
     const addDot=(lines,cos)=>{
-      const factor=cos===0?rational(0):product(lines);
-      if(factor)base.push({terms:[[gramKey(...lines),1]],value:qMul(factor,rational(cos))});
+      const equation=directionGram(lines,cos,metric,owner);
+      if(equation)base.push(equation);
     };
     for(const n of doc.nodes) if(n.id && square(n.id))
       base.push({terms:[[gramKey(n.id,n.id),1]],value:square(n.id)});
+    for(const group of doc.equalLengths??[])for(const id of group.slice(1))
+      base.push({terms:[[gramKey(group[0],group[0]),1],[gramKey(id,id),-1]],value:0});
     for(const {points,value} of doc.distances??[]) if(rows.get(angleKey(points))?.source==='sibling-distance' && points.every(square))
       base.push({terms:distanceGram(pathBetween(id=>nodes.get(id),points)),value:qSquare(value)});
     for(const row of fixedRows) if(row.source==='angle')addDot(row.lines,cosine(row.angle));
@@ -432,12 +434,13 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
     const anchorKeys=new Set();
     for(const row of endpointRows) {
       const path=pathBetween(id=>nodes.get(id),row.points);paths.set(row,path);
-      if(!path.every(t=>fixedLength(t.id))) continue;
-      const radii=path.map(t=>length(t.id)), total=radii.reduce((a,b)=>a+b,0), low=Math.max(0,2*radii.reduce((a,b)=>Math.max(a,b),0)-total);
-      assert(row.value>=low-TOL*Math.max(1,total) && row.value<=total+TOL*Math.max(1,total),
-        'E-CONFLICT',{reason:'path-length-bounds',related:row.points,required:row.value,range:[low,total]});
-      const boundary=pathBoundary(path,id=>qRoot(square(id)),row.value);
-      if(boundary) boundaries.set(row,boundary);
+      if(path.every(t=>fixedLength(t.id))) {
+        const radii=path.map(t=>length(t.id)), total=radii.reduce((a,b)=>a+b,0), low=Math.max(0,2*radii.reduce((a,b)=>Math.max(a,b),0)-total);
+        assert(row.value>=low-TOL*Math.max(1,total) && row.value<=total+TOL*Math.max(1,total),
+          'E-CONFLICT',{reason:'path-length-bounds',related:row.points,required:row.value,range:[low,total]});
+        const boundary=pathBoundary(path,id=>qRoot(square(id)),row.value);
+        if(boundary)boundaries.set(row,boundary);
+      }
       const terms=distanceGram(path);pending.push({terms,value:qSquare(row.value)});
       for(const [key] of terms) {
         const [,a,b]=key.split(':').map(Number);
@@ -448,22 +451,32 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
     const baseReduced=gramReduce(base,gramIds), basis=baseReduced.rows.slice(0,baseReduced.rank).map(r=>new Map([...r].filter(([k,v])=>k && v[0])));
     const reduced=gramReduce([...base,...pending],gramIds), representedBase=[...base,...baseReduced.consequences];
     for(const row of reduced.rows.slice(0,reduced.rank)) {
-      const terms=[...row].filter(([key,v])=>key && v[0]);if(terms.length!==1) continue;
-      const [key,coefficient]=terms[0], [,a,b]=key.split(':').map(Number);
-      if(a===b || rows.has(angleKey([a,b])) && !floating.has(angleKey([a,b])) || !fixedLength(a) || !fixedLength(b)) continue;
-      const w=weight([a,b]);if(!w)continue;
-      const independent=extendAffineBasis(basis,key);if(!independent && !floating.has(angleKey([a,b]))) continue;
-      const dot=qDiv(row.get(''),coefficient), q=qDiv(qSquare(dot),w);
+      const equation=[...row].filter(([key,v])=>key && v[0]);if(equation.length>2)continue;
+      const terms=equation.map(([key,v])=>[...key.slice(2).split(':').map(Number),v]);
+      const cross=terms.find(([a,b])=>a!==b);if(!cross)continue;
+      const [a,b,coefficient]=cross,keyAngle=angleKey([a,b]),rhs=row.get('');
+      if(rows.has(keyAngle) && !floating.has(keyAngle))continue;
+      let dot,q;
+      if(terms.length===1) {
+        const w=weight([a,b]);if(rhs[0] && !w)continue;
+        dot=qDiv(rhs,coefficient);q=w?qDiv(qSquare(dot),w):rational(0);
+      } else {
+        // On one positive radius class a cross term divided by its
+        // diagonal is already a cosine, even with no observed radius.
+        const [i,j,scale]=terms.find(t=>t!==cross);
+        if(rhs[0] || i!==j || owner(i)!==owner(a) || owner(i)!==owner(b))continue;
+        dot=qDiv(qNeg(scale),coefficient);q=qSquare(dot);
+      }
+      if(!extendAffineBasis(basis,equation) && !floating.has(keyAngle))continue;
       const value=(dot[0]<0n?-1:1)*Math.sqrt(Number(q[0])/Number(q[1]));
       assert(finite(value),'E-SOLVE',{reason:'gram-coefficient-range',related:[a,b]});
       assert(value>=-1-TOL && value<=1+TOL,'E-CONFLICT',{reason:'gram-dot-outside-unit-interval',related:[a,b],value});
       const angle=Math.acos(clamp(value,-1,1));
       assert(!pole(angle) || q[0]===q[1],'E-SOLVE',
         {reason:'unresolved-gram-pole',related:[a,b]});
-      const keyAngle=angleKey([a,b]);
       if(floating.has(keyAngle)) rows.delete(keyAngle);
-      put([a,b],angle,'endpoint-distance');
-      representedBase.push({terms:[[key,1]],value:dot});
+      put([a,b],angle,'endpoint-distance');rows.get(keyAngle).value=value;
+      representedBase.push({terms:equation,value:rhs});
     }
     const affinePending=affineReduce([...base,...baseReduced.consequences,...pending]);
     const excess=pending.length-(affinePending.rank-baseReduced.rank);
@@ -471,7 +484,7 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
     const representedSpace=gramReduce(representedBase,gramIds);
     for(const row of endpointRows) {
       const path=paths.get(row);
-      const represented=path.every(t=>fixedLength(t.id)) && affineDetermines(representedSpace,{terms:distanceGram(path),value:qSquare(row.value)});
+      const represented=affineDetermines(representedSpace,{terms:distanceGram(path),value:qSquare(row.value)});
       if(!represented && !boundaries.has(row)) couplings.push({reason:'unreduced-endpoint-distance-block',lines:path.map(t=>t.id),points:row.points});
     }
     // One boundary input can imply many parallel rows. Count dependent INPUTS,
@@ -570,7 +583,7 @@ function directionRelations(ids, equations) {
   equations=[...equations].sort((a,b)=>Number(!!a.derived)-Number(!!b.derived));
   const adj=new Map(ids.map(id=>[id,[]])), signed=new Map(), groups=new Map(), redundant=[], forest=components();
   for (const row of equations) if (pole(row.angle)) {
-    if (!forest.join(...row.lines) && !row.derived) redundant.push(row.lines);
+    if (!row.derived && !forest.join(...row.lines)) redundant.push(row.lines);
     for (const id of row.lines) adj.get(id).push(row);
   }
   for (const start of adj.keys()) if (!signed.has(start)) {
@@ -581,13 +594,19 @@ function directionRelations(ids, equations) {
       else assert(signed.get(peer).sign===sign,'E-CONFLICT',{reason:'inconsistent-equations',related:ids});
     }
   }
-  const graph=new Map([...groups.keys()].map(id=>[id,new Map()]));
+  const graph=new Map([...groups.keys()].map(id=>[id,new Map()])), inputs=new Set();
   for (const row of equations) if (!pole(row.angle)) {
     const [a,b]=row.lines.map(id=>signed.get(id)), angle=a.sign===b.sign?row.angle:supplement(row.angle);
     const previous=graph.get(a.axis).get(b.axis);
     assert(a.axis!==b.axis,'E-CONFLICT',{reason:'inconsistent-equations',related:row.lines});
     assert(!previous || Math.abs(previous.angle-angle)<=TOL,'E-CONFLICT',{reason:'inconsistent-equations',related:row.lines});
-    if (previous) { if(!row.derived) redundant.push(row.lines); continue; }
+    // Quotient all proved axes for solving, but only independent input
+    // poles for this redundancy test: a derived pole may need both rows.
+    if(!row.derived) {
+      const key=angleKey(row.lines.map(forest.find));
+      if(inputs.has(key))redundant.push(row.lines);else inputs.add(key);
+    }
+    if(previous)continue;
     const edge={lines:pairIds(a.axis,b.axis),angle,value:(a.sign===b.sign?1:-1)*(row.value??cosine(row.angle)),source:row.lines,derived:!!row.derived,input:!row.derived && (!row.source || row.source==='angle')};
     // Recover the declared unit BEFORE taking a signed complement. A derived
     // angle (e.g. acos from a distance) cannot certify a grid equality.
@@ -1402,6 +1421,15 @@ function radialMetric(source) {
     const p=weight(lines),q=weight(base);return p && q?qRoot(qDiv(p,q)):null;
   }};
 }
+// One raw Gram compiler for angles, whether solving or exposing the formula.
+function directionGram(lines,cos,metric,owner) {
+  const [a,b]=lines,key=gramKey(a,b);
+  if(!cos)return {terms:[[key,1]],value:0};
+  const p=metric.product(lines);
+  if(p!==null)return {terms:[[key,1]],value:qMul(p,rational(cos))};
+  if(a && b && owner(a)===owner(b))return {terms:[[key,1],[gramKey(a,a),-cos]],value:0};
+  return null;
+}
 function affineReduce(equations,compare) {
   const rows=equations.map(({terms,value})=>{
     const row=new Map();
@@ -1425,8 +1453,9 @@ function affineReduce(equations,compare) {
 }
 // Exact congruence of a CONSTANT Gram block. Zero Schur pivots supply
 // vector identities, not numerical rank at a displayed pose. A missing entry,
-// negative pivot or rank above 3 is not certified by this lightweight domain.
-function gramBlock(matrix) {
+// negative pivot or excessive rank is not certified. Geometric blocks default
+// to rank <=3; a dual exposing form can have any rank.
+function gramBlock(matrix,maxRank=3) {
   const n=matrix.length,a=matrix.map(row=>row.map(q=>rational(q))),basis=Array.from({length:n},(_,i)=>
     Array.from({length:n},(_,j)=>rational(Number(i===j)))),pivots=[],kernel=[],schur=[];
   for(let k=0;k<n;k++) {
@@ -1436,7 +1465,7 @@ function gramBlock(matrix) {
       if(a[k].slice(k).some(q=>q[0]))return null;
       kernel.push(basis[k]);continue;
     }
-    pivots.push(k);if(pivots.length>3)return null;
+    pivots.push(k);if(pivots.length>maxRank)return null;
     for(let i=k+1;i<n;i++) {
       const factor=qDiv(a[i][k],p);
       basis[i]=basis[i].map((q,j)=>qAdd(q,qNeg(qMul(factor,basis[k][j]))));
@@ -1465,16 +1494,33 @@ function affineDetermines(reduced,{terms,value}) {
   // distance equation is still measured by evaluate, with the public Number tolerance.
   return [...row].every(([k,q])=>!k || !q[0]);
 }
-// PSD null energy q'Gq=0 implies Gq=0, hence WHOLE-column equations.
+// PSD zero energy <S,G>=0 implies GS=0, hence WHOLE-column equations.
 // Scan fixed edges and simplicial bags, then bounded reference frontiers; never fill an
 // unknown dot from the current witness. Each saturation pass increases the
 // exact vector-kernel dimension (at most ids.length), not a convergence loop.
 function gramReduce(equations,ids) {
+  const domain=new Set(ids);
   let reduced=affineReduce(equations),kernels=[],kernelRank=0,consequences=[];
   for(;;) {
     const entries=fixedGramEntries(reduced),vertices=ids.filter(id=>entries.has(gramKey(id,id)));
     const graph=new Map(vertices.map(a=>[a,new Set(vertices.filter(b=>a!==b && entries.has(gramKey(a,b))))]));
-    const candidates=[],record=bag=>{
+    const candidates=[];
+    // Canonical zero-RHS rows can expose a PSD face before any radius is fixed.
+    // Off-diagonal coefficients are halved because trace(SG) counts them twice.
+    // This is a sufficient certificate; PSD combinations of several RREF rows
+    // are not searched. Reuse the same column closure as fixed-block kernels.
+    for(const row of reduced.rows.slice(0,reduced.rank)) {
+      if(row.get('')[0])continue;
+      const terms=[...row].filter(([key,q])=>key && q[0]);
+      if(terms.some(([key])=>!/^g:\d+:\d+$/.test(key)))continue;
+      const support=[...new Set(terms.flatMap(([key])=>key.slice(2).split(':').map(Number)))].sort((a,b)=>a-b);
+      if(support.some(id=>!domain.has(id) || !(row.get(gramKey(id,id))?.[0]>0n)))continue;
+      const matrix=support.map(a=>support.map(b=>{
+        const q=row.get(gramKey(a,b))??rational(0);return a===b?q:qDiv(q,rational(2));
+      })),face=gramBlock(matrix,support.length);
+      if(face)for(const j of face.pivots)candidates.push({terms:support.map((id,i)=>[String(id),matrix[i][j]]),value:0});
+    }
+    const record=bag=>{
       const block=gramBlock(bag.map(a=>bag.map(b=>entries.get(gramKey(a,b)))));
       if(block)for(const q of block.kernel)candidates.push({terms:bag.map((id,i)=>[String(id),q[i]]),value:0});
       return block;
@@ -1562,8 +1608,8 @@ function sphericalMetric(program,id,rows) {
 
 // Incremental coefficient-row independence. Reuse the rational affine basis;
 // do not emit an implied angular row as a new user constraint or overdefinition.
-function extendAffineBasis(basis, key) {
-  const row=new Map([[key,rational(1)]]);
+function extendAffineBasis(basis, terms) {
+  const row=new Map(terms);
   const pivot=r=>[...r.keys()].filter(k=>r.get(k)[0]).sort()[0];
   for(const base of basis) {
     const p=pivot(base), value=row.get(p);if(!value?.[0]) continue;
@@ -1590,7 +1636,7 @@ function affineNormalForm(equations) {
 // remain explicit obligations, NOT a claim of arbitrary-geometry completeness.
 function constraintNormalForm(doc, cache) {
   const bones=doc.nodes.filter(n=>n.id), nodes=new Map(doc.nodes.map(n=>[n.id,n]));
-  const equations=[], residuals=[], g=gramKey, {square,product,ratio}=radialMetric(cache);
+  const equations=[], residuals=[], g=gramKey, metric=radialMetric(cache), {square,ratio}=metric;
   const owner=id=>cache.get(id)?.lengthGroup?.[0]??id;
   const add=(terms,value=0)=>equations.push({terms,value});
   add([[g(0,0),1]],1);
@@ -1598,10 +1644,8 @@ function constraintNormalForm(doc, cache) {
   for(const ids of doc.equalLengths??[]) for(const id of ids.slice(1)) add([[g(ids[0],ids[0]),1],[g(id,id),-1]]);
   for(const {points,value} of doc.distances??[]) add(distanceGram(pathBetween(id=>nodes.get(id),points)),qSquare(value));
   for(const row of directionEquations(doc)) {
-    const [a,b]=row.lines, value=cosine(row.angle), p=value?product(row.lines):null;
-    if(value===0) add([[g(a,b),1]]);
-    else if(p!==null) add([[g(a,b),1]],qMul(p,rational(value)));
-    else if(a!==0 && b!==0 && owner(a)===owner(b)) add([[g(a,b),1],[g(a,a),-value]]);
+    const equation=directionGram(row.lines,cosine(row.angle),metric,owner);
+    if(equation)equations.push(equation);
     else residuals.push({kind:'angle-product',lines:row.lines,value:row.angle,
       expression:'G[a,b]=sqrt(G[a,a]*G[b,b])*cos(angle); G[0,0]=1'});
   }

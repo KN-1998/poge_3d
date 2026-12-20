@@ -314,3 +314,77 @@ test('[Gram dual/degenerate] rank-two observations cannot kill the unobserved no
   columns.forEach((c,j)=>c.forEach((v,i)=>eq.push({terms:[[g(i+1,j+4),1]],value:v})));
   assert.ok(!affineDetermines(gramReduce(eq,ids),{terms:[[g(4,6),1]],value:1}));
 });
+
+
+// Zero energy is a PSD-face identity even when no individual radius is fixed.
+test('[Gram zero-energy/free-metric] one square of an arbitrary vector sum gives its whole Gram column',()=>{
+  const ids=[1,2,3,4,5,6,7],q=[1,-2,3,-4,5,-6],terms=[];
+  for(let i=0;i<q.length;i++)for(let j=i;j<q.length;j++)terms.push(['g:'+ids[i]+':'+ids[j],q[i]*q[j]*(i===j?1:2)]);
+  const r=gramReduce([{terms,value:0}],ids);
+  assert.equal(r.kernels.length,1);
+  for(const id of ids)assert.ok(affineDetermines(r,{terms:q.map((v,i)=>['g:'+Math.min(ids[i],id)+':'+Math.max(ids[i],id),v]),value:0}),'missing column '+id);
+  assert.equal(affineDetermines(r,{terms:[['g:7:7',1]],value:0}),false,'an unrelated radius stays free');
+});
+test('[Gram zero-energy/dual-rank] exposing forms have no geometric rank-three bound',()=>{
+  const ids=[1,2,3,4,5],r=gramReduce([{terms:ids.slice(0,4).map(i=>['g:'+i+':'+i,1]),value:0}],ids);
+  assert.equal(r.kernels.length,4);
+  for(const i of ids.slice(0,4))assert.ok(affineDetermines(r,{terms:[['g:'+i+':5',1]],value:0}));
+  assert.equal(affineDetermines(r,{terms:[['g:5:5',1]],value:0}),false);
+  assert.equal(gramBlock(ids.slice(0,4).map(i=>ids.slice(0,4).map(j=>Number(i===j)))),null,'the geometric Gram rank bound still applies');
+});
+test('[Gram zero-energy/boundaries] positive energy and indefinite forms cannot issue zero-column identities',()=>{
+  const energy=[['g:1:1',1],['g:1:2',2],['g:2:2',1]];
+  for(const value of [1,rational(1n,10n**100n)])assert.equal(gramReduce([{terms:energy,value}],[1,2,3]).kernels.length,0);
+  assert.equal(gramReduce([{terms:[['g:1:1',1],['g:2:2',-1]],value:0}],[1,2]).kernels.length,0);
+  assert.equal(gramReduce([{terms:[['g:1:2',1]],value:0}],[1,2]).kernels.length,0);
+});
+test('[Gram zero-energy/row-space] invertible input-row changes preserve the canonical closure',()=>{
+  const energy=[['g:1:1',1],['g:1:2',-4],['g:2:2',4]],pin=[['g:9:9',1]],ids=[1,2,9];
+  const canonical=gramReduce([{terms:energy,value:0},{terms:pin,value:3}],ids);
+  const mixed=gramReduce([{terms:[...energy,...pin],value:3},{terms:[...energy.map(([k,v])=>[k,2*v]),...pin.map(([k,v])=>[k,3*v])],value:9}],ids);
+  assert.equal(canonical.kernels.length,1);
+  assert.deepEqual(mixed.kernels,canonical.kernels);
+  assert.deepEqual(mixed.consequences,canonical.consequences);
+});
+test('[Gram zero-energy/native] endpoint cancellation closes the normal form without saving measured lengths',()=>{
+  const f=fixture(),a=f.ok('draw.start',[1,0,0]),b=f.ok('draw.extend',a,[1,1,0]),c=f.ok('draw.extend',b,[1,0,0]);
+  f.ok('dim.setLength',[O,a],1);f.ok('rel.perpendicular',[O,a],[a,b]);f.ok('rel.perpendicular',[O,a],[b,c]);
+  const before=f.ok('model.normalForm').affine;f.ok('dim.setDistance',O,c,1);
+  const normal=f.ok('model.normalForm').affine,saved=f.ok('file.save'),doc=JSON.parse(saved);
+  assert.ok(normal.rows.some(row=>row.value==='0' && JSON.stringify(row.terms)===JSON.stringify([['g:2:2','1'],['g:3:3','-1']])),'the free radii must be algebraically equal');
+  assert.ok(normal.rows.some(row=>row.value==='0' && JSON.stringify(row.terms)===JSON.stringify([['g:2:3','1'],['g:3:3','1']])),'the cancelling cross dot must be propagated');
+  assert.equal(doc.nodes[2].r.kind,'free');assert.equal(doc.nodes[3].r.kind,'free');assert.deepEqual(doc.equalLengths??[],[]);
+  assert.equal(f.ok('model.definition').dof,null,'general free-radius driving remains an explicit obligation');
+  f.ok('file.open',saved);assert.deepEqual(f.ok('model.normalForm').affine,normal);
+  f.ok('dim.removeDistance',O,c);assert.deepEqual(f.ok('model.normalForm').affine,before);
+  f.ok('history.undo');assert.deepEqual(f.ok('model.normalForm').affine,normal);
+  f.ok('history.redo');assert.deepEqual(f.ok('model.normalForm').affine,before);
+});
+
+
+test('[Gram zero-energy/drive] a free shared radius cancels through the ordinary angular solver',()=>{
+  const f=fixture(),a=f.ok('draw.start',[1,0,0]),b=f.ok('draw.extend',a,[1,1,0]),c=f.ok('draw.extend',b,[1,1,1]);
+  const axis=[O,a],u=[a,b],v=[b,c];
+  f.ok('dim.setLength',axis,1);f.ok('rel.perpendicular',axis,u);f.ok('rel.perpendicular',axis,v);
+  f.ok('rel.equalLength',u,v);f.ok('dim.setDistance',O,c,1);
+  near(pairCosine(f,u,v),-1);expectDefinition(f,{dof:1});
+  const saved=f.ok('file.save');
+  assert.ok(JSON.parse(saved).nodes.slice(2).every(n=>n.r.kind==='free'));
+  f.ok('file.open',saved);expectDefinition(f,{dof:1});
+  f.ok('dim.removeDistance',O,c);expectDefinition(f,{dof:2});
+  f.ok('history.undo');expectDefinition(f,{dof:1});near(pairCosine(f,u,v),-1);
+});
+
+
+test('[Gram zero-energy/round2-drive] signed cross-mother cancellation follows a free radius without moving the spine',()=>{
+  const f=fixture(),a=f.ok('draw.start',[2,0,0]),b=f.ok('draw.extend',O,[0,1,0]),c=f.ok('draw.extend',a,[2,0,1]);
+  const axis=[O,a],u=[O,b],v=[a,c];
+  f.ok('dim.setLength',axis,2);f.ok('rel.perpendicular',axis,u);f.ok('rel.perpendicular',axis,v);
+  f.ok('rel.equalLength',u,v);f.ok('dim.setDistance',b,c,2);near(pairCosine(f,u,v),1);
+  const points=()=>f.api.snapshot().points.slice(1).map(p=>p.position);
+  const spine=points()[0];f.ok('edit.move',[b],[0,3,0]);expectDefinition(f,{dof:1});
+  assert.deepEqual(points()[0],spine);
+  points()[1].forEach((x,k)=>near(x,[0,3,0][k],'driven endpoint'));
+  points()[2].forEach((x,k)=>near(x,[2,3,0][k],'linked endpoint'));
+  f.reject('E-SOLVE','dim.setDistance',b,c,1);
+});

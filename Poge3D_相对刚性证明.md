@@ -764,6 +764,18 @@ C(I) = { G ⪰ 0 : rank(G) ≤ 3，G 满足 I，Χ/Z 与当前实分支相容 }
 
 结论是应共享表示联合关系，而不是继续增加局部判据。当前缺少的正是这种联合表示的通用、稀疏、可终止构造。
 
+### 零能量：同一纤维的线性降维
+
+设母链骨向量组成矩阵 $U$，$G=U^TU$。对任意 $S\succeq0$，有
+
+$$\langle S,G\rangle=\operatorname{tr}(SG)=\|US^{1/2}\|_F^2.$$
+
+因此 $\langle S,G\rangle=0\iff U\operatorname{im}(S)=0\iff GS=0$。固定奇异主块的核、长度未定的母链向量和、多个平方和为零，都落到同一个核约束。若以 $B$ 为这些核方向的公共正交补的正交基，可等价写成 $G=BHB^T$；$H$ 半正定且秩不变。实现不构造 $B$ 或根式，只把 $\operatorname{im}(S)$ 的基代入整列行约简；每轮必须增加一个独立的核方向。系数矩阵 $S$ 不受几何的三维秩限制。这是半正定面约简中的暴露步骤，不引入锥优化器。
+
+驱动只使用可无损转换为已有角约束的行：分母 $\sqrt{G_{ii}G_{jj}}$ 若由输入关系固定，按其归一；若两骨已共享同一个正半径，$G_{ij}=cG_{kk}$（$k$ 同属该长度类）则直接等价于 $\cos\theta=c$。零内积不需半径。只有已交给求解器的关系能反推原端距的左侧，才把该端距从未决耦合中移出；目标值仍由原输入核验。派生的平行或反平行不能反过来证明参与推导的原始角约束冗余。
+
+**最小边界。** 已知 $G_{11}-G_{22}=0$ 与 $G_{12}+G_{22}=0$，两条规范行的系数矩阵都不定，但第一条加第二条的两倍即 $\|u_1+u_2\|^2=0$。单行证书不是任意半正定组合的完备提取器；共享半径仍能用上面的归一化驱动，却不能据此宣称任意约束集的唯一规范式。若长度比例也需由向量块反推，生产可以报告已证明的 Gram 关系，但不会猜测径向参数，或宣称得到了全局最小移动。
+
 ### 生产证书现状
 
 `jointDirectionFibre` 只在可建立规定参考顺序和精确根式闭包时给出充分锁定证书。它以方向内积及有向体积递推，避免世界点坐标；预算超限或参考顺序不可构造时返回未决。它不覆盖一般混合坐标架、任意闭块、等价约束规范式或全局最小移动。生产代码继续只报告已证明的证书范围，不把未命中判成自由或完全约束。
@@ -791,6 +803,7 @@ C(I) = { G ⪰ 0 : rank(G) ≤ 3，G 满足 I，Χ/Z 与当前实分支相容 }
 - Schaefer、Cardinal、Miltzow，*The Existential Theory of the Reals as a Complexity Class: A Compendium*，[arXiv:2407.18006](https://arxiv.org/abs/2407.18006)，A38（指定原点的孤立性，引 Bürgisser–Cucker）。
 - Abel 等，*Who Needs Crossings?*，[arXiv:2510.17737](https://arxiv.org/abs/2510.17737)，定理 3.5（H2N 输入限制），§4 的路径提升思路。上面的球面叉乘归约独立给出，不套用平面杆件结论。
 - Tanigawa，*The Signed Positive Semidefinite Matrix Completion Problem for Odd-K₄ Minor Free Signed Graphs*，[arXiv:1603.08370](https://arxiv.org/abs/1603.08370)。参考球面度量不等式与紧环；不把 PSD 唯一性当三维局部刚性。
+- Drusvyatskiy、Wolkowicz，[*The many faces of degeneracy in conic optimization*](https://arxiv.org/abs/1706.03705)：参考面约简的暴露视角。这里仅验证显式的 `⟨S,G⟩=0`，不求任意暴露矩阵，也不把半正定松弛当作三维实现证明。
 - Grone、Johnson、Sá、Wolkowicz，*Positive definite completions of partial Hermitian matrices*，Linear Algebra and its Applications 58 (1984), 109–124，[DOI](https://doi.org/10.1016/0024-3795(84)90207-6)。经典弦图补全定理的来源。本文只借用其“团块正半定且重叠一致时存在 PSD 补全”的结构，不把无秩限制的 PSD 存在性当作三维相对刚性。
 - Laurent、Varvitsiotis，*The Gram dimension of a graph*，[arXiv:1112.5960](https://arxiv.org/abs/1112.5960)。定义 Gram dimension，并给出 k≤3 时由 K₄ minor 控制三维单位向量 PSD 完成存在性的图级结果。本文只将其作为单位方向子问题的存在证书，不把它当作当前见证的唯一性或完全度定理。
 - Eisenberg-Nagy、Laurent、Varvitsiotis，[arXiv:1203.6602](https://arxiv.org/abs/1203.6602)，定理 3.1 讨论受限秩补全及图正交表示的**存在性**，不是给定实现能否变形。
