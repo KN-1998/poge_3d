@@ -872,7 +872,7 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
         anchorKeys.add(key);addDot([a,b],frameDots.get(key));
       }
     }
-    const identities=gramColumns(lengths.radial?.identities??[],gramIds);
+    const identities=radialConsequences(lengths.radial,gramIds);
     const baseReduced=gramReduce(base,gramIds), basis=baseReduced.rows.slice(0,baseReduced.rank).map(r=>new Map([...r].filter(([k,v])=>k && v[0])));
     const reduced=gramReduce([...base,...identities,...pending],gramIds), representedBase=[...base,...baseReduced.consequences,...identities];
     for(const row of reduced.rows.slice(0,reduced.rank)) {
@@ -1844,7 +1844,10 @@ function radialMetric(source) {
   const square=id=>id===0?rational(1):source.get(id)?.square;
   const weight=([a,b])=>{const x=square(a),y=square(b);return x && y?qMul(x,y):null;};
   return {square,weight,product:lines=>qRoot(weight(lines)),ratio:(lines,base)=>{
-    const p=weight(lines),q=weight(base);return p && q?qRoot(qDiv(p,q)):null;
+    const p=weight(lines),q=weight(base);if(p && q)return qRoot(qDiv(p,q));
+    // A derived product ray may simplify the normal form, never its own input rank.
+    const rays=source.compiled?.radial?.lift?.rays,a=rays?.get(gramKey(...lines)),b=rays?.get(gramKey(...base));
+    return a && b && a[0]===b[0]?qDiv(a[1],b[1]):null;
   }};
 }
 // One raw Gram compiler for angles, whether solving or exposing the formula.
@@ -1853,7 +1856,8 @@ function directionGram(lines,cos,metric,owner) {
   if(!cos)return {terms:[[key,1]],value:0};
   const p=metric.product(lines);
   if(p!==null)return {terms:[[key,1]],value:qMul(p,rational(cos))};
-  if(a && b && owner(a)===owner(b))return {terms:[[key,1],[gramKey(a,a),-cos]],value:0};
+  const gain=a && b && owner(a)===owner(b)?rational(1):metric.ratio(lines,[a,a]);
+  if(gain)return {terms:[[key,1],[gramKey(a,a),qMul(gain,rational(-cos))]],value:0};
   return null;
 }
 function affineReduce(equations,compare) {
@@ -2192,7 +2196,7 @@ function constraintNormalForm(doc, cache) {
   }
   for(const n of bones) if(n.b.kind==='dim') residuals.push({kind:'moving-frame-meridian',line:n.id,parent:n.parent,value:n.b.value});
   residuals.sort((a,b)=>serialize(a).localeCompare(serialize(b)));
-  equations.push(...gramColumns(cache.compiled.radial?.identities??[],doc.nodes.map(n=>n.id)));
+  equations.push(...radialConsequences(cache.compiled.radial,doc.nodes.map(n=>n.id)));
   return {coordinates:'bone-vector-gram',equivalenceScope:'identical-labelled-psd-kernel-closed-affine-row-space',
     affine:affineNormalForm([...equations,...gramReduce(equations,doc.nodes.map(n=>n.id)).consequences]),residuals,
     realization:{positiveLengths:true,gram:'positive-semidefinite-rank-at-most-3',worldAxis:'G[0,0]=1',
@@ -3327,17 +3331,42 @@ function radialChartRows(charts) {
   return rows;
 }
 
-// A bone is the diagonal tensor of its scalar and unit-direction readings.
-// Its kernel includes all cancellations across carriers, not only one axis.
-function radialVectorRows(reads,bones,owner,direction) {
-  const space=affineReduce(reads);if(affineInconsistent(space))return [];
-  const radius=affineCoordinates(space),images=bones.map(({id})=>[String(id),
-    radius(String(owner.get(id))).flatMap(([i,q])=>direction(String(id)).map(([j,p])=>[i+'/'+j,qMul(q,p)]))]);
-  const vectors=[];
+// The same diagonal tensor reads vectors and scalar products. Only reduce
+// columns joined by an image coordinate, never a dense Cartesian product.
+function radialDiagonal(keys,left,right) {
+  const images=keys.map(k=>[k,left(k).flatMap(([i,q])=>right(k).map(([j,p])=>[i+'/'+j,qMul(q,p)]))]);
+  const rows=[];
   for(const block of radialComponents(images,u=>u[1]))if(block.length>1)
-    for(const terms of radialPullback(block))vectors.push({terms,value:0});
-  return vectors;
+    for(const terms of radialPullback(block))rows.push({terms,value:0});
+  return rows;
 }
+function radialLift(reads,owner,exact,groups) {
+  const scalars=affineReduce(reads);if(affineInconsistent(scalars))return;
+  const keys=new Set(exact.flatMap(r=>r.lines)),unit=[];
+  for(const r of exact)unit.push({terms:[[gramKey(...r.lines),1]],value:cosine(r.source)*(r.reflected?-1:1)});
+  for(const {terms,zero} of groups)if(!zero) {
+    const first=terms[0];
+    for(const t of terms) {
+      for(const i of t.lines)keys.add(i);
+      if(t!==first)unit.push({terms:[[gramKey(...t.lines),1],[gramKey(...first.lines),-t.sign*first.sign]],value:0});
+    }
+  }
+  const ids=[...keys];
+  for(const id of ids)unit.push({terms:[[gramKey(id,id),1]],value:1});
+  const angular=gramReduce(unit,ids);if(affineInconsistent(angular))return;
+  const read=affineCoordinates(scalars),radius=i=>Number(i)?read(String(owner.get(Number(i)))):radialFactor('0');
+  const vectors=angular.kernels.length?radialDiagonal(ids.map(String),radius,affineCoordinates(affineReduce(angular.kernels))):[];
+  const rays=new Map(),product=k=>{
+    const [,a,b]=k.split(':');
+    const u=radialSum(radius(a).flatMap(([i,q])=>radius(b).map(([j,p])=>[gramKey(i,j),qMul(q,p)])));
+    if(u.length)rays.set(k,radialRay(u.sort(([a],[b])=>a.localeCompare(b))));
+    return u;
+  };
+  const dots=radialDiagonal(angular.columns,product,affineCoordinates(angular));
+  return {vectors,dots,rays};
+}
+const radialConsequences=(program,ids)=>program?.lift?
+  [...program.lift.dots,...gramColumns(program.lift.vectors,ids)]:[];
 
 // x_i = r_i^2. Fixed right angles give x_i+x_j=d_ij^2; equal
 // radii at a fixed angle give 2(1-cos(a))*x_i=d_ij^2. An arbitrary
@@ -3509,7 +3538,7 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
     graph.get(a).push(edge);graph.get(b).push(edge);covered.add(last.key);
   }
   const visited=new Set(), blocks=[], charts=new Map(), redundant=[];
-  const program={kind:'signed-affine-squared-lengths',dof:0,covered,redundant,blocks,identities:[],sectionPinned:sectionPins.size>0};
+  const program={kind:'signed-affine-squared-lengths',dof:0,covered,redundant,blocks,sectionPinned:sectionPins.size>0};
   const priority=new Map(radiusDrives(doc).map((id,i)=>[owner.get(id),i+1]).reverse());
   const order=id=>priority.get(id)??Infinity, required=owner.get(requiredRadius);
   const input=id=>lengths.get(id)?.operand??classes.get(id)[0].r.value;
@@ -4227,17 +4256,11 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
       })});
   }
   if(replaced.size)program.blocks=program.blocks.filter(b=>!replaced.has(b));
-  if(angles.size && (classes.size<bones.length || doc.distances?.length)) {
-    const exact=[...angles.values()].filter(r=>exactCos(r.source));
-    if(exact.some(r=>cosine(r.source))) {
+  if(classes.size<bones.length || doc.distances?.length) {
+    const exact=[...angles.values()].filter(r=>exactCos(r.source)),groups=doc.equalAngles??[];
+    if(groups.length || exact.some(r=>cosine(r.source))) {
       reads.push(...radialChartRows(charts));
-      if(reads.length || classes.size<bones.length) {
-        const ids=[...new Set(exact.flatMap(r=>r.lines))];
-        const unit=ids.map(id=>({terms:[[gramKey(id,id),1]],value:1}));
-        for(const r of exact)unit.push({terms:[[gramKey(...r.lines),1]],value:cosine(r.source)*(r.reflected?-1:1)});
-        const {kernels}=gramReduce(unit,ids);
-        if(kernels.length)program.identities=radialVectorRows(reads,bones,owner,affineCoordinates(affineReduce(kernels)));
-      }
+      if(reads.length || classes.size<bones.length)program.lift=radialLift(reads,owner,exact,groups);
     }
   }
   lengths.radial=program; return program;

@@ -538,7 +538,7 @@ test('[Gram section/native] common-carrier endpoint distances express a product'
   f.ok('file.open',saved);
 });
 
-function columnRelation(f,groups,coefficients) {
+function columnRelation(f,groups,coefficients,carrier=Object.keys(coefficients)[0]) {
   const saved=JSON.parse(f.ok('file.save'));
   const id=([,ref])=>{
     let node=saved.nodes[0];
@@ -548,11 +548,12 @@ function columnRelation(f,groups,coefficients) {
   const normal=f.ok('model.normalForm').affine;
   const parse=q=>{const [n,d='1']=q.split('/');return rational(BigInt(n),BigInt(d));};
   const equations=normal.rows.map(({terms,value})=>({terms:terms.map(([k,q])=>[k,parse(q)]),value:parse(value)}));
-  const column=id(groups.get(Object.keys(coefficients)[0]));
+  const column=id(groups.get(carrier));
   const target={terms:Object.entries(coefficients).map(([k,q])=>{
     const j=id(groups.get(k));return ['g:'+Math.min(j,column)+':'+Math.max(j,column),q];
   }),value:0};
-  return affineDetermines(affineReduce(equations),target);
+  const checked=affineReduce([...equations,target]);
+  return checked.rank===normal.rank && checked.rows.slice(checked.rank).every(r=>!r.get('')[0]);
 }
 
 test('[Gram section/native axes] path subdivision and inferred angles preserve vector identities',()=>{
@@ -572,6 +573,33 @@ test('[Gram section/native axes] path subdivision and inferred angles preserve v
     f.ok('dim.removeDistance',O,y);assert.equal(check(),false);
     f.ok('history.undo');assert.equal(check(),true);
   }
+});
+
+test('[Gram section/native products] metric transport needs neither a direction circuit nor a fixed radius',()=>{
+  const f=fixture(),w=f.ok('draw.start',[0,0,5]);
+  const x=f.ok('draw.extend',w,[12,0,5]),y=f.ok('draw.extend',w,[6,6*Math.sqrt(3),5]);
+  const a=[w,x],b=[w,y],groups=new Map([['x',a],['y',b]]);
+  for(const line of [a,b])f.ok('rel.perpendicular',[O,w],line);
+  f.ok('dim.setAngle',a,b,Math.PI/3);
+  for(const v of [x,y])f.ok('dim.setDistance',O,v,13);
+  assert.equal(columnRelation(f,groups,{x:1,y:-2}),true);
+  assert.deepEqual(f.ok('model.normalForm').residuals,[]);
+  assert.equal(columnRelation(f,groups,{x:1,y:-1}),false);
+  f.ok('dim.removeDistance',O,y);assert.equal(columnRelation(f,groups,{x:1,y:-2}),false);
+});
+
+test('[Gram section/native products] equal angles transport a shared free product',()=>{
+  const f=fixture(),w=f.ok('draw.start',[0,0,5]);
+  const x=f.ok('draw.extend',w,[12,0,5]),y=f.ok('draw.extend',w,[0,12,5]),z=f.ok('draw.extend',w,[4,4,7]);
+  const a=[w,x],b=[w,y],c=[w,z],groups=new Map([['x',a],['y',b],['z',c]]);
+  for(const line of [a,b])f.ok('rel.perpendicular',[O,w],line);
+  f.ok('rel.equalAngles',[[a,c],[b,c]]);
+  for(const v of [x,y])f.ok('dim.setDistance',O,v,13);
+  assert.equal(columnRelation(f,groups,{x:1,y:-1},'z'),true);
+  assert.deepEqual(f.ok('model.normalForm').residuals,[]);
+  f.ok('dim.removeDistance',O,y);
+  assert.equal(columnRelation(f,groups,{x:1,y:-1},'z'),false);
+  assert.ok(f.ok('model.normalForm').residuals.some(r=>r.kind==='equal-angle-product'));
 });
 
 test('[Gram section/native tensor] shared free radii transport a three-direction circuit',()=>{
@@ -646,7 +674,7 @@ test('[Gram section/binomial quotient] mixed products imply ratios without squar
   assert.deepEqual(sectionOf([{...a,terms:[...a.terms,...b.terms]},b],true),expected);
   assert.notDeepEqual(sectionOf([a,b]),expected,'both signed components need not give the positive ratio');
   const onAxis=new Function(readFileSync(new URL('./engine.js',import.meta.url),'utf8')+`
-    ;return rows=>radialInterior(radialVectorRows(rows,[1,2,3,4].map(id=>({id})),new Map([1,2,3,4].map(i=>[i,i])),
+    ;return rows=>radialInterior(radialDiagonal(['1','2','3','4'],affineCoordinates(affineReduce(rows)),
       i=>[[i<3?i:String(5-i),rational(i<3?1:-1)]]),()=>true).map(terms=>({terms:terms.sort(),value:0}));`)();
   assert.deepEqual(onAxis(expected),[
     {terms:[['1',[1n,1n]],['4',[4n,1n]]],value:0},
