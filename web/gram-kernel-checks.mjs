@@ -743,6 +743,27 @@ test('[Gram section/localization] homogeneous contraction needs no privileged un
   assert.deepEqual(sectionOf(rows,true),[]);
 });
 
+test('[Gram section/localization] projection follows a positive linear reading, not a coordinate name',()=>{
+  // h(3xp+yq-2zr)=0. The last row equates the second factor to v²-u².
+  const rows=[quadratic([['2:4',1],['3:5',1],['7:8',-3]]),
+    quadratic([['3:6',1],['1:4',-1],['7:9',-1]]),quadratic([['1:5',1],['2:6',1],['7:10',-2]]),
+    quadratic([['1:8',3],['2:9',1],['3:10',-2],['11:11',1],['12:12',-1]])];
+  const same={terms:[['11',[1n,1n]],['12',[-1n,1n]]],value:[0n,1n]};
+  const guard=quadratic([['0:7',1],['0:8',-1],['0:9',1]]);
+  const expected={terms:[['7',[1n,1n]],['8',[-1n,1n]],['9',[1n,1n]]],value:[0n,1n]};
+  assert.deepEqual(sectionOf(rows,true),[same]);
+  assert.deepEqual(sectionOf([...rows,guard],true),[same,expected]);
+  const split=sign=>rows.map(r=>({...r,terms:r.terms.flatMap(([k,q])=>k.startsWith('g:7:')?
+    [[k,q],[k.replace('g:7:','g:13:'),[q[0]*sign,q[1]]]]:[[k,q]])}));
+  assert.deepEqual(sectionOf(split(1n),true),[same]);
+  assert.deepEqual(sectionOf(split(-1n),true),[same],'ya+zb=3hp forces the difference h to be nonzero');
+  // Reverse b. At h=0 all six skew operands may be 1, p=q=r=1,
+  // u=1, v=sqrt(3). The same difference is cancellable only with a guard.
+  const open=split(-1n).map(r=>({...r,terms:r.terms.map(([k,q])=>
+    [k,k.endsWith(':5')?[-q[0],q[1]]:q])}));
+  assert.deepEqual(sectionOf(open,true),[]);
+});
+
 test('[Gram section/localization] a substituted radius retains only its original nonzero certificate',()=>{
   const product=quadratic([['1:4',1],['1:5',1],['1:6',-1],['0:1',-2]]);
   const original=quadratic([['0:1',1],['0:2',-1],['0:3',1]]);

@@ -2847,16 +2847,17 @@ function radialActionClosure(basis,names,action,combine,dimension=names.length+1
   const finish=()=>{for(let a=0;a<queue.length && basis.length<dimension;a++)for(const i of names)add(action(i,queue[a]));};
   return {add,commute,finish};
 }
+function radialSum(terms) {
+  const sum=new Map(),zero=rational(0);
+  for(const [i,q] of terms)sum.set(i,qAdd(sum.get(i)??zero,q));
+  return [...sum].filter(([,q])=>q[0]);
+}
 function radialFiniteRows(reduced,positive) {
   const slots=[...new Set(reduced.columns
     .flatMap(k=>k.slice(2).split(':')))].filter(k=>k!=='0').sort();
   if(!slots.length)return [];
   const ids=['0',...slots],zero=rational(0),one=rational(1),readout=affineCoordinates(reduced);
-  const combine=terms=>{
-    const sum=new Map();
-    for(const [i,q] of terms)sum.set(i,qAdd(sum.get(i)??zero,q));
-    return [...sum].filter(([,q])=>q[0]);
-  };
+  const combine=radialSum;
   const complete=reduced.rank===slots.length*(slots.length+1)/2;
   // A global multiplier needs one independent leading row per readout.
   const built=complete?{table:new Map(reduced.pivots.map(k=>[k,readout(k).map(([i,q])=>[i?i.slice(4):'0',q])]))}:
@@ -2962,7 +2963,7 @@ function radialComponents(family,coordinates) {
 }
 // Every existing monomial on one ray contributes one exponent relation.
 // Such relations are simultaneous, including those hidden by row mixing.
-function radialRatioRows(reduced,extra,initial=extra.length) {
+function radialProductRows(reduced,extra,substituted) {
   const read=affineCoordinates(reduced),one=rational(1),rays=new Map(),relations=[],constants=[];
   const slots=[...new Set(reduced.columns.flatMap(k=>k.slice(2).split(':')))].filter(i=>i!=='0').sort();
   const unit='g:0:0',monomials=[...new Set([unit,...reduced.columns,
@@ -2991,11 +2992,7 @@ function radialRatioRows(reduced,extra,initial=extra.length) {
     (a,b)=>Number(marker(a))-Number(marker(b))||a.localeCompare(b));
   if(form.pivots.some(marker))return;
   const chart=affineCoordinates(form),bases=factors.map(([n])=>n),groups=new Map(),rows=[];
-  const zero=rational(0),summed=terms=>{
-    const row=new Map();
-    for(const [k,q] of terms)row.set(k,qAdd(row.get(k)??zero,q));
-    return ordered(radialTerms(row));
-  };
+  const zero=rational(0),summed=terms=>ordered(radialSum(terms));
   // Index a Laurent character modulo rational gain. The same index serves
   // both the input monomials and their translations by affine targets.
   const locate=(terms,create=true)=>{
@@ -3018,7 +3015,7 @@ function radialRatioRows(reduced,extra,initial=extra.length) {
   if(rows.length || pure)return rows;
   const blocks=radialComponents([...rays.values()],port=>port.u),minus=qNeg(one);
   groups.clear();
-  const ratios=[],joins=[],powers=terms=>terms.flatMap(([i,p])=>chart(i).map(([k,q])=>[k,qMul(p,q)]));
+  const initial=extra.length,ratios=[],joins=[],powers=terms=>terms.flatMap(([i,p])=>chart(i).map(([k,q])=>[k,qMul(p,q)]));
   for(const block of blocks)if(block.length>=3)
     for(const {k:d} of block)for(const {k,u} of block) {
       const diff=[...exponent(k,one),...exponent(d,minus)];
@@ -3050,7 +3047,8 @@ function radialRatioRows(reduced,extra,initial=extra.length) {
     if(images.length>2)for(const {terms,value} of radialPullback(images).map(radialAffineRow))
       rows.push({terms:terms.map(([i,q])=>[gramKey(0,Number(i)),q]),value});
   }
-  return rows.length || extra.length>initial?rows:radialOverlapRows(reduced);
+  if(rows.length || extra.length>initial || reduced.pivots.some(radialLinear))return rows;
+  return radialUnitRows(reduced,substituted);
 }
 const radialEnds=k=>k.slice(2).split(':');
 function radialStars(columns) {
@@ -3063,52 +3061,49 @@ function radialStars(columns) {
 }
 // Intersect V R with d Sym² for each positive coordinate d, including
 // the unit. Only leading collisions and their descendants can contribute.
-function radialOverlapRows(reduced) {
-  if(reduced.rank<2 || reduced.pivots.some(radialLinear))return [];
-  const input=radialRows(reduced),unit='g:0:0',rows=[];
-  for(const r of input)if(r.value[0]){r.terms.push([unit,qNeg(r.value)]);r.value=0;}
+function radialOverlapRows(input,d) {
+  const unit='g:0:0',rows=[];
+  input=input.map(r=>r.value[0]?{terms:[...r.terms,[unit,qNeg(r.value)]],value:0}:r);
   const ends=new Map(input.flatMap(r=>r.terms.map(([k])=>[k,radialEnds(k)])));
-  for(const d of new Set([...ends.values()].flat())) {
-    const has=k=>ends.get(k).includes(d);
-    // Lex on sorted numeric pairs is multiplicative away from d.
-    const chart=affineReduce(input,(a,b)=>Number(has(a))-Number(has(b)) ||
-      ends.get(a)[0]-ends.get(b)[0] || ends.get(a)[1]-ends.get(b)[1]);
-    const rules=new Map(chart.pivots.map((p,t)=>[p,radialTerms(chart.rows[t])]));
-    const queue=new Set(),multiples=[];
-    const enqueue=(a,b,c)=>{
-      const key=[a,b,c].sort().join(':');queue.add(key);return '!'+key;
-    };
-    for(const [a,adj] of radialStars(chart.pivots))if(a!==d && adj.size>1)
-      for(const b of adj)for(const c of adj)if(b<c && b!==d && c!==d)enqueue(a,b,c);
-    // A Set iterator visits newly reached lower monomials once.
-    for(const key of queue) {
-      const triple=key.split(':');
-      for(const m of new Set(triple)) {
-        const pair=triple.slice();pair.splice(pair.indexOf(m),1);
-        const rule=rules.get(gramKey(...pair.map(Number)));if(!rule)continue;
-        multiples.push({terms:rule.map(([k,q])=>{
-          const [a,b]=ends.get(k);
-          if(has(k))return [gramKey(Number(a===d?b:a),Number(m)),q];
-          return [enqueue(a,b,m),q];
-        }),value:0});
-      }
+  const has=k=>ends.get(k).includes(d);
+  // Lex on sorted numeric pairs is multiplicative away from d.
+  const chart=affineReduce(input,(a,b)=>Number(has(a))-Number(has(b)) ||
+    ends.get(a)[0]-ends.get(b)[0] || ends.get(a)[1]-ends.get(b)[1]);
+  const rules=new Map(chart.pivots.map((p,t)=>[p,radialTerms(chart.rows[t])]));
+  const queue=new Set(),multiples=[];
+  const enqueue=(a,b,c)=>{
+    const key=[a,b,c].sort().join(':');queue.add(key);return '!'+key;
+  };
+  for(const [a,adj] of radialStars(chart.pivots))if(a!==d && adj.size>1)
+    for(const b of adj)for(const c of adj)if(b<c && b!==d && c!==d)enqueue(a,b,c);
+  // A Set iterator visits newly reached lower monomials once.
+  for(const key of queue) {
+    const triple=key.split(':');
+    for(const m of new Set(triple)) {
+      const pair=triple.slice();pair.splice(pair.indexOf(m),1);
+      const rule=rules.get(gramKey(...pair.map(Number)));if(!rule)continue;
+      multiples.push({terms:rule.map(([k,q])=>{
+        const [a,b]=ends.get(k);
+        if(has(k))return [gramKey(Number(a===d?b:a),Number(m)),q];
+        return [enqueue(a,b,m),q];
+      }),value:0});
     }
-    for(const block of radialComponents(multiples,r=>r.terms)) {
-      if(!block.some(r=>r.terms.some(([k])=>k[0]!=='!')))continue;
-      const lift=affineReduce(block);
-      for(const [t,p] of lift.pivots.entries())if(p[0]!=='!') {
-        const row=lift.rows[t];rows.push({terms:radialTerms(row).filter(([k])=>k!==unit),
-          value:qNeg(row.get(unit)??rational(0))});
-      }
+  }
+  for(const block of radialComponents(multiples,r=>r.terms)) {
+    if(!block.some(r=>r.terms.some(([k])=>k[0]!=='!')))continue;
+    const lift=affineReduce(block);
+    for(const [t,p] of lift.pivots.entries())if(p[0]!=='!') {
+      const row=lift.rows[t];rows.push({terms:radialTerms(row).filter(([k])=>k!==unit),
+        value:qNeg(row.get(unit)??rational(0))});
     }
   }
   return rows;
 }
 // Close the quadratic space on the original slots, never the cubic lift.
-function radialPositiveClosure(reduced,compare) {
+function radialPositiveClosure(reduced,compare,substituted) {
   const extra=[];
   for(;;) {
-    const count=extra.length,rows=radialRatioRows(reduced,extra);
+    const count=extra.length,rows=radialProductRows(reduced,extra,substituted);
     if(!rows)return;
     if(extra.length>count)continue;
     if(!rows.length)return reduced;
@@ -3166,12 +3161,28 @@ function radialUnitRows(reduced,substituted) {
       products.push({terms,value:0});
       return terms.map(([k,q])=>[t+'/'+k,q]);
     })]);
-    return {kernel:()=>radialPullback(images),nonzero:()=>radialRows(affineReduce(products))
-      .some(({terms})=>terms.every(([,q])=>q[0]>0n))};
+    // If S vanished, every original monomial would still be strictly
+    // positive in U/[SV]. Check pivot images too, not only free ones.
+    const nonzero=()=>{
+      const quotient=affineReduce(products),project=affineCoordinates(quotient);
+      if(radialRows(quotient).some(r=>r.terms.every(([,q])=>q[0]>0n)))return true;
+      return reduced.pivots.some(k=>{
+        const terms=read(k).flatMap(([i,q])=>project(i||'#').map(([j,p])=>[j,qMul(q,p)]));
+        return radialSum(terms).every(([,q])=>q[0]<0n);
+      });
+    };
+    return {kernel:()=>radialPullback(images),nonzero};
   };
-  return [...guards.values()].flatMap(({space,safe})=>{
-    if(!space.some(u=>u.some(([i])=>pivotEnds.has(i))))return [];
-    const kernel=polar(space).kernel();
+  const directions=[];
+  const affine=[...guards.values()].flatMap(({space,safe})=>{
+    const line=space.length===1 && space[0].length>1;
+    const active=space.some(u=>u.some(([i])=>pivotEnds.has(i)));
+    if(!active && !line)return [];
+    const side=polar(space);
+    if(line && !safe)safe=side.nonzero();
+    if(line && safe)directions.push(space[0]);
+    if(!active)return [];
+    const kernel=side.kernel();
     if(!kernel.length || safe)return kernel;
     const opposite=polar(kernel),dual=opposite.kernel();
     if(opposite.nonzero())return dual;
@@ -3179,6 +3190,22 @@ function radialUnitRows(reduced,substituted) {
     // Even without a guard, the intersection squares to zero.
     return polar([...kernel,...dual]).kernel();
   }).map(radialAffineRow);
+  if(affine.length)return affine.map(({terms,value})=>({terms:terms.map(([i,q])=>[gramKey(0,Number(i)),q]),value}));
+  if(reduced.rank<2)return [];
+  const input=radialRows(reduced),ids=new Set(stars.keys());
+  if(input.some(r=>r.value[0]))ids.add('0');
+  const rows=[...ids].flatMap(d=>radialOverlapRows(input,d));
+  // A certified linear guard is just another coordinate. Change basis
+  // for the projection only, and pull every resulting equation back.
+  for(const u of directions) {
+    if(!u.every(([i])=>ids.has(i) || i==='0'))continue;
+    const [d,c]=u.find(([i])=>i!=='0');
+    // d -> -u/c is its own inverse, including an affine offset.
+    const reflected=u.map(([i,q])=>[i==='0'?'':i,qNeg(qDiv(q,c))]);
+    const change=i=>i===d?reflected:radialFactor(i);
+    rows.push(...radialQuadratics(radialOverlapRows(radialQuadratics(input,change),d),change));
+  }
+  return rows;
 }
 function radialAffineRow(u) {
   return {terms:u.filter(([j])=>j!=='0'),value:qNeg(u.find(([j])=>j==='0')?.[1]??rational(0))};
@@ -3199,7 +3226,8 @@ function radialSection(equations,positiveRadii=false) {
     const read=affineCoordinates(linear);
     let reduced=affineReduce(radialQuadratics(equations,i=>i==='0'?radialFactor(i):read(i)),compare);
     if(affineInconsistent(reduced))return;
-    if(positiveRadii)reduced=radialPositiveClosure(reduced,compare);
+    const substituted=linear.pivots.map(read);
+    if(positiveRadii)reduced=radialPositiveClosure(reduced,compare,substituted);
     if(!reduced)return;
     const basis=radialRows(reduced),added=[];
     for(const {terms,value} of basis) {
@@ -3210,8 +3238,7 @@ function radialSection(equations,positiveRadii=false) {
         const root=qRoot(square);if(root)added.push({terms:[[i,1]],value:root});
       }
     }
-    if(!added.length && positiveRadii)added.push(...radialUnitRows(reduced,linear.pivots.map(read)));
-    if(!added.length)added.push(...radialFiniteRows(reduced,linear.pivots.map(read)));
+    if(!added.length)added.push(...radialFiniteRows(reduced,substituted));
     if(!added.length)added.push(...radialSectionRows(basis));
     if(!added.length)return linear;
     const next=affineReduce([...radialRows(linear),...added]);
