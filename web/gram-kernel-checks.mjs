@@ -690,6 +690,27 @@ test('[Gram section/cyclic constraints] structure completion does not replace th
     {terms:[['2',[1n,1n]]],value:[2n,1n]}]);
 });
 
+test('[Gram section/open module] nilpotent action and impossible support leave the same free readouts',()=>{
+  // N=x-2: Nb=c-d and Nc=Nd=0. b and c can still vary independently.
+  const [link,left,right]=[
+    quadratic([['1:2',1],['0:2',-2],['0:3',-1],['0:4',1]]),
+    quadratic([['1:3',1],['0:3',-2]]),quadratic([['1:4',1],['0:4',-2]])];
+  const repeated=quadratic([['1:1',1],['0:1',-4]],-4);
+  const split=quadratic([['1:1',1],['0:1',-1]],2);
+  const expected=[{terms:[['1',[1n,1n]]],value:[2n,1n]},
+    {terms:[['3',[1n,1n]],['4',[-1n,1n]]],value:[0n,1n]}];
+  assert.deepEqual(sectionOf([repeated,link,left,right]),expected);
+  // The x=-1 component forces all three other radii to vanish. The
+  // same identities must follow after an invertible change of input rows.
+  assert.deepEqual(sectionOf([right,{...split,terms:[...split.terms,...left.terms]},link,left]),expected);
+  assert.deepEqual(sectionOf([link,left,right]),[]);
+  // A nonzero negative branch is not removed by the module support test.
+  assert.deepEqual(sectionOf([split,
+    quadratic([['1:2',1],['0:2',-2],['0:3',-1],['0:4',1],['0:1',-1]],-2),
+    quadratic([['1:3',1],['0:3',-2],['0:1',-2]],-4),
+    quadratic([['1:4',1],['0:4',-2],['0:1',-2]],-4)]),expected.slice(1));
+});
+
 test('[Gram section/native marker] three original end distances fix both radii without a common centre',()=>{
   const {f,path,groups}=orthogonalPaths({x:2,y:3},([x,y,z])=>[-z,x,-y]);
   const x=[0,1,'x'],y=[1,1,'y'];
