@@ -2223,30 +2223,32 @@ const radialRows=({rows,rank})=>rows.slice(0,rank).map(row=>({terms:radialTerms(
 
 const matrixRows=(matrix,keys)=>affineReduce(matrix.map(row=>({terms:row.map((q,i)=>[keys[i],q]),value:0})));
 
-// Rank at most one is equivalent to A_ii A_jk = A_ij A_ik. If every
-// diagonal vanishes, j=k also forces every off-diagonal to vanish.
-// Restrict these equations to the pencil; only THREE coefficient columns
-// survive. The two-variable homogeneous law gives the span, not the roots.
-function radialPencilSpan([A,B]) {
-  const basis=[],keys=['g:1:1','g:1:2','g:2:2'],n=A.length;
-  const product=(i,j,k,l)=>[
-    qMul(A[i][j],A[k][l]),qAdd(qMul(A[i][j],B[k][l]),qMul(B[i][j],A[k][l])),qMul(B[i][j],B[k][l])];
-  for(let i=0;i<n;i++)for(let j=0;j<n;j++)if(j!==i)for(let k=j;k<n;k++)if(k!==i) {
-    const p=product(i,i,j,k),q=product(i,j,i,k);
-    extendAffineBasis(basis,keys.map((key,c)=>[key,qAdd(p[c],qNeg(q[c]))]));
-    if(basis.length===3)return [];
+// Pull the second compound back to the section coefficients. It transforms
+// by congruence, so the coefficient row space does not depend on the chart.
+// For a pencil or ternary section it has at most six columns.
+function radialParameterSpan(section) {
+  const basis=[],n=section[0].length,ids=section.map((_,i)=>String(i+1));
+  const pairs=k=>Array.from({length:k},(_,i)=>Array.from({length:k-i-1},(_,j)=>[i,i+j+1])).flat();
+  const minors=pairs(n),slots=[...ids.map((_,i)=>[i,i]),...pairs(ids.length)];
+  const keys=slots.map(([a,b])=>gramKey(a+1,b+1));
+  for(const [u,[i,j]] of minors.entries())for(let v=u;v<minors.length;v++) {
+    const [k,l]=minors[v];
+    const term=(A,B)=>qAdd(qMul(A[i][k],B[j][l]),qNeg(qMul(A[i][l],B[j][k])));
+    extendAffineBasis(basis,slots.map(([a,b],c)=>{
+      const A=section[a],B=section[b],q=term(A,B);
+      return [keys[c],a===b?q:qAdd(q,term(B,A))];
+    }));
+    if(basis.length===slots.length)return [];
   }
-  const section=radialSectionRows(basis.map(row=>({terms:[...row],value:rational(0)})));
-  return affineKernel(affineReduce(section),['1','2']).map(({terms})=>{
-    const weights=new Map(terms.map(([k,q])=>[k,rational(q)])),a=weights.get('1')??rational(0),b=weights.get('2')??rational(0);
-    return A.map((row,i)=>row.map((q,j)=>qAdd(qMul(a,q),qMul(b,B[i][j]))));
-  });
+  const rows=radialHomogeneousRows(basis.map(row=>({terms:[...row],value:rational(0)})),ids.length);
+  return affineKernel(affineReduce(rows),ids).map(({terms})=>section[0].map((row,i)=>row.map((_,j)=>
+    terms.reduce((sum,[k,q])=>qAdd(sum,qMul(rational(q),section[Number(k)-1][i][j])),rational(0)))));
 }
 
 // Missing cross products force a rank-one vector to live in just one
 // connected support. Intersect the section with each support, rather than
 // projecting the dual space: equations can still tie the diagonal blocks.
-function radialSupportRows(space,labels) {
+function radialSupportRows(space,labels,width) {
   const rows=radialRows(space),zero=new Set(rows.filter(r=>r.terms.length===1).map(r=>r.terms[0][0]));
   if(!zero.size)return;
   const forest=components();
@@ -2265,7 +2267,7 @@ function radialSupportRows(space,labels) {
     }
     for(const [root,terms] of restricted)groups.get(root).push({terms,value:rational(0)});
   }
-  return [...groups.values()].flatMap(radialSectionRows);
+  return [...groups.values()].flatMap(rows=>radialHomogeneousRows(radialRows(affineReduce(rows)),width));
 }
 
 // If CM is symmetric throughout the section, any rank-one pp^T in
@@ -2301,33 +2303,25 @@ function radialMultiplierSpan(section,space,labels) {
     terms.reduce((sum,[u,q])=>qAdd(sum,qMul(rational(q),section[Number(u)][i][j])),rational(0)))));
 }
 
-// The centred zero-value slice acts on the quotient by its common radical.
-// Its orthogonal complement contains every admissible outer product yy^T.
-function radialSectionRows(equations) {
-  const gradient=({terms})=>{
-    const rows=new Map(),add=(i,j,q)=>{
-      if(!rows.has(i))rows.set(i,{terms:[],value:rational(0)});
-      if(j==='0')rows.get(i).value=qNeg(q);else rows.get(i).terms.push([j,q]);
-    };
-    for(const [k,q] of terms) {
-      const [i,j]=k.slice(2).split(':');
-      if(i==='0')add(j,i,q);
-      else if(i===j)add(i,j,qMul(q,rational(2)));
-      else {add(i,j,q);add(j,i,q);}
-    }
-    return [...rows.values()];
+const radialGradient=({terms})=>{
+  const rows=new Map(),add=(i,j,q)=>{
+    if(!rows.has(i))rows.set(i,{terms:[],value:rational(0)});
+    if(j==='0')rows.get(i).value=qNeg(q);else rows.get(i).terms.push([j,q]);
   };
-  const centre=affineReduce(equations.flatMap(gradient)),centred=!affineInconsistent(centre);
-  const read=affineCoordinates(centre),origin=i=>centred?read(i).find(([k])=>!k)?.[1]??rational(0):rational(0);
-  const translated=centred?radialQuadratics(equations,i=>i==='0'?radialFactor(i):[...radialFactor(i),['',origin(i)]]):equations;
-  // Even without a common centre the whole row space can contain a
-  // homogeneous subspace. Eliminate constant and linear columns first.
-  const low=k=>k==='!' || radialLinear(k);
-  const slice=affineReduce(translated.map(({terms,value})=>({terms:[['!',value],...terms],value:0})),
-    (a,b)=>Number(low(b))-Number(low(a)) || a.localeCompare(b));
-  const homogeneous=radialRows(slice).slice(slice.pivots.filter(low).length);
+  for(const [k,q] of terms) {
+    const [i,j]=k.slice(2).split(':');
+    if(i==='0')add(j,i,q);
+    else if(i===j)add(i,j,qMul(q,rational(2)));
+    else {add(i,j,q);add(j,i,q);}
+  }
+  return [...rows.values()];
+};
+
+// Work on the quotient by the common radical. Each lift acts on fewer
+// coefficient variables than the previous lift; no root search is needed.
+function radialHomogeneousRows(homogeneous,width=Infinity) {
   if(!homogeneous.length)return [];
-  const quotient=affineReduce(homogeneous.flatMap(gradient));
+  const quotient=affineReduce(homogeneous.flatMap(radialGradient));
   const {pivots}=quotient,n=pivots.length;
   const matrix=entry=>pivots.map(i=>pivots.map(j=>entry(gramKey(Number(i),Number(j)),i===j)));
   let relations;
@@ -2337,7 +2331,7 @@ function radialSectionRows(equations) {
   } else {
     const keys=new Set(pivots.flatMap((i,k)=>pivots.slice(k).map(j=>gramKey(Number(i),Number(j)))));
     const space=affineReduce(homogeneous.map(({terms})=>({terms:terms.filter(([k])=>keys.has(k)),value:0})));
-    relations=radialSupportRows(space,pivots);
+    relations=radialSupportRows(space,pivots,width);
     if(!relations) {
       const dimension=keys.size-space.rank;
       // Congruence-diagonal sections have at most n independent readings.
@@ -2346,17 +2340,44 @@ function radialSectionRows(equations) {
         const row=new Map(terms.map(([k,q])=>[k,rational(q)]));
         return matrix(k=>row.get(k)??rational(0));
       });
-      if(dimension>2)section=radialMultiplierSpan(section,space,pivots);
-      if(section.length===2)section=radialPencilSpan(section);
-      else if(section.length===1 && matrixRows(section[0],pivots).rank!==1)section=[];
+      if(dimension>3 || dimension>=width)section=radialMultiplierSpan(section,space,pivots);
+      if(section.length>=2 && section.length<=3 && section.length<width)section=radialParameterSpan(section);
+      if(section.length===1 && matrixRows(section[0],pivots).rank!==1)section=[];
       if(section.length)relations=affineKernel(matrixRows(section.flat(),pivots),pivots);
     }
   }
   relations??=pivots.map(k=>({terms:[[k,1]]}));
-  return relations.map(({terms})=>{
-    const lhs=terms.flatMap(([k,c])=>radialTerms(quotient.rows[pivots.indexOf(k)]).map(([i,q])=>[i,qMul(rational(c),q)]));
-    return {terms:lhs,value:lhs.reduce((v,[i,q])=>qAdd(v,qMul(q,origin(i))),rational(0))};
-  });
+  return relations.map(({terms})=>({terms:terms.flatMap(([k,c])=>
+    radialTerms(quotient.rows[pivots.indexOf(k)]).map(([i,q])=>[i,qMul(rational(c),q)])),value:0}));
+}
+
+function radialSectionRows(equations) {
+  const centre=affineReduce(equations.flatMap(radialGradient)),centred=!affineInconsistent(centre);
+  const read=affineCoordinates(centre),origin=i=>centred?read(i).find(([k])=>!k)?.[1]??rational(0):rational(0);
+  const translated=centred?radialQuadratics(equations,i=>i==='0'?radialFactor(i):[...radialFactor(i),['',origin(i)]]):equations;
+  // Even without a common centre the whole row space can contain a
+  // homogeneous subspace. Eliminate constant and linear columns first.
+  const low=k=>k==='!' || radialLinear(k);
+  const slice=affineReduce(translated.map(({terms,value})=>({terms:[['!',value],...terms],value:0})),
+    (a,b)=>Number(low(b))-Number(low(a)) || a.localeCompare(b));
+  const homogeneous=radialRows(slice).slice(slice.pivots.filter(low).length);
+
+  // With no common centre, keep the affine marker when its full section
+  // is narrow. A linear row in (h,x) restricts to the same row at h=1.
+  if(!centred) {
+    const count=new Set(['0',...equations.flatMap(({terms})=>terms.flatMap(([k])=>k.slice(2).split(':')))]).size;
+    if(count*(count+1)/2-equations.length<=3) {
+      const marked=equations.map(({terms,value})=>({terms:[['g:1:1',qNeg(value)],...terms.map(([k,q])=>{
+        const [i,j]=k.slice(2).split(':').map(Number);return [gramKey(i+1,j+1),q];
+      })],value:0}));
+      const rows=radialHomogeneousRows(marked).map(({terms})=>({
+        terms:terms.filter(([k])=>k!=='1').map(([k,q])=>[String(Number(k)-1),q]),
+        value:qNeg(terms.find(([k])=>k==='1')?.[1]??rational(0))}));
+      if(rows.length)return rows;
+    }
+  }
+  return radialHomogeneousRows(homogeneous).map(({terms})=>({terms,
+    value:terms.reduce((v,[i,q])=>qAdd(v,qMul(q,origin(i))),rational(0))}));
 }
 
 function radialSection(equations) {

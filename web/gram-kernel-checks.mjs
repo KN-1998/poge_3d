@@ -604,6 +604,59 @@ test('[Gram section/multipliers] a dense congruence section separates rank-one s
   assert.deepEqual(sectionOf(sheared),[expected,eq(2,4)]);
 });
 
+test('[Gram section/compound] a dense ternary section loses two readings without guessing its ray',()=>{
+  // In the proof chart the free entries are a=M11, b=M22-c, c=M12.
+  // The bottom diagonal is b+c,b+2c,b+3c. Its pairwise products
+  // span b²,bc,c²; the top principal minors then give ab,ac.
+  const rows=[['2:3'],['2:4'],['3:4'],['1:3','1:2'],['1:4','1:2'],
+    ['3:3','2:2','1:2'],['4:4','2:2','1:2','1:2']].map(([k,...tail])=>
+    [ [k,1],...tail.map(t=>[t,-1]) ]);
+  // x_old=(I+J)x_new makes the section dense. Its only real support
+  // becomes span(4,-1,-1,-1), with no vanished original cross reading.
+  const substitute=terms=>terms.flatMap(([k,q])=>{
+    const [a,b]=k.split(':').map(Number);
+    return [1,2,3,4].flatMap(i=>[1,2,3,4].map(j=>[`${Math.min(i,j)}:${Math.max(i,j)}`,
+      q*(1+Number(a===i))*(1+Number(b===j))]));
+  });
+  const equations=rows.map(r=>quadratic(substitute(r)));
+  const expected=[1,2,3].map(i=>({terms:[[String(i),[1n,1n]],['4',[i===1?4n:-1n,1n]]],value:[0n,1n]}));
+  assert.deepEqual(sectionOf(equations),expected);
+  const [first,...other]=equations;
+  assert.deepEqual(sectionOf([first,...other.map(({terms})=>({...first,terms:[...terms,...first.terms]})).reverse()]),expected);
+});
+
+test('[Gram section/marker] an uncentred section keeps its affine scale without a saved witness',()=>{
+  // X=x-2, Y=y-3. X²+Y²=0, XY+X=0, X²+Y=0 share no centre.
+  // Their linear/constant columns are independent; dropping the marker
+  // would discard all three comparisons. At h=1 the only point is (2,3).
+  const a=quadratic([['1:1',1],['2:2',1],['0:1',-4],['0:2',-6]],-13);
+  const b=quadratic([['1:2',1],['0:1',-2],['0:2',-2]],-4);
+  const c=quadratic([['1:1',1],['0:1',-4],['0:2',1]],-1);
+  const expected=[{terms:[['1',[1n,1n]]],value:[2n,1n]},{terms:[['2',[1n,1n]]],value:[3n,1n]}];
+  assert.deepEqual(sectionOf([a,b,c]),expected);
+  assert.deepEqual(sectionOf([c,{terms:[...a.terms,...b.terms],value:rational(-17)},a]),expected);
+  // The open alternative x-2 = ±(y-3) spans the full affine plane.
+  assert.deepEqual(sectionOf([quadratic([['1:1',1],['2:2',-1],['0:1',-4],['0:2',6]],5)]),[]);
+});
+
+test('[Gram section/native marker] three original end distances fix both radii without a common centre',()=>{
+  const {f,path,groups}=orthogonalPaths({x:2,y:3},([x,y,z])=>[-z,x,-y]);
+  const x=[0,1,'x'],y=[1,1,'y'];
+  const tips=[path([x,[0,-1,2],y,[1,-1,3],[2,1,1]]),
+    path([x,[0,1,'y'],[0,-1,4]]),
+    path([x,[0,-1,2],[1,1,'x'],[1,-1,'y'],[1,1,2]])];
+  for(const tip of tips) f.ok('dim.setDistance',O,tip,1);
+  expectDefinition(f,{dof:0});
+  const saved=f.ok('file.save'),doc=JSON.parse(saved);
+  assert.equal(doc.distances.length,3);
+  for(const [,line] of groups) assert.equal(doc.nodes.find(n=>n.label===line[1].path.at(-1)).r.kind,'free');
+  const form=f.ok('model.normalForm').affine;
+  doc.distances.reverse();
+  f.ok('file.open',JSON.stringify(doc));
+  expectDefinition(f,{dof:0});
+  assert.deepEqual(f.ok('model.normalForm').affine,form);
+});
+
 test('[Gram section/native scale] a free ratio drives both lengths and enters the entire Gram column',()=>{
   const {f,path,groups}=orthogonalPaths({a:2,b:1});
   const tip=path([[0,1,'a'],[0,-1,'b'],[0,-1,'b'],[2,1,1]]);
