@@ -2467,25 +2467,42 @@ function radialFiniteRows(reduced,positive) {
     value:qNeg(rational(terms.find(([i])=>i==='0')?.[1]??0))}));
 }
 
-function radialSection(equations) {
+// Equal rays of squared readouts can be pulled back through positive radii.
+// Compare in the entire quadratic quotient, not just input binomials.
+function radialSquareRows(reduced,positive) {
+  const read=affineCoordinates(reduced),one=rational(1),rays=new Map(),rows=[];
+  const ids=new Set(['0',...reduced.columns.flatMap(k=>k.slice(2).split(':'))]);
+  for(const i of ids) {
+    const u=i==='0'?[['',one]]:read(gramKey(Number(i),Number(i))).sort(([a],[b])=>a.localeCompare(b));
+    if(!u.length)return;
+    if(!positive && (u.length!==1 || u[0][0]))continue;
+    const c=u[0][1],key=JSON.stringify(u.map(([k,q])=>[k,qText(qDiv(q,c))]));
+    if(!rays.has(key))rays.set(key,[]);
+    const classes=rays.get(key);
+    if(classes.length && qDiv(c,classes[0].c)[0]<0n)return;
+    let matched=false;
+    for(const {j,c:d} of classes) {
+      const gain=qRoot(qDiv(c,d));
+      if(!gain)continue;
+      rows.push(j==='0'?{terms:[[i,one]],value:gain}:{terms:[[i,one],[j,qNeg(gain)]],value:0});
+      matched=true;break;
+    }
+    if(!matched && (positive || i==='0'))classes.push({j:i,c});
+  }
+  return rows;
+}
+
+function radialSection(equations,positiveSquares=false) {
   const compare=(a,b)=>Number(radialLinear(a))-Number(radialLinear(b)) || a.localeCompare(b);
   let linear=affineReduce([]);
   for(;;) {
     const read=affineCoordinates(linear);
     const reduced=affineReduce(radialQuadratics(equations,i=>i==='0'?radialFactor(i):read(i)),compare);
     if(affineInconsistent(reduced))return;
-    const basis=radialRows(reduced),added=[];
-    for(const {terms,value} of basis) {
-      if(terms.every(([k])=>radialLinear(k))) added.push({terms:terms.map(([k,q])=>[k.slice(4),q]),value});
-      else if(terms.length===1) {
-        const [k,q]=terms[0],[i,j]=k.slice(2).split(':');
-        if(i!==j)continue;
-        const square=qDiv(value,q);
-        if(square[0]<=0n)return;
-        const root=qRoot(square);
-        if(root)added.push({terms:[[i,1]],value:root});
-      }
-    }
+    const basis=radialRows(reduced),added=radialSquareRows(reduced,positiveSquares);
+    if(!added)return;
+    for(const {terms,value} of basis)if(terms.every(([k])=>radialLinear(k)))
+      added.push({terms:terms.map(([k,q])=>[k.slice(4),q]),value});
     if(!added.length)added.push(...radialFiniteRows(reduced,linear.pivots.map(read)));
     if(!added.length)added.push(...radialSectionRows(basis));
     if(!added.length)return linear;
@@ -2645,7 +2662,7 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
       groups.get(key).push(row);
     }
     for(const group of groups.values())if(group.some(r=>r.long)) {
-      const equations=group.map(r=>r.equation),section=radialSection(equations);
+      const equations=group.map(r=>r.equation),section=radialSection(equations,true);
       if(!section)continue;
       const read=affineCoordinates(section),ids=new Set(group.flatMap(r=>r.ids));
       const fixed=[...ids].flatMap(id=>{

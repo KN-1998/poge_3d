@@ -541,8 +541,24 @@ test('[Gram section/native] common-carrier endpoint distances express a product'
 // The proof primitive works on the row space, including its projective
 // pencil; testing its presented basis instead would miss the rank-one ray.
 const sectionOf=new Function(readFileSync(new URL('./engine.js',import.meta.url),'utf8')+
-  ';return equations=>radialRows(radialSection(equations)).map(r=>({...r,terms:r.terms.sort(([a],[b])=>a.localeCompare(b))}));')();
+  ';return (equations,positive)=>radialRows(radialSection(equations,positive)).map(r=>({...r,terms:r.terms.sort(([a],[b])=>a.localeCompare(b))}));')();
 const quadratic=(terms,value=0)=>({terms:terms.map(([key,q])=>['g:'+key,rational(q)]),value:rational(value)});
+test('[Gram section/square rays] exact positive gains need not have rational lengths',()=>{
+  const pin=(i,d)=>quadratic([[`${i}:${i}`,1]],d);
+  const relation=(i,j,p,d)=>({terms:[[i,[1n,1n]],[j,[p,d]]],value:[0n,1n]});
+  const pinned=[pin(1,2),pin(2,8),pin(3,3),pin(4,27)];
+  const expected=[relation('1','2',-1n,2n),relation('3','4',-1n,3n)];
+  assert.deepEqual(sectionOf(pinned,true),expected);
+  assert.deepEqual(sectionOf(pinned.toReversed(),true),expected);
+  // Neither length is pinned; the diagonal dependencies are hidden in a mixed basis.
+  const unknown=[quadratic([['1:3',1]],6),
+    quadratic([['1:3',1],['1:1',1],['2:2',-4]],6),
+    quadratic([['1:3',1],['4:4',1],['2:2',-9]],6)];
+  const gains=[relation('1','4',-2n,3n),relation('2','4',-1n,3n)];
+  assert.deepEqual(sectionOf(unknown,true),gains);
+  assert.deepEqual(sectionOf(unknown.toReversed(),true),gains);
+  assert.deepEqual(sectionOf([quadratic([['1:1',1],['2:2',-2]])],true),[]);
+});
 test('[Gram section/pencil] two-dimensional dual detects the single rank-one ray without a pose',()=>{
   // The dual pencil is span(diag(1,1,0),diag(0,0,1)). Only the latter
   // ray survives. The rows below use a non-centred presentation.
