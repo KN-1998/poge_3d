@@ -933,3 +933,36 @@ test('[Gram section/native affine line] negative gain transports with its carrie
   assert.ok(!f.ok('model.normalForm').radial.blocks.some(b=>b.kind==='affine-length-line'));
   f.ok('history.undo');assert.deepEqual(f.ok('model.normalForm').radial,radial);
 });
+
+test('[Gram section/readable core] nonflat finite directions induce exact radial rows',()=>{
+  // Four disjoint linear forms; their equal-diagonal quadratic section
+  // has eight trace-normalized anchor directions, but only seven first readouts.
+  const verify=new Function(readFileSync(new URL('./engine.js',import.meta.url),'utf8')+`
+    return (centre,mix)=>{
+      const zero=rational(0),one=rational(1),ids=['1','2','3','4','5','6','7'];
+      const combine=terms=>{
+        const m=new Map();for(const [k,q] of terms)m.set(k,qAdd(m.get(k)??zero,q));
+        return [...m].filter(([,q])=>q[0]);
+      };
+      const x=[[[1,1],[0,-centre]],[[2,1],[5,1],[0,-1]],[[3,1],[6,1],[0,-1]],[[4,1],[7,1],[0,-1]]];
+      const product=(a,b)=>a.flatMap(([i,p])=>b.map(([j,q])=>[gramKey(i,j),rational(p*q)]));
+      const row=(terms,value)=>{
+        const data=new Map(combine(terms));value=qAdd(rational(value),qNeg(data.get(gramKey(0,0))??zero));
+        data.delete(gramKey(0,0));return {terms:[...data],value};
+      };
+      let input=[row(x.flatMap(u=>product(u,u)),4),...x.flatMap((u,i)=>x.slice(i+1).map(v=>row(product(u,v),1)))];
+      if(mix)input=input.map(({terms,value},i)=>i?row([...terms,...input[i-1].terms],qAdd(value,input[i-1].value)):input[0]).reverse();
+      const A=radialAnchorAlgebra(input,ids,combine);
+      if(!A)return null;
+      const guards=ids.map(i=>[[i,one]]),rows=radialAnchorModule(input,['0',...ids],combine,guards,A);
+      const expected=x.slice(1).map(u=>({terms:[["1",-1],...u.slice(0,-1).map(([k,q])=>[String(k),q])],value:1-centre}));
+      const closed=radialSection(input);
+      return {dim:A.names.length,rows:affineNormalForm(rows),expected:affineNormalForm(expected),closed:closed?.rank};
+    };`);
+  const evaluate=verify(),run=evaluate(1,false);
+  assert.equal(run.dim,8);assert.deepEqual(run.rows,run.expected);assert.equal(run.closed,4);
+  assert.deepEqual(evaluate(1,true),run);
+  const both=evaluate(2,true);
+  assert.equal(both.dim,8);assert.deepEqual(both.rows,both.expected);
+  assert.equal(both.closed,3,'a retained second positive branch must not give an absolute length');
+});

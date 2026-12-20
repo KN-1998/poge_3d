@@ -2500,63 +2500,116 @@ function radialRestrictLift(lift,relations,combine) {
     [...lift[Number(i)]].map(([k,p])=>[k,qMul(rational(p),rational(q))])))));
 }
 
-// Localize a nonflat quadratic lift where its readable multipliers make
-// every product readable. The stable image is for a linear operator, not
-// a search of anchors or a larger moment matrix.
-function radialFlatLift(keys,lift,entries,coefficient,frame,forms,read,combine) {
-  const zero=rational(0),scale=(u,q)=>u.map(([i,p])=>[i,qMul(p,q)]);
-  const names=[...forms.keys()],inside=i=>forms.has(i),n=names.length;
-  const apply=(columns,u)=>combine(u.flatMap(([i,q])=>scale(columns.get(i),q)));
-  const dot=(u,v)=>u.reduce((s,[i,q])=>qAdd(s,qMul(q,v.get(i)??zero)),zero);
-  const key=(i,j)=>gramKey(Number(i)+1,Number(j)+1);
-  const products=new Map(names.map(i=>[i,new Map(names.map(j=>[j,read(combine(
-    forms.get(i).flatMap(([a,p])=>forms.get(j).flatMap(([b,q])=>scale(entries(key(a,b)),qMul(p,q))))))]))]));
-  const obstructions=[];
-  for(const j of names) {
-    const rows=new Map();
-    for(const i of names)for(const [k,q] of products.get(j).get(i))if(!inside(k)) {
-      if(!rows.has(k))rows.set(k,[]);
-      rows.get(k).push([i,q]);
-    }
-    for(const row of rows.values())extendAffineBasis(obstructions,row);
-    if(n>1 && obstructions.length>=n-1)return;
+// Read multiplication by U on the part of the quadratic space W where
+// it is closed. Columns outside W are cubic slots, not new model inputs.
+function radialBorderAction(names,frame,product,combine) {
+  const one=rational(1),zero=rational(0),unit=k=>[[k,one]],inside=new Set(frame);
+  const scale=(u,q)=>u.map(([i,p])=>[i,qMul(p,q)]);
+  const difference=(u,v)=>combine([...u,...scale(v,qNeg(one))]);
+  const border=k=>k.startsWith('!'),first=new Set(names),generators=names.slice(1);
+  const column=(u,w)=>u==='0'?unit(w):first.has(w)?product(u,w):unit('!'+u+'/'+w);
+  const apply=(u,v)=>combine(v.flatMap(([w,q])=>scale(column(u,w),q)));
+  const rows=[];
+  if(frame.length!==names.length)for(const [i,u] of generators.entries())
+    for(const v of generators.slice(i+1))for(const w of generators)
+      extendAffineBasis(rows,difference(apply(u,product(v,w)),apply(v,product(u,w))));
+  let form,read,relations=0;
+  for(;;) {
+    form=affineReduce(rows.map(r=>({terms:[...r],value:0})),
+      (i,j)=>Number(border(j))-Number(border(i))||Number(i==='0')-Number(j==='0')||i.localeCompare(j));
+    const pure=form.pivots.filter(k=>inside.has(k)).length;
+    if(pure===frame.length)return;
+    if(pure===relations)break;
+    const count=rows.length;
+    for(const {terms} of radialRows(form).slice(form.rank-pure))
+      for(const u of generators)extendAffineBasis(rows,apply(u,terms));
+    if(rows.length===count)break;
+    relations=pure;
   }
-  const linear=obstructions.map(row=>({terms:[...row],value:0}));
-  const chart=new Map(names.map(j=>[j,new Map(names.map(i=>[i,products.get(j).get(i).filter(([k])=>inside(k))]))]));
-  const bilinear=(u,v)=>combine(u.flatMap(([i,q])=>scale(apply(chart.get(i),v),q)));
-  // S = {s : sU ⊂ U}; require sU ⊂ S so s can also clear a product.
-  const good=affineKernel(affineReduce([...linear,...linear.flatMap(({terms})=>names.map(j=>({
-    terms:names.map(i=>[i,dot(terms,new Map(chart.get(j).get(i)))]),value:0
-  })))]),names);
-  if(!good.length)return;
-  const operators=good.map(({terms})=>{
-    const u=terms.map(([i,q])=>[i,rational(q)]),C=new Map(names.map(j=>[j,apply(chart.get(j),u)]));
-    return new Map(names.map(j=>[j,apply(C,C.get(j))]));
-  });
-  const T=names.map(j=>new Map(combine(operators.flatMap(C=>C.get(j)))));
-  const dual=u=>names.map((i,j)=>[i,dot(u,T[j])]);
-  let stable=affineReduce(names.map(i=>({terms:dual([[i,rational(1)]]),value:0})));
-  while(stable.rank) {
-    const next=affineReduce(radialRows(stable).map(({terms})=>({terms:dual(terms),value:0})));
-    if(next.rank===stable.rank)break;
-    stable=next;
+  read=affineCoordinates(form);
+  const free=frame.filter(i=>!form.pivots.includes(i)),known=new Set(free);
+  const columns=new Map(),annihilator=[],queue=[];
+  const add=u=>{if(extendAffineBasis(annihilator,u))queue.push(new Map(u));};
+  for(const u of generators) {
+    const outside=new Map();
+    columns.set(u,new Map(free.map(w=>{
+      const col=combine(column(u,w).flatMap(([k,q])=>scale(read(k),q)));
+      for(const [k,q] of col)if(border(k)) {
+        if(!outside.has(k))outside.set(k,[]);
+        outside.get(k).push([w,q]);
+      }
+      return [w,col.filter(([k])=>known.has(k))];
+    })));
+    for(const row of outside.values())add(row);
   }
-  if(!stable.rank)return;
-  const demand=i=>'!'+i;
-  const recover=affineReduce(radialRows(stable).map(({terms})=>({terms:[...dual(terms),
-    ...terms.map(([i,q])=>[demand(i),qNeg(q)])],value:0})),(i,j)=>Number(inside(j))-Number(inside(i))||i.localeCompare(j));
-  const rhs=recover.rows.slice(0,recover.rank).map(row=>[...row].filter(([i])=>i.startsWith('!')).map(([i,q])=>[i.slice(1),qNeg(q)]));
-  const columns=coefficient.map(read),relations=keys.map(k=>{
-    const [i,j]=k.slice(2).split(':').map(l=>Number(l)-1);
-    const weighted=new Map(combine(operators.flatMap(C=>bilinear(apply(C,columns[i]),columns[j]))));
-    return {terms:[...entries(k),...recover.pivots.flatMap((p,l)=>scale(frame.get(p),qNeg(dot(rhs[l],weighted))))],value:0};
-  });
-  return radialRestrictLift(lift,relations,combine);
+  // Descending common invariant subspace, computed on its ascending
+  // annihilator. The arbitrary zero extension never acts on an unreadable column.
+  for(let i=0;i<queue.length && annihilator.length<free.length;i++)for(const C of columns.values())
+    add(free.map(w=>[w,C.get(w).reduce((s,[k,q])=>qAdd(s,qMul(q,queue[i].get(k)??zero)),zero)]));
+  const core=affineKernel(affineReduce(annihilator.map(r=>({terms:[...r],value:0}))),free);
+  if(!core.length)return;
+  const ids=core.map(({terms})=>terms[0][0]),keep=new Set(ids);
+  const action=new Map([...columns].map(([u,C])=>[u,new Map(core.map(({terms},i)=>[ids[i],
+    combine(terms.flatMap(([w,q])=>scale(C.get(w),rational(q)))).filter(([k])=>keep.has(k))]))]));
+  return {ids,action,cyclic:core.length===free.length};
 }
 
-// The trace-one slice of the rectangular rank-one lift. Contract by the
-// trace functional; if this loses no lift coordinate, it gives a product
-// table on the readouts of the entire section, not a list of anchor roots.
+// The commuting action on the readable core is a finite representation.
+// Form its operator algebra by rank, using the cyclic unit when available.
+function radialReadoutAlgebra({ids,action,cyclic},Q,combine) {
+  const zero=rational(0),one=rational(1),unit=k=>[[k,one]],generators=[...action.keys()];
+  const scale=(u,q)=>u.map(([k,p])=>[k,qMul(p,q)]);
+  const difference=(u,v)=>combine([...u,...scale(v,qNeg(one))]);
+  const linear=(C,v)=>combine(v.flatMap(([k,q])=>scale(C.get(k),q)));
+  const apply=(k,u)=>k==='0'?u:linear(action.get(k),u);
+  const evaluate=(u,v)=>combine(u.flatMap(([k,q])=>scale(apply(k,v),q)));
+  const relations=[],close=radialActionClosure(relations,generators,apply,combine,ids.length);
+  close.commute((j,k)=>apply(j,unit(k)),ids);
+  // On each true coefficient direction Q[Q|lambda]=[Q|lambda]. Kill precisely
+  // the images of these residuals, not the whole algebra if a factor fails.
+  for(const [i,row] of Q.entries())for(const [j,u] of row.entries()) {
+    const products=row.slice(0,Q.length).flatMap((v,k)=>v.length && Q[k][j].length?[[v,Q[k][j]]]:[]);
+    if(!u.length && !products.length)continue;
+    for(const k of ids)close.add(difference(combine(products.flatMap(([a,b])=>evaluate(a,evaluate(b,unit(k))))),evaluate(u,unit(k))));
+  }
+  close.finish();
+  const form=affineReduce(relations.map(r=>({terms:[...r],value:0})),
+    (i,j)=>Number(i==='0')-Number(j==='0')||i.localeCompare(j));
+  const read=affineCoordinates(form),reduce=u=>combine(u.flatMap(([k,q])=>scale(read(k),q)));
+  const free=ids.filter(i=>!form.pivots.includes(i));
+  if(!free.length)return;
+  const probes=cyclic?['0']:free,pack=(j,u)=>u.map(([k,q])=>[j+'/'+k,q]);
+  const induced=new Map(generators.map(g=>[g,new Map(free.map(k=>[k,reduce(apply(g,unit(k)))]))]));
+  const step=(g,u)=>combine(u.flatMap(([jk,q])=>{
+    const [j,k]=jk.split('/');return pack(j,scale(induced.get(g).get(k),q));
+  }));
+  const identity=probes.flatMap(j=>pack(j,unit(j))),basis=[new Map(identity)],words=[{u:identity}];
+  for(let i=0;i<words.length;i++)for(const g of generators) {
+    const u=step(g,words[i].u);
+    if(extendAffineBasis(basis,u))words.push({u,g,i});
+  }
+  const names=words.map((_,i)=>String(i)),readWord=affineCoordinates(affineReduce(words.map(({u},i)=>
+    ({terms:[...u,['@'+i,qNeg(one)]],value:0}))));
+  const express=u=>combine(u.flatMap(([k,q])=>scale(readWord(k),q))).map(([k,q])=>[k.slice(1),q]);
+  const transitions=new Map(generators.map(g=>[g,new Map(words.map(({u},i)=>[names[i],express(step(g,u))]))]));
+  const table=new Map(names.map(j=>{
+    const col=[unit(j)];
+    for(const {g,i} of words.slice(1))col.push(linear(transitions.get(g),col[i]));
+    return [j,col];
+  }));
+  const product=(i,j)=>table.get(j)[Number(i)];
+  const multiply=(u,v)=>combine(u.flatMap(([i,q])=>v.flatMap(([j,p])=>scale(product(i,j),qMul(q,p)))));
+  const radical=[];
+  radialObservedBasis(names,names,combine,(i,u)=>multiply(unit(i),u),product,radical,[]);
+  const quotient=affineReduce(radical.map(r=>({terms:[...r],value:0})),
+    (i,j)=>Number(i==='0')-Number(j==='0')||i.localeCompare(j));
+  const quotientRead=affineCoordinates(quotient),clean=u=>combine(u.flatMap(([k,q])=>scale(quotientRead(k),q)));
+  const coords=new Map([['0',unit('0')],...generators.map(g=>[g,express(step(g,identity))])]);
+  return {names:names.filter(i=>!quotient.pivots.includes(i)),times:(u,v)=>clean(multiply(u,v)),
+    form:u=>clean(linear(coords,u))};
+}
+
+// The trace-one slice of the rectangular rank-one lift.
 function radialAnchorAlgebra(input,ids,combine) {
   const n=ids.length,zero=rational(0),one=rational(1),unit=[['0',one]];
   if(!input.length || input.length>n)return;
@@ -2565,7 +2618,7 @@ function radialAnchorAlgebra(input,ids,combine) {
     return ids.map(i=>[...ids.map(j=>i===j?coefficient(i,j):qDiv(coefficient(i,j),rational(2))),coefficient('0',i)]);
   });
   const sum=(u,v)=>combine([...u,...v]),scale=(u,q)=>u.map(([k,p])=>[k,qMul(p,q)]);
-  const gram=(i,j)=>gramKey(i+1,j+1),equal=(u,v)=>!sum(u,scale(v,qNeg(one))).length;
+  const gram=(i,j)=>gramKey(i+1,j+1);
   const {basis,keys}=radialCompound(section,false);
   let lift=affineKernel(affineReduce(basis.map(row=>({terms:[...row],value:0}))),keys)
     .map(({terms})=>new Map(terms));
@@ -2578,10 +2631,14 @@ function radialAnchorAlgebra(input,ids,combine) {
     const span=[new Map(trace)],chosen=[];
     for(const [i,u] of contraction.entries())if(extendAffineBasis(span,u))chosen.push(i);
     const raw=['0',...chosen.map((_,i)=>String(i+1))];
-    const frame=new Map([trace,...chosen.map(i=>contraction[i])].map((u,i)=>['@'+raw[i],u]));
-    const chart=affineCoordinates(affineReduce([...frame].map(([k,u])=>
-      ({terms:[...u,[k,qNeg(one)]],value:0}))));
-    const read=u=>combine(u.flatMap(([k,q])=>scale(chart(k),q)));
+    const vectors=[trace,...chosen.map(i=>contraction[i])];
+    for(const k of keys)if(span.length<lift.length) {
+      const u=entries(k);if(extendAffineBasis(span,u))vectors.push(u);
+    }
+    const frame=vectors.map((_,i)=>String(i));
+    const chart=affineCoordinates(affineReduce(vectors.map((u,i)=>
+      ({terms:[...u,['@'+i,qNeg(one)]],value:0}))));
+    const read=u=>combine(u.flatMap(([k,q])=>scale(chart(k),q))).map(([k,q])=>[k.slice(1),q]);
     return {contraction,chosen,raw,frame,read};
   };
   let chart=liftChart();
@@ -2597,40 +2654,19 @@ function radialAnchorAlgebra(input,ids,combine) {
     if(next===lift)break;
     lift=next;chart=liftChart();
   }
-  if(chart && chart.raw.length!==lift.length) {
-    const forms=new Map([traces.map((q,i)=>[String(i),q]),...chart.chosen.map(i=>[[String(i),one]])]
-      .map((u,i)=>['@'+i,u]));
-    lift=radialFlatLift(keys,lift,entries,chart.contraction,chart.frame,forms,chart.read,combine)??[];
-    chart=liftChart();
-  }
-  if(!chart || chart.raw.length!==lift.length)return;
-  const {chosen,raw,contraction}=chart;
-  const convert=u=>chart.read(u).map(([k,q])=>[k.slice(1),q]);
-  const coeff=contraction.map(convert);
-  const table=new Map(chosen.flatMap((i,a)=>chosen.slice(a).map((j,r)=>[gram(a,r+a),convert(entries(gram(i,j)))])));
+  if(!chart)return;
+  const {chosen,raw,frame,read,contraction}=chart;
+  const table=new Map(chosen.flatMap((i,a)=>chosen.slice(a).map((j,r)=>[gram(a,r+a),read(entries(gram(i,j)))])));
   const product=(i,j)=>i==='0'||j==='0'?[[i==='0'?j:i,one]]:table.get(gram(Number(i)-1,Number(j)-1));
-  const multiply=(u,v)=>combine(u.flatMap(([i,q])=>v.flatMap(([j,p])=>scale(product(i,j),qMul(q,p)))));
-  const action=(i,u)=>multiply([[i,one]],u);
-  const basisRows=[];
-  const close=radialActionClosure(basisRows,raw.slice(1),action,combine);
-  for(const [i,u] of coeff.entries())for(const [j,v] of coeff.slice(i).entries())
-    close.add(sum(multiply(u,v),scale(convert(entries(gram(i,i+j))),qNeg(one))));
-  close.commute(product);
-  close.finish();
-  if(basisRows.length===raw.length)return;
-  radialObservedBasis(raw,raw,combine,action,product,basisRows,[]);
-  const quotient=affineReduce(basisRows.map(row=>({terms:[...row],value:0})),
-    (i,j)=>Number(i==='0')-Number(j==='0')||i.localeCompare(j));
-  const names=raw.filter(i=>!quotient.pivots.includes(i));
-  if(!names.length)return;
-  const read=affineCoordinates(quotient),reduce=u=>combine(u.flatMap(([k,q])=>scale(read(k),q)));
-  const times=(u,v)=>reduce(multiply(u,v));
-  const form=f=>reduce(combine(coeff.flatMap((u,i)=>scale(u,f(i)))));
-  const Q=ids.map((_,i)=>Array.from({length:n+1},(_,j)=>form(k=>section[k][i][j])));
-  // Includes the minors not scanned when the lift became one-dimensional.
-  // A trace-one symmetric idempotent has rank one in each characteristic-zero factor.
-  if(Q.some((row,i)=>row.some((u,j)=>!equal(u,combine(row.slice(0,n).flatMap((q,k)=>times(q,Q[k][j])))))))return;
-  const value=form(i=>input[i].value),scalar=ids.map(()=>[]);
+  const action=radialBorderAction(raw,frame,product,combine);
+  if(!action)return;
+  const coeff=contraction.map(read);
+  const readForm=f=>combine(coeff.flatMap((u,i)=>scale(u,f(i))));
+  const rectangular=ids.map((_,i)=>Array.from({length:n+1},(_,j)=>readForm(k=>section[k][i][j])));
+  const algebra=radialReadoutAlgebra(action,rectangular,combine);
+  if(!algebra)return;
+  const {names,times,form}=algebra,Q=rectangular.map(row=>row.map(form));
+  const value=form(readForm(i=>input[i].value)),scalar=ids.map(()=>[]);
   let rest=unit,a=[],b=[];
   for(const [i,row] of Q.entries()) {
     const q=times(rest,row[i]);if(!q.length)continue;
@@ -2749,15 +2785,15 @@ function radialAnchoredRows(reduced,slots,read,combine,positive) {
 }
 
 // Close a finite table by its input residuals and the operator commutators.
-function radialActionClosure(basis,names,action,combine) {
+function radialActionClosure(basis,names,action,combine,dimension=names.length+1) {
   const queue=[],add=u=>{if(extendAffineBasis(basis,u))queue.push(u);};
-  const commute=product=>{
-    for(const [a,i] of names.entries())for(const j of names.slice(a+1))for(const k of names) {
-      if(basis.length>names.length)return;
+  const commute=(product,space=names)=>{
+    for(const [a,i] of names.entries())for(const j of names.slice(a+1))for(const k of space) {
+      if(basis.length>=dimension)return;
       add(combine([...action(i,product(j,k)),...action(j,product(i,k)).map(([l,q])=>[l,qNeg(q)])]));
     }
   };
-  const finish=()=>{for(let a=0;a<queue.length && basis.length<=names.length;a++)for(const i of names)add(action(i,queue[a]));};
+  const finish=()=>{for(let a=0;a<queue.length && basis.length<dimension;a++)for(const i of names)add(action(i,queue[a]));};
   return {add,commute,finish};
 }
 function radialFiniteRows(reduced,positive) {

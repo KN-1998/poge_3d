@@ -248,3 +248,24 @@ test('[Gram proof/anchored trace] one signed port tests the same embedding on ei
   // coefficients nonnegative, although no one guard is a zero vector.
   assert.deepEqual([[...t].map(neg),t].map(u=>[selected(u),1,1,1].every(s=>s>=0)),[false,true]);
 });
+
+// Even characters of four signs; a basis identity, not an assignment scan.
+test('[Gram proof/border transfer] associativity exposes the finite table on existing quadratic readouts',()=>{
+  const U=[0,3,5,6,9,10,12],W=[...U,15],col=(u,w)=>`${u}/${w}`;
+  const unit=k=>k.startsWith('0/');
+  const relations=U.flatMap((u,i)=>U.slice(i+1).flatMap(v=>U.map(w=>({
+    terms:[[col(u,v^w),1],[col(v,u^w),-1]],value:0
+  }))));
+  const check=rows=>{
+    const form=affineReduce(rows,(a,b)=>Number(unit(a))-Number(unit(b))||a.localeCompare(b));
+    const read=affineCoordinates(form);
+    assert.equal(form.rank,U.length*W.length-W.length);
+    for(const u of U)for(const w of W)assert.deepEqual(read(col(u,w)),[[col(0,u^w),q(1)]]);
+    return affineNormalForm(rows);
+  };
+  assert.deepEqual(check(relations),check(relations.toReversed()));
+  // In contrast, asking for complete product action directly on U sees a
+  // distinct obstruction for every nonconstant pair: the complementary pair.
+  const blocked=U.slice(1).map(w=>({terms:U.filter(u=>(u^w)===15).map(u=>[String(u),1]),value:0}));
+  assert.equal(affineReduce(blocked).rank,U.length-1);
+});
