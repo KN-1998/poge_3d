@@ -764,6 +764,23 @@ test('[Gram section/localization] projection follows a positive linear reading, 
   assert.deepEqual(sectionOf(open,true),[]);
 });
 
+test('[Gram section/localization] different cubic projections share one nonvanishing multiplier space',()=>{
+  // Each signed skew contraction gives h(u²-v²)=0, h=a-b. At h=0,
+  // all local slots may be 1 and (u,v)=(1,sqrt(3)). Neither h is safe.
+  const block=k=>{
+    const row=terms=>quadratic(terms.map(([i,j,q])=>[[i+k,j+k].sort((a,b)=>a-b).join(':'),q]));
+    const last=row([[1,8,3],[2,9,1],[3,10,-2]]);
+    return [row([[2,4,1],[3,5,-1],[7,8,-3],[11,8,3]]),
+      row([[3,6,1],[1,4,-1],[7,9,-1],[11,9,1]]),row([[1,5,-1],[2,6,1],[7,10,-2],[11,10,2]]),
+      {...last,terms:[...last.terms,...quadratic([['30:30',1],['31:31',-1]]).terms]}];
+  };
+  const a=block(0),b=block(11),guard=quadratic([['7:32',1],['11:32',-1],['18:33',1],['22:33',-1]],1);
+  const expected=[{terms:[['30',[1n,1n]],['31',[-1n,1n]]],value:[0n,1n]}];
+  assert.deepEqual(sectionOf([...a,...b,guard],true),expected);
+  assert.deepEqual(sectionOf([...a,...b],true),[]);
+  assert.deepEqual(sectionOf([...a,guard],true),[]);
+});
+
 test('[Gram section/localization] a substituted radius retains only its original nonzero certificate',()=>{
   const product=quadratic([['1:4',1],['1:5',1],['1:6',-1],['0:1',-2]]);
   const original=quadratic([['0:1',1],['0:2',-1],['0:3',1]]);

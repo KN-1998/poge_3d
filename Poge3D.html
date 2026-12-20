@@ -3059,6 +3059,14 @@ function radialStars(columns) {
   }
   return stars;
 }
+// Intersect a homogeneous relation space with a coordinate support.
+function radialInterior(rows,inside) {
+  const chart=affineReduce(rows,(a,b)=>Number(inside(a))-Number(inside(b)) || a.localeCompare(b));
+  return chart.pivots.flatMap((p,t)=>inside(p)?[radialTerms(chart.rows[t])]:[]);
+}
+function radialDehomogenize(u,unit) {
+  return {terms:u.filter(([j])=>j!==unit),value:qNeg(u.find(([j])=>j===unit)?.[1]??rational(0))};
+}
 // Intersect V R with d Sym² for each positive coordinate d, including
 // the unit. Only leading collisions and their descendants can contribute.
 function radialOverlapRows(input,d) {
@@ -3091,11 +3099,7 @@ function radialOverlapRows(input,d) {
   }
   for(const block of radialComponents(multiples,r=>r.terms)) {
     if(!block.some(r=>r.terms.some(([k])=>k[0]!=='!')))continue;
-    const lift=affineReduce(block);
-    for(const [t,p] of lift.pivots.entries())if(p[0]!=='!') {
-      const row=lift.rows[t];rows.push({terms:radialTerms(row).filter(([k])=>k!==unit),
-        value:qNeg(row.get(unit)??rational(0))});
-    }
+    for(const u of radialInterior(block,k=>k[0]!=='!'))rows.push(radialDehomogenize(u,unit));
   }
   return rows;
 }
@@ -3171,7 +3175,7 @@ function radialUnitRows(reduced,substituted) {
         return radialSum(terms).every(([,q])=>q[0]<0n);
       });
     };
-    return {kernel:()=>radialPullback(images),nonzero};
+    return {kernel:()=>radialPullback(images),nonzero,products};
   };
   const directions=[];
   const affine=[...guards.values()].flatMap(({space,safe})=>{
@@ -3180,7 +3184,7 @@ function radialUnitRows(reduced,substituted) {
     if(!active && !line)return [];
     const side=polar(space);
     if(line && !safe)safe=side.nonzero();
-    if(line && safe)directions.push(space[0]);
+    if(line)directions.push({u:space[0],safe,products:side.products});
     if(!active)return [];
     const kernel=side.kernel();
     if(!kernel.length || safe)return kernel;
@@ -3194,21 +3198,56 @@ function radialUnitRows(reduced,substituted) {
   if(reduced.rank<2)return [];
   const input=radialRows(reduced),ids=new Set(stars.keys());
   if(input.some(r=>r.value[0]))ids.add('0');
-  const rows=[...ids].flatMap(d=>radialOverlapRows(input,d));
+  const rows=[...ids].flatMap(d=>radialOverlapRows(input,d)),conditional=[];
   // A certified linear guard is just another coordinate. Change basis
   // for the projection only, and pull every resulting equation back.
-  for(const u of directions) {
+  for(const {u,safe,products} of directions) {
     if(!u.every(([i])=>ids.has(i) || i==='0'))continue;
     const [d,c]=u.find(([i])=>i!=='0');
     // d -> -u/c is its own inverse, including an affine offset.
     const reflected=u.map(([i,q])=>[i==='0'?'':i,qNeg(qDiv(q,c))]);
     const change=i=>i===d?reflected:radialFactor(i);
-    rows.push(...radialQuadratics(radialOverlapRows(radialQuadratics(input,change),d),change));
+    const projected=radialQuadratics(radialOverlapRows(radialQuadratics(input,change),d),change);
+    if(safe){rows.push(...projected);continue;}
+    // Keep g F = 0 conditional. Reduce both [g V] and [F] in the same
+    // quotient before combining projections from unrelated directions.
+    for(const {terms,value} of projected) {
+      const residual=radialSum([['#',qNeg(value)],...terms.flatMap(([i,p])=>
+        read(i).map(([k,q])=>[k||'#',qMul(p,q)]))]);
+      if(residual.length)conditional.push({residual,products});
+    }
+  }
+  return rows.concat(radialTensorRows(conditional));
+}
+// Independent residuals cannot cooperate: projecting to their dual
+// coordinate would already give a positive guard in a single [g V].
+function radialTensorRows(conditional) {
+  if(conditional.length<2)return [];
+  const images=conditional.map(({residual},i)=>[String(i),residual]);
+  const active=new Set(radialPullback(images).flatMap(u=>u.map(([i])=>i)));
+  const rows=[],factor=k=>k.split('/')[0],tensor=[];
+  for(const i of active) {
+    const {residual,products}=conditional[i];
+    for(const {terms} of products)tensor.push({value:0,terms:terms.flatMap(([i,p])=>
+      residual.map(([j,q])=>[i+'/'+j,qMul(p,q)]))});
+  }
+  // A row supported on m tensor U is divisible by the positive monomial m.
+  for(const block of radialComponents(tensor,r=>r.terms)) {
+    const reduced=affineReduce(block),basis=radialRows(reduced),groups=new Map();
+    for(const [i,k] of reduced.pivots.entries()) {
+      const m=factor(k);
+      if(!groups.has(m))groups.set(m,[]);
+      groups.get(m).push(basis[i]);
+    }
+    for(const [m,chart] of groups) {
+      for(const u of radialInterior(chart,k=>factor(k)===m))
+        rows.push(radialDehomogenize(u.map(([k,q])=>[k.split('/')[1],q]),'#'));
+    }
   }
   return rows;
 }
 function radialAffineRow(u) {
-  return {terms:u.filter(([j])=>j!=='0'),value:qNeg(u.find(([j])=>j==='0')?.[1]??rational(0))};
+  return radialDehomogenize(u,'0');
 }
 function radialPullback(images) {
   const transposed=new Map();
@@ -3264,8 +3303,7 @@ function radialVectorRows(reads,bones,owner,signed,dimensions) {
   for(const [axis,carriers] of axes) {
     if(anchors.has(axis))carriers.set('!',anchors.get(axis));
     if(carriers.size<2)continue;
-    const rows=affineReduce(homogeneous,(a,b)=>Number(carriers.has(a))-Number(carriers.has(b)) || a.localeCompare(b));
-    for(const {terms} of radialRows(rows))if(terms.every(([k])=>carriers.has(k)))vectors.push({
+    for(const terms of radialInterior(homogeneous,k=>carriers.has(k)))vectors.push({
       terms:terms.map(([k,q])=>{const [id,sign]=carriers.get(k);return [id,qMul(q,sign)];}),value:0});
   }
   return vectors;

@@ -5,9 +5,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-const {rational:q,qAdd:add,qMul:mul,qNeg:neg,qDiv:div,qText:text,qRoot,affineReduce,affineCoordinates,affineNormalForm,affineKernel,extendAffineBasis,radialBorderStep,radialBorderAction}=new Function(
+const {rational:q,qAdd:add,qMul:mul,qNeg:neg,qDiv:div,qText:text,qRoot,affineReduce,affineCoordinates,affineNormalForm,affineKernel,extendAffineBasis,radialBorderStep,radialBorderAction,radialTensorRows}=new Function(
   readFileSync(new URL('./engine.js',import.meta.url),'utf8')+
-  '\nreturn {rational,qAdd,qMul,qNeg,qDiv,qText,qRoot,affineReduce,affineCoordinates,affineNormalForm,affineKernel,extendAffineBasis,radialBorderStep,radialBorderAction};')();
+  '\nreturn {rational,qAdd,qMul,qNeg,qDiv,qText,qRoot,affineReduce,affineCoordinates,affineNormalForm,affineKernel,extendAffineBasis,radialBorderStep,radialBorderAction,radialTensorRows};')();
 const sum=xs=>xs.reduce(add,q(0));
 const equal=(a,b)=>text(a)===text(b);
 const inner=(a,b)=>sum(a.map((v,i)=>mul(v,b[i])));
@@ -441,4 +441,14 @@ test('[Gram proof/partial core] the finite support retains a quadratic readout b
   assert.equal(A.cyclic,false);assert.equal(A.ids.length,8);
   assert.ok(A.action.get(x).values().every(u=>!u.length));
   assert.equal([...A.action.get(String(pairs[0])).values()].filter(u=>u.length).length,8);
+});
+
+test('Conditional tensor contraction handles a circuit with no proportional residuals',()=>{
+  // (m-n)X + (-m-n)Y + n(X+Y) = m(X-Y), n=u-v may vanish.
+  const row=(a,b,c,d)=>({residual:[['X',q(c)],['Y',q(d)]].filter(([,x])=>x[0]),
+    products:[{terms:[['m',q(a)],['u',q(b)],['v',q(-b)]].filter(([,x])=>x[0])}]});
+  const first=row(1,-1,1,0),second=row(-1,-1,0,1),third=row(0,1,1,1);
+  const target=affineNormalForm([{terms:[['X',1],['Y',-1]],value:0}]);
+  assert.deepEqual(affineNormalForm(radialTensorRows([second,third,first])),target);
+  assert.deepEqual(radialTensorRows([first,second]),[]);
 });
