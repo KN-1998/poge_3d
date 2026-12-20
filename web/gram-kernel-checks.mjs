@@ -541,7 +541,7 @@ test('[Gram section/native] common-carrier endpoint distances express a product'
 // The proof primitive works on the row space, including its projective
 // pencil; testing its presented basis instead would miss the rank-one ray.
 const sectionOf=new Function(readFileSync(new URL('./engine.js',import.meta.url),'utf8')+
-  ';return (equations,positive)=>radialRows(radialSection(equations,positive)).map(r=>({...r,terms:r.terms.sort(([a],[b])=>a.localeCompare(b))}));')();
+  ';return (equations,positive)=>((f)=>f && radialRows(f))(radialSection(equations,positive))?.map(r=>({...r,terms:r.terms.sort(([a],[b])=>a.localeCompare(b))}));')();
 const quadratic=(terms,value=0)=>({terms:terms.map(([key,q])=>['g:'+key,rational(q)]),value:rational(value)});
 test('[Gram section/square rays] exact positive gains need not have rational lengths',()=>{
   const pin=(i,d)=>quadratic([[`${i}:${i}`,1]],d);
@@ -559,6 +559,28 @@ test('[Gram section/square rays] exact positive gains need not have rational len
   assert.deepEqual(sectionOf(unknown.toReversed(),true),gains);
   assert.deepEqual(sectionOf([quadratic([['1:1',1],['2:2',-2]])],true),[]);
 });
+test('[Gram section/binomial quotient] mixed products imply ratios without square rays',()=>{
+  const a=quadratic([['1:2',1],['3:4',-2]]),b=quadratic([['1:3',1],['2:4',-8]]);
+  const expected=[{terms:[['1',[1n,1n]],['4',[-4n,1n]]],value:[0n,1n]},
+    {terms:[['2',[1n,1n]],['3',[-1n,2n]]],value:[0n,1n]}];
+  assert.deepEqual(sectionOf([a,b],true),expected);
+  assert.deepEqual(sectionOf([{...a,terms:[...a.terms,...b.terms]},b],true),expected);
+  assert.notDeepEqual(sectionOf([a,b]),expected,'both signed components need not give the positive ratio');
+  const onAxis=new Function(readFileSync(new URL('./engine.js',import.meta.url),'utf8')+`
+    ;return rows=>radialVectorRows(rows,[1,2,3,4].map(id=>({id})),new Map([1,2,3,4].map(i=>[i,i])),
+      new Map([[1,{axis:1,sign:1}],[4,{axis:1,sign:-1}],[2,{axis:2,sign:1}],[3,{axis:2,sign:-1}]]),new Map());`)();
+  assert.deepEqual(onAxis(expected),[
+    {terms:[['1',[1n,1n]],['4',[4n,1n]]],value:0},
+    {terms:[['2',[1n,1n]],['3',[1n,2n]]],value:0}]);
+});
+
+test('[Gram section/binomial quotient] shared factors, irrational classes and inconsistent products',()=>{
+  const pin=(k,v)=>quadratic([[k,1]],v);
+  assert.deepEqual(sectionOf([pin('1:1',12),pin('2:2',27),pin('3:3',18)],true),[
+    {terms:[['1',[1n,1n]],['2',[-2n,3n]]],value:[0n,1n]}]);
+  assert.equal(sectionOf([pin('1:1',12),pin('2:2',27),pin('1:2',17)],true),undefined);
+});
+
 test('[Gram section/pencil] two-dimensional dual detects the single rank-one ray without a pose',()=>{
   // The dual pencil is span(diag(1,1,0),diag(0,0,1)). Only the latter
   // ray survives. The rows below use a non-centred presentation.

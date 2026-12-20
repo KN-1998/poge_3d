@@ -2467,42 +2467,115 @@ function radialFiniteRows(reduced,positive) {
     value:qNeg(rational(terms.find(([i])=>i==='0')?.[1]??0))}));
 }
 
-// Equal rays of squared readouts can be pulled back through positive radii.
-// Compare in the entire quadratic quotient, not just input binomials.
-function radialSquareRows(reduced,positive) {
-  const read=affineCoordinates(reduced),one=rational(1),rays=new Map(),rows=[];
-  const ids=new Set(['0',...reduced.columns.flatMap(k=>k.slice(2).split(':'))]);
-  for(const i of ids) {
-    const u=i==='0'?[['',one]]:read(gramKey(Number(i),Number(i))).sort(([a],[b])=>a.localeCompare(b));
-    if(!u.length)return;
-    if(!positive && (u.length!==1 || u[0][0]))continue;
-    const c=u[0][1],key=JSON.stringify(u.map(([k,q])=>[k,qText(qDiv(q,c))]));
-    if(!rays.has(key))rays.set(key,[]);
-    const classes=rays.get(key);
-    if(classes.length && qDiv(c,classes[0].c)[0]<0n)return;
-    let matched=false;
-    for(const {j,c:d} of classes) {
-      const gain=qRoot(qDiv(c,d));
-      if(!gain)continue;
-      rows.push(j==='0'?{terms:[[i,one]],value:gain}:{terms:[[i,one],[j,qNeg(gain)]],value:0});
-      matched=true;break;
+// Split only common factors of the supplied bases. Each split lowers their
+// product and preserves every formal product; no prime factors are sought.
+function radialLogColumns(constants) {
+  const parts=new Map(),add=(base,col,sign=1n)=>{
+    if(base===1n)return;
+    if(!parts.has(base))parts.set(base,new Map());
+    const row=parts.get(base);
+    for(const [i,n] of col) {
+      const p=(row.get(i)??0n)+sign*n;if(p)row.set(i,p);else row.delete(i);
     }
-    if(!matched && (positive || i==='0'))classes.push({j:i,c});
+    if(!row.size)parts.delete(base);
+  };
+  for(const [i,[n,d]] of constants.entries()) {
+    add(n,[[i,1n]]);add(d,[[i,-1n]]);
+  }
+  for(;;) {
+    let split=false;
+    const keys=[...parts.keys()];
+    pairs:for(const [i,a] of keys.entries())for(const b of keys.slice(i+1)) {
+      let x=a,y=b;while(y)[x,y]=[y,x%y];
+      if(x===1n)continue;
+      const u=parts.get(a),v=parts.get(b);parts.delete(a);parts.delete(b);
+      add(a/x,u);add(b/x,v);add(x,u);add(x,v);split=true;break pairs;
+    }
+    if(!split)return [...parts];
+  }
+}
+
+// Read a rational ratio only after cancelling formal powers. Fractional
+// powers are tested as exact integer powers, never evaluated as real roots.
+function radialExactRatio(terms,bases) {
+  let n=1n,d=1n,bits=0n;
+  for(const [k,[p,q]] of terms) {
+    const base=bases[Number(k.slice(1))],width=BigInt(base.toString(2).length-1);
+    let r=base;
+    if(q>1n) {
+      if(q>width)return;
+      if(q===2n)r=integerRoot(base);
+      else {
+        r=0n;
+        for(let bit=1n<<(width/q);bit;bit>>=1n)if((r+bit)**q<=base)r+=bit;
+      }
+      if(r**q!==base)return;
+    }
+    const exponent=p<0n?-p:p;
+    bits+=BigInt(r.toString(2).length)*exponent;
+    if(bits>16384n)return; // Do not materialize oversized derived coefficients.
+    if(p<0n)d*=r**exponent;else n*=r**exponent;
+  }
+  return rational(n,d);
+}
+
+// Every existing monomial on one ray contributes one exponent relation.
+// Such relations are simultaneous, including those hidden by row mixing.
+function radialBinomialRows(reduced) {
+  const read=affineCoordinates(reduced),one=rational(1),rays=new Map(),relations=[],constants=[];
+  const slots=[...new Set(reduced.columns.flatMap(k=>k.slice(2).split(':')))].filter(i=>i!=='0').sort();
+  const diagonal=slots.map(i=>gramKey(Number(i),Number(i)));
+  const ordered=u=>u.sort(([a],[b])=>a.localeCompare(b));
+  const key=u=>JSON.stringify(u.map(([k,q])=>[k,qText(q)]));
+  const exponent=(k,q)=>k.slice(2).split(':').filter(i=>i!=='0').map(i=>[i,q]);
+  for(const k of new Set(['g:0:0',...reduced.columns,...diagonal])) {
+    const u=k==='g:0:0'?[['',one]]:ordered(read(k));
+    if(!u.length)return;
+    const c=u[0][1],label=key(u.map(([i,q])=>[i,qDiv(q,c)]));
+    const prior=rays.get(label);
+    if(!prior){rays.set(label,{k,c});continue;}
+    const ratio=qDiv(c,prior.c);if(ratio[0]<0n)return;
+    relations.push([...exponent(k,one),...exponent(prior.k,qNeg(one))]);constants.push(ratio);
+  }
+  if(!relations.length)return [];
+  const factors=radialLogColumns(constants),marker=k=>k.startsWith('@');
+  for(const [j,[,terms]] of factors.entries())for(const [i,p] of terms)relations[i].push(['@'+j,-p]);
+  const form=affineReduce(relations.map(terms=>({terms,value:0})),
+    (a,b)=>Number(marker(a))-Number(marker(b))||a.localeCompare(b));
+  if(form.pivots.some(marker))return;
+  const chart=affineCoordinates(form),bases=factors.map(([n])=>n),groups=new Map(),rows=[];
+  for(const i of ['0',...slots]) {
+    const u=i==='0'?[]:ordered(chart(i)),label=key(u.filter(([k])=>!marker(k)));
+    if(!groups.has(label))groups.set(label,[]);
+    const group=groups.get(label),offset=new Map(u.filter(([k])=>marker(k)));
+    let matched=false;
+    for(const {j,offset:other} of group) {
+      const terms=[...new Set([...offset.keys(),...other.keys()])].map(k=>[k,
+        qAdd(offset.get(k)??rational(0),qNeg(other.get(k)??rational(0)))]).filter(([,q])=>q[0]);
+      const gain=radialExactRatio(terms,bases);if(!gain)continue;
+      rows.push(j==='0'?{terms:[[i,one]],value:gain}:{terms:[[i,one],[j,qNeg(gain)]],value:0});matched=true;break;
+    }
+    if(!matched)group.push({j:i,offset});
   }
   return rows;
 }
-
-function radialSection(equations,positiveSquares=false) {
+function radialSection(equations,positiveRadii=false) {
   const compare=(a,b)=>Number(radialLinear(a))-Number(radialLinear(b)) || a.localeCompare(b);
   let linear=affineReduce([]);
   for(;;) {
     const read=affineCoordinates(linear);
     const reduced=affineReduce(radialQuadratics(equations,i=>i==='0'?radialFactor(i):read(i)),compare);
     if(affineInconsistent(reduced))return;
-    const basis=radialRows(reduced),added=radialSquareRows(reduced,positiveSquares);
+    const basis=radialRows(reduced),added=positiveRadii?radialBinomialRows(reduced):[];
     if(!added)return;
-    for(const {terms,value} of basis)if(terms.every(([k])=>radialLinear(k)))
-      added.push({terms:terms.map(([k,q])=>[k.slice(4),q]),value});
+    for(const {terms,value} of basis) {
+      if(terms.every(([k])=>radialLinear(k)))added.push({terms:terms.map(([k,q])=>[k.slice(4),q]),value});
+      else if(!positiveRadii && terms.length===1) {
+        const [k,q]=terms[0],[i,j]=k.slice(2).split(':');if(i!==j)continue;
+        const square=qDiv(value,q);if(square[0]<=0n)return;
+        const root=qRoot(square);if(root)added.push({terms:[[i,1]],value:root});
+      }
+    }
     if(!added.length)added.push(...radialFiniteRows(reduced,linear.pivots.map(read)));
     if(!added.length)added.push(...radialSectionRows(basis));
     if(!added.length)return linear;
