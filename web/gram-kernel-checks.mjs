@@ -704,6 +704,8 @@ test('[Gram section/localization] a multiplier space need not contain a single s
   // Neither x nor y now exposes the whole multiplier space directly.
   const cross=quadratic([['5:9',1],['6:10',1],['11:12',-1]]);
   assert.deepEqual(sectionOf([A,B,guard,cross],true),expected);
+  const side=quadratic([['7:9',1],['8:10',1],['11:13',-1]]);
+  assert.deepEqual(sectionOf([A,B,guard,cross,side],true),expected);
   assert.deepEqual(sectionOf([A,B,{...guard,value:rational(0)}],true),[]);
   assert.deepEqual(sectionOf([A,guard],true),[]);
 });
@@ -716,6 +718,29 @@ test('[Gram section/localization] unguarded polar intersection kills only the co
   assert.deepEqual(sectionOf(others,true),[]);
   assert.deepEqual(sectionOf([...others,product(1,1)],true),
     [{terms:[['1',[1n,1n]],['2',[-1n,1n]]],value:[0n,1n]}]);
+});
+
+test('[Gram section/localization] a skew linear dependency cancels without a shared factor',()=>{
+  // x(ya+zb)+y(zc-xa)-z(xb+yc)=0. At (1,1,2,1,1,1) the readings are 3,1,2.
+  const a=quadratic([['2:4',1],['3:5',1]],3),b=quadratic([['3:6',1],['1:4',-1]],1);
+  const c=quadratic([['1:5',1],['2:6',1]],2);
+  // The dual contraction c(ya+zb)-b(zc-xa)-a(xb+yc) gives 3c=b+2a.
+  const expected=[{terms:[['1',[1n,1n]],['2',[1n,3n]],['3',[-2n,3n]]],value:[0n,1n]},
+    {terms:[['4',[1n,1n]],['5',[1n,2n]],['6',[-3n,2n]]],value:[0n,1n]}];
+  assert.deepEqual(sectionOf([a,b,c],true),expected);
+  const mixed={terms:[...a.terms,...b.terms],value:rational(4)};
+  assert.deepEqual(sectionOf([c,mixed,b],true),expected);
+  assert.deepEqual(sectionOf([a,b],true),[]);
+});
+
+test('[Gram section/localization] homogeneous contraction needs no privileged unit',()=>{
+  // Replace the three constants by 3hp, hq, 2hr. The first contraction
+  // gives 3xp+yq=2zr; prescribing 3xp+yq=2zs forces r=s.
+  const rows=[quadratic([['2:4',1],['3:5',1],['7:8',-3]]),
+    quadratic([['3:6',1],['1:4',-1],['7:9',-1]]),quadratic([['1:5',1],['2:6',1],['7:10',-2]])];
+  const last=quadratic([['1:8',3],['2:9',1],['3:11',-2]]);
+  assert.deepEqual(sectionOf([...rows,last],true),[{terms:[['10',[1n,1n]],['11',[-1n,1n]]],value:[0n,1n]}]);
+  assert.deepEqual(sectionOf(rows,true),[]);
 });
 
 test('[Gram section/localization] a substituted radius retains only its original nonzero certificate',()=>{

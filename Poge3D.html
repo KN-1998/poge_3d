@@ -2948,9 +2948,21 @@ function radialRay(u) {
   const c=u[0][1];
   return [JSON.stringify(u.map(([i,q])=>[i,qText(qDiv(q,c))])),c];
 }
+// A reduced family splits along the supports of its fundamental circuits.
+// The same direct sum works for a row space and for its quotient columns.
+function radialComponents(family,coordinates) {
+  const forest=components(),groups=new Map();
+  for(const item of family)for(const [i] of coordinates(item))forest.join(item,i);
+  for(const item of family) {
+    const root=forest.find(item);
+    if(!groups.has(root))groups.set(root,[]);
+    groups.get(root).push(item);
+  }
+  return groups.values();
+}
 // Every existing monomial on one ray contributes one exponent relation.
 // Such relations are simultaneous, including those hidden by row mixing.
-function radialRatioRows(reduced,extra) {
+function radialRatioRows(reduced,extra,initial=extra.length) {
   const read=affineCoordinates(reduced),one=rational(1),rays=new Map(),relations=[],constants=[];
   const slots=[...new Set(reduced.columns.flatMap(k=>k.slice(2).split(':')))].filter(i=>i!=='0').sort();
   const unit='g:0:0',monomials=[...new Set([unit,...reduced.columns,
@@ -2959,18 +2971,14 @@ function radialRatioRows(reduced,extra) {
   const key=u=>JSON.stringify(u.map(([k,q])=>[k,qText(q)]));
   const factorsOf=k=>k.slice(2).split(':').filter(i=>i!=='0');
   const exponent=(k,q)=>factorsOf(k).map(i=>[i,q]);
-  const rayOf=new Map(),forest=components();
+  const rayOf=new Map();
   for(const k of monomials) {
     const u=k===unit?[['',one]]:ordered(read(k));
     if(!u.length)return;
     const [label,c]=radialRay(u);
     rayOf.set(k,label);
     const prior=rays.get(label);
-    if(!prior){
-      rays.set(label,{k,c,u});
-      for(const [i] of u)forest.join(k,i||unit);
-      continue;
-    }
+    if(!prior){rays.set(label,{k,c,u});continue;}
     const ratio=qDiv(c,prior.c);if(ratio[0]<0n)return;
     relations.push([...exponent(k,one),...exponent(prior.k,qNeg(one))]);constants.push(ratio);
   }
@@ -3008,17 +3016,10 @@ function radialRatioRows(reduced,extra) {
       {terms:[[i,one],[j,qNeg(gain)]],value:zero});
   }
   if(rows.length || pure)return rows;
-  // Components of the column matroid: quotient columns sharing a free
-  // coordinate belong to one block. Scale the entire block by each port.
-  const blocks=new Map(),minus=qNeg(one);
-  for(const port of rays.values()) {
-    const root=forest.find(port.k);
-    if(!blocks.has(root))blocks.set(root,[]);
-    blocks.get(root).push(port);
-  }
+  const blocks=radialComponents([...rays.values()],port=>port.u),minus=qNeg(one);
   groups.clear();
   const ratios=[],joins=[],powers=terms=>terms.flatMap(([i,p])=>chart(i).map(([k,q])=>[k,qMul(p,q)]));
-  for(const block of blocks.values())if(block.length>=3)
+  for(const block of blocks)if(block.length>=3)
     for(const {k:d} of block)for(const {k,u} of block) {
       const diff=[...exponent(k,one),...exponent(d,minus)];
       const [entry,gain]=locate(powers(diff));
@@ -3049,10 +3050,61 @@ function radialRatioRows(reduced,extra) {
     if(images.length>2)for(const {terms,value} of radialPullback(images).map(radialAffineRow))
       rows.push({terms:terms.map(([i,q])=>[gramKey(0,Number(i)),q]),value});
   }
+  return rows.length || extra.length>initial?rows:radialOverlapRows(reduced);
+}
+const radialEnds=k=>k.slice(2).split(':');
+function radialStars(columns) {
+  const stars=new Map();
+  const connect=(i,j)=>{if(!stars.has(i))stars.set(i,new Set());stars.get(i).add(j);};
+  for(const k of columns) {
+    const [i,j]=radialEnds(k);connect(i,j);connect(j,i);
+  }
+  return stars;
+}
+// Intersect V R with d Sym² for each positive coordinate d, including
+// the unit. Only leading collisions and their descendants can contribute.
+function radialOverlapRows(reduced) {
+  if(reduced.rank<2 || reduced.pivots.some(radialLinear))return [];
+  const input=radialRows(reduced),unit='g:0:0',rows=[];
+  for(const r of input)if(r.value[0]){r.terms.push([unit,qNeg(r.value)]);r.value=0;}
+  const ends=new Map(input.flatMap(r=>r.terms.map(([k])=>[k,radialEnds(k)])));
+  for(const d of new Set([...ends.values()].flat())) {
+    const has=k=>ends.get(k).includes(d);
+    // Lex on sorted numeric pairs is multiplicative away from d.
+    const chart=affineReduce(input,(a,b)=>Number(has(a))-Number(has(b)) ||
+      ends.get(a)[0]-ends.get(b)[0] || ends.get(a)[1]-ends.get(b)[1]);
+    const rules=new Map(chart.pivots.map((p,t)=>[p,radialTerms(chart.rows[t])]));
+    const queue=new Set(),multiples=[];
+    const enqueue=(a,b,c)=>{
+      const key=[a,b,c].sort().join(':');queue.add(key);return '!'+key;
+    };
+    for(const [a,adj] of radialStars(chart.pivots))if(a!==d && adj.size>1)
+      for(const b of adj)for(const c of adj)if(b<c && b!==d && c!==d)enqueue(a,b,c);
+    // A Set iterator visits newly reached lower monomials once.
+    for(const key of queue) {
+      const triple=key.split(':');
+      for(const m of new Set(triple)) {
+        const pair=triple.slice();pair.splice(pair.indexOf(m),1);
+        const rule=rules.get(gramKey(...pair.map(Number)));if(!rule)continue;
+        multiples.push({terms:rule.map(([k,q])=>{
+          const [a,b]=ends.get(k);
+          if(has(k))return [gramKey(Number(a===d?b:a),Number(m)),q];
+          return [enqueue(a,b,m),q];
+        }),value:0});
+      }
+    }
+    for(const block of radialComponents(multiples,r=>r.terms)) {
+      if(!block.some(r=>r.terms.some(([k])=>k[0]!=='!')))continue;
+      const lift=affineReduce(block);
+      for(const [t,p] of lift.pivots.entries())if(p[0]!=='!') {
+        const row=lift.rows[t];rows.push({terms:radialTerms(row).filter(([k])=>k!==unit),
+          value:qNeg(row.get(unit)??rational(0))});
+      }
+    }
+  }
   return rows;
 }
-// Close only the observed quadratic space. A multiplicative consequence
-// can cancel columns of an additive row before any first-degree row exists.
+// Close the quadratic space on the original slots, never the cubic lift.
 function radialPositiveClosure(reduced,compare) {
   const extra=[];
   for(;;) {
@@ -3069,13 +3121,8 @@ function radialPositiveClosure(reduced,compare) {
 // Orthogonality here means a product vanishes in the quadratic quotient.
 // S -> S^perp -> S^perp-perp gives the largest equivalent guard space.
 function radialUnitRows(reduced,substituted) {
-  const read=affineCoordinates(reduced),stars=new Map(),pivotEnds=new Set();
-  const ends=k=>k.slice(2).split(':');
-  for(const k of reduced.pivots)for(const i of ends(k))pivotEnds.add(i);
-  const connect=(i,j)=>{if(!stars.has(i))stars.set(i,new Set());stars.get(i).add(j);};
-  for(const k of reduced.columns) {
-    const [i,j]=ends(k);connect(i,j);connect(j,i);
-  }
+  const read=affineCoordinates(reduced),stars=radialStars(reduced.columns);
+  const pivotEnds=new Set(reduced.pivots.flatMap(radialEnds));
   const key=(i,j)=>i==='0'&&j==='0'?'':gramKey(Number(i),Number(j));
   const basis=reduced.rows.slice(0,reduced.rank),guards=new Map();
   const add=(space,safe)=>{
@@ -3098,7 +3145,9 @@ function radialUnitRows(reduced,substituted) {
     for(const [j,col] of cols)for(const [t,q] of col)slice[t].terms.push([j,q]);
     const space=radialRows(affineReduce(slice)).map(r=>r.terms);
     if(space.length===adj.size)continue; // individual radii already handled
-    add(space,space.some(u=>u.every(([,q])=>q[0]>0n)));
+    const seed=part=>add(part,part.some(u=>u.every(([,q])=>q[0]>0n)));
+    seed(space);
+    for(const part of radialComponents(space,u=>u))if(part.length<space.length && part[0].length>1)seed(part);
     // Positive dual rays are safe subspaces even if the star is larger.
     for(const [j,col] of cols) {
       const [label,c]=radialRay(col),ray=(c[0]<0n?'-':'+')+label;
