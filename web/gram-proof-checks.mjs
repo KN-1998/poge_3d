@@ -451,4 +451,8 @@ test('Conditional tensor contraction handles a circuit with no proportional resi
   const target=affineNormalForm([{terms:[['X',1],['Y',-1]],value:0}]);
   assert.deepEqual(affineNormalForm(radialTensorRows([second,third,first])),target);
   assert.deepEqual(radialTensorRows([first,second]),[]);
+  const mixed=[first,second,third].map(({products,residual})=>({residual,products:products.map(({terms})=>({
+    terms:terms.flatMap(([k,v])=>k==='m'?[['p',v],['r',neg(v)]]:[[k,v]])}))}));
+  assert.deepEqual(radialTensorRows(mixed),[],'p-r could vanish');
+  assert.deepEqual(affineNormalForm(radialTensorRows(mixed,[[['p',q(1)],['r',q(-1)]]])),target);
 });

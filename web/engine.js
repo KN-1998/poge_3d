@@ -2735,12 +2735,7 @@ function radialUnitRows(reduced,substituted) {
   const polar=space=>{
     const support=new Set(space.flatMap(u=>u.map(([i])=>i)));
     const targets=new Set([...support].flatMap(i=>[i,...stars.get(i)??[]]));
-    const products=[];
-    const images=[...targets].map(j=>[j,space.flatMap((u,t)=>{
-      const terms=u.flatMap(([i,p])=>read(key(i,j)).map(([k,q])=>[k||'#',qMul(p,q)]));
-      products.push({terms,value:0});
-      return terms.map(([k,q])=>[t+'/'+k,q]);
-    })]);
+    const {products,kernel}=radialProductMap(space,targets,(i,j)=>read(key(i,j)));
     // If S vanished, every original monomial would still be strictly
     // positive in U/[SV]. Check pivot images too, not only free ones.
     const nonzero=()=>{
@@ -2751,7 +2746,7 @@ function radialUnitRows(reduced,substituted) {
         return radialSum(terms).every(([,q])=>q[0]<0n);
       });
     };
-    return {kernel:()=>radialPullback(images),nonzero,products};
+    return {kernel,nonzero,products};
   };
   const directions=[];
   const affine=[...guards.values()].flatMap(({space,safe})=>{
@@ -2793,34 +2788,49 @@ function radialUnitRows(reduced,substituted) {
       if(residual.length)conditional.push({residual,products});
     }
   }
-  return rows.concat(radialTensorRows(conditional));
+  return rows.concat(radialTensorRows(conditional,reduced.pivots.map(read)));
 }
 // Independent residuals cannot cooperate: projecting to their dual
 // coordinate would already give a positive guard in a single [g V].
-function radialTensorRows(conditional) {
+function radialTensorRows(conditional,pivots=[]) {
   if(conditional.length<2)return [];
   const images=conditional.map(({residual},i)=>[String(i),residual]);
   const active=new Set(radialPullback(images).flatMap(u=>u.map(([i])=>i)));
-  const rows=[],factor=k=>k.split('/')[0],tensor=[];
+  const tensor=[];
   for(const i of active) {
     const {residual,products}=conditional[i];
     for(const {terms} of products)tensor.push({value:0,terms:terms.flatMap(([i,p])=>
       residual.map(([j,q])=>[i+'/'+j,qMul(p,q)]))});
   }
-  // A row supported on m tensor U is divisible by the positive monomial m.
+  if(!tensor.length)return [];
+  // m may itself be a pivot. Take the kernel of F -> [m tensor F]
+  // across all blocks; m need not be supported in just one of them.
+  const support=new Map(),charts=new Map();
   for(const block of radialComponents(tensor,r=>r.terms)) {
-    const reduced=affineReduce(block),basis=radialRows(reduced),groups=new Map();
-    for(const [i,k] of reduced.pivots.entries()) {
-      const m=factor(k);
-      if(!groups.has(m))groups.set(m,[]);
-      groups.get(m).push(basis[i]);
-    }
-    for(const [m,chart] of groups) {
-      for(const u of radialInterior(chart,k=>factor(k)===m))
-        rows.push(radialDehomogenize(u.map(([k,q])=>[k.split('/')[1],q]),'#'));
+    const reduced=affineReduce(block),read=affineCoordinates(reduced);
+    for(const k of reduced.columns) {
+      const [i,j]=k.split('/');
+      if(!support.has(i))support.set(i,new Set());
+      support.get(i).add(j);charts.set(k,read);
     }
   }
-  return rows;
+  const product=(i,j)=>{const k=i+'/'+j;return charts.get(k)(k);};
+  const guards=[...support.keys()].map(i=>[[i,rational(1)]]);
+  for(const u of pivots)if(u.length>1)guards.push(u.map(([k,q])=>[k||'#',q]));
+  return guards.flatMap(u=>{
+    const targets=[...support.get(u[0][0])??[]].filter(j=>u.every(([i])=>support.get(i)?.has(j)));
+    return radialProductMap([u],targets,product).kernel().map(v=>radialDehomogenize(v,'#'));
+  });
+}
+// Both ordinary and conditional annihilators are kernels of a product map.
+function radialProductMap(space,targets,read) {
+  const products=[];
+  const images=[...targets].map(j=>[j,space.flatMap((u,t)=>{
+    const terms=radialSum(u.flatMap(([i,p])=>read(i,j).map(([k,q])=>[k||'#',qMul(p,q)])));
+    if(terms.length)products.push({terms,value:0});
+    return terms.map(([k,q])=>[t+'/'+k,q]);
+  })]);
+  return {products,kernel:()=>radialPullback(images)};
 }
 function radialAffineRow(u) {
   return radialDehomogenize(u,'0');
