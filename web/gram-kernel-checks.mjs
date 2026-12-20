@@ -750,6 +750,66 @@ test('[Gram section/hidden partial action] a rank-one coefficient direction need
   [eq(1,2,-1,0),...expected.slice(1)]);
 });
 
+test('[Gram section/anchor algebra] two hidden anchors control different ports with an open scale',()=>{
+  // t=x+y and s=z+w have disjoint gauges; neither chart alone covers the lift.
+  const t=quadratic([['1:1',1],['1:2',2],['2:2',1],['0:1',-3],['0:2',-3]],-2);
+  const s=quadratic([['3:3',1],['3:4',2],['4:4',1],['0:3',-4],['0:4',-4]],-3);
+  const p=quadratic([['1:5',1],['2:5',1],['0:5',-1],['0:7',-1]]);
+  const q=quadratic([['3:6',1],['4:6',1],['0:6',-1],['0:7',-1]]);
+  const guard=quadratic([['7:8',1]],1);
+  const line=(i,j,gain,value)=>({terms:[[i,rational(1)],[j,rational(gain)]],value:rational(value)});
+  const expected=[line('1','2',1,2),line('3','4',1,3),line('5','7',-1,0),line('6','7',-0.5,0)];
+  assert.deepEqual(sectionOf([t,s,p,q,guard]),expected);
+  const add=(u,v)=>({terms:[...u.terms,...v.terms],value:rational(Number(u.value[0])+Number(v.value[0]))});
+  assert.deepEqual(sectionOf([add(t,q),add(s,p),add(p,guard),q,guard]),expected);
+});
+
+test('[Gram section/anchor algebra] conjugate directions have one rational multiplication table',()=>{
+  // On shifting by (1,1), the two pencil rays are (u ± √2 v)².
+  // The unrelated product keeps the whole readout orbit open.
+  const rows=[quadratic([['1:1',1],['2:2',2],['0:1',-2],['0:2',-4]],-3),
+    quadratic([['1:2',2],['0:1',-2],['0:2',-2]],-2),quadratic([['3:4',1]],1)];
+  const anchorOf=new Function(readFileSync(new URL('./engine.js',import.meta.url),'utf8')+`
+    return rows=>{
+      const combine=terms=>{
+        const m=new Map();for(const [k,q] of terms)m.set(k,qAdd(m.get(k)??rational(0),q));
+        return [...m].filter(([,q])=>q[0]);
+      };
+      const A=radialAnchorAlgebra(rows,['1','2','3','4'],combine);
+      const r=radialAnchorModule(rows,['0','1','2','3','4'],combine,[],A);
+      return {dimension:A.names.length,rows:radialRows(affineReduce(r))};
+    };`)();
+  const expected=[1,2].map(i=>({terms:[[String(i),rational(1)]],value:rational(1)}));
+  assert.deepEqual(anchorOf(rows),{dimension:2,rows:expected});
+});
+
+test('[Gram section/anchor support] a flat component survives a nonflat neighbour without projecting input',()=>{
+  const square=quadratic([['1:1',1],['1:2',2],['2:2',1],['0:1',-3],['0:2',-3]],-2);
+  const link=quadratic([['1:3',1],['2:3',1],['0:3',-1],['0:4',-1]]);
+  // All squares of linear combinations of u-1 and v-1 are anchors,
+  // so their connected block has a positive-dimensional lift.
+  const squareOf=(i,j,value)=>quadratic([[`${i}:${i}`,1],[`${i}:${j}`,2],[`${j}:${j}`,1],
+    [`0:${i}`,-2],[`0:${j}`,-2]],value);
+  const u=squareOf(5,6,1),v=squareOf(7,8,7);
+  const uv=quadratic([['5:7',1],['5:8',1],['6:7',1],['6:8',1],
+    ['0:5',-1],['0:6',-1],['0:7',-1],['0:8',-1]],3);
+  const anchorRows=new Function(readFileSync(new URL('./engine.js',import.meta.url),'utf8')+`
+    return rows=>{
+      const reduced=affineReduce(rows,(a,b)=>Number(radialLinear(a))-Number(radialLinear(b))||a.localeCompare(b));
+      const combine=terms=>{
+        const m=new Map();for(const [k,q] of terms)m.set(k,qAdd(m.get(k)??rational(0),q));
+        return [...m].filter(([,q])=>q[0]);
+      };
+      return radialRows(affineReduce(radialAnchoredRows(reduced,['1','2','3','4','5','6','7','8'],affineCoordinates(reduced),combine,[])))
+        .filter(r=>r.terms.every(([k])=>Number(k)<=4)).map(r=>({...r,terms:r.terms.sort(([a],[b])=>a.localeCompare(b))}));
+    };`)();
+  const expected=[{terms:[['1',rational(1)],['2',rational(1)]],value:rational(2)},
+    {terms:[['3',rational(1)],['4',rational(-1)]],value:rational(0)}];
+  const tied={terms:[...square.terms,...u.terms],value:rational(-1)};
+  assert.deepEqual(anchorRows([tied,v,uv,link,u]),expected);
+  assert.deepEqual(anchorRows([tied,v,uv,link]),[], 'discarding the outside terms would create a false anchor');
+});
+
 test('[Gram section/native marker] three original end distances fix both radii without a common centre',()=>{
   const {f,path,groups}=orthogonalPaths({x:2,y:3},([x,y,z])=>[-z,x,-y]);
   const x=[0,1,'x'],y=[1,1,'y'];
