@@ -1844,6 +1844,39 @@ function radialSupportRows(space,labels) {
   return [...groups.values()].flatMap(radialSectionRows);
 }
 
+// If CM is symmetric throughout the section, any rank-one pp^T in
+// it has Cp proportional to p. Thus requiring CM to stay in the section
+// preserves every rank-one member. With a congruence-diagonal section the
+// available multipliers include all single-coordinate projections (in the
+// unknown diagonal basis), so the surviving space is exactly their span.
+function radialMultiplierSpan(section,space,labels) {
+  const n=labels.length,slot=(i,j)=>String(i*n+j);
+  const key=(i,j)=>gramKey(Number(labels[i]),Number(labels[j]));
+  const equations=section.flatMap(A=>labels.flatMap((_,i)=>labels.slice(i+1).map((_,r)=>{
+    const j=i+r+1;
+    return {terms:labels.flatMap((_,k)=>[[slot(i,k),A[k][j]],[slot(j,k),qNeg(A[k][i])]]),value:0};
+  })));
+  const slots=labels.flatMap((_,i)=>labels.map((_,j)=>slot(i,j)));
+  const constraints=radialRows(space).map(({terms})=>{
+    const weights=new Map(terms);
+    return labels.flatMap((_,i)=>labels.slice(i).flatMap((_,r)=>{
+      const j=i+r,q=weights.get(key(i,j));return q?.[0]?[[i,j,q]]:[];
+    }));
+  });
+  const names=section.map((_,i)=>String(i));
+  const multipliers=affineKernel(affineReduce(equations),slots);
+  if(multipliers.length===1)return section; // only scalar multiples of I
+  const reduced=affineReduce(multipliers.flatMap(({terms})=>{
+    const C=new Map(terms),product=(A,i,j)=>A.reduce((sum,row,k)=>{
+      const q=C.get(slot(i,k));return q===undefined?sum:qAdd(sum,qMul(rational(q),row[j]));
+    },rational(0));
+    return constraints.map(row=>({terms:section.map((A,u)=>[names[u],row.reduce((sum,[i,j,q])=>
+      qAdd(sum,qMul(q,product(A,i,j))),rational(0))]),value:0}));
+  }));
+  return affineKernel(reduced,names).map(({terms})=>section[0].map((row,i)=>row.map((_,j)=>
+    terms.reduce((sum,[u,q])=>qAdd(sum,qMul(rational(q),section[Number(u)][i][j])),rational(0)))));
+}
+
 // The centred zero-value slice acts on the quotient by its common radical.
 // Its orthogonal complement contains every admissible outer product yy^T.
 function radialSectionRows(equations) {
@@ -1860,13 +1893,15 @@ function radialSectionRows(equations) {
     }
     return [...rows.values()];
   };
-  const centre=affineReduce(equations.flatMap(gradient));
-  if(affineInconsistent(centre))return [];
-  const read=affineCoordinates(centre),origin=i=>read(i).find(([k])=>!k)?.[1]??rational(0);
-  const translated=radialQuadratics(equations,i=>i==='0'?radialFactor(i):[...radialFactor(i),['',origin(i)]]);
-  // The kernel of the first column is the full zero-value row space.
-  const slice=affineReduce(translated.map(({terms,value})=>({terms:[['!',value],...terms],value:0})));
-  const homogeneous=radialRows(slice).slice(Number(slice.pivots[0]==='!'));
+  const centre=affineReduce(equations.flatMap(gradient)),centred=!affineInconsistent(centre);
+  const read=affineCoordinates(centre),origin=i=>centred?read(i).find(([k])=>!k)?.[1]??rational(0):rational(0);
+  const translated=centred?radialQuadratics(equations,i=>i==='0'?radialFactor(i):[...radialFactor(i),['',origin(i)]]):equations;
+  // Even without a common centre the whole row space can contain a
+  // homogeneous subspace. Eliminate constant and linear columns first.
+  const low=k=>k==='!' || radialLinear(k);
+  const slice=affineReduce(translated.map(({terms,value})=>({terms:[['!',value],...terms],value:0})),
+    (a,b)=>Number(low(b))-Number(low(a)) || a.localeCompare(b));
+  const homogeneous=radialRows(slice).slice(slice.pivots.filter(low).length);
   if(!homogeneous.length)return [];
   const quotient=affineReduce(homogeneous.flatMap(gradient));
   const {pivots}=quotient,n=pivots.length;
@@ -1880,11 +1915,14 @@ function radialSectionRows(equations) {
     const space=affineReduce(homogeneous.map(({terms})=>({terms:terms.filter(([k])=>keys.has(k)),value:0})));
     relations=radialSupportRows(space,pivots);
     if(!relations) {
-      if(keys.size-space.rank>2)return [];
+      const dimension=keys.size-space.rank;
+      // Congruence-diagonal sections have at most n independent readings.
+      if(dimension>Math.max(n,2))return [];
       let section=affineKernel(space,[...keys]).map(({terms})=>{
         const row=new Map(terms.map(([k,q])=>[k,rational(q)]));
         return matrix(k=>row.get(k)??rational(0));
       });
+      if(dimension>2)section=radialMultiplierSpan(section,space,pivots);
       if(section.length===2)section=radialPencilSpan(section);
       else if(section.length===1 && matrixRows(section[0],pivots).rank!==1)section=[];
       if(section.length)relations=affineKernel(matrixRows(section.flat(),pivots),pivots);

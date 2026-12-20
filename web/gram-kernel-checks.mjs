@@ -541,7 +541,7 @@ test('[Gram section/native] common-carrier endpoint distances express a product'
 // The proof primitive works on the row space, including its projective
 // pencil; testing its presented basis instead would miss the rank-one ray.
 const sectionOf=new Function(readFileSync(new URL('./engine.js',import.meta.url),'utf8')+
-  ';return equations=>radialRows(radialSection(equations));')();
+  ';return equations=>radialRows(radialSection(equations)).map(r=>({...r,terms:r.terms.sort(([a],[b])=>a.localeCompare(b))}));')();
 const quadratic=(terms,value=0)=>({terms:terms.map(([key,q])=>['g:'+key,rational(q)]),value:rational(value)});
 test('[Gram section/pencil] two-dimensional dual detects the single rank-one ray without a pose',()=>{
   // The dual pencil is span(diag(1,1,0),diag(0,0,1)). Only the latter
@@ -562,6 +562,15 @@ test('[Gram section/pencil] an entirely indefinite pencil has two real rank-one 
     quadratic([['2:3',1],['0:2',-3]]),quadratic([['3:3',1],['0:3',-6]],-9)];
   assert.deepEqual(sectionOf(rows),[{terms:[['3',[1n,1n]]],value:[3n,1n]}]);
 });
+test('[Gram section/uncentred] the homogeneous comparison space survives an uncentred row',()=>{
+  const equations=[quadratic([['1:1',1],['2:2',-1]]),quadratic([['1:2',1]]),
+    quadratic([['1:3',1],['3:3',1],['0:4',1]],3)];
+  const expected=[{terms:[['1',[1n,1n]]],value:[0n,1n]},{terms:[['2',[1n,1n]]],value:[0n,1n]}];
+  // Use the same row space with the homogeneous equations hidden by mixing.
+  const [a,b,c]=equations;
+  assert.deepEqual(sectionOf([c,{...c,terms:[...c.terms,...b.terms]},{...c,terms:[...c.terms,...a.terms]}]),expected);
+});
+
 test('[Gram section/support] disconnected product support restricts, never projects, the dual',()=>{
   const cross=quadratic([['1:2',1]]),balance=quadratic([['1:1',1],['2:2',-1]]);
   const detached=['1:3','1:4','2:3','2:4'].map(k=>quadratic([[k,1]]));
@@ -571,6 +580,28 @@ test('[Gram section/support] disconnected product support restricts, never proje
   // connected support. A diagonal relation across blocks must survive.
   const mixed=['1:3','1:4','2:3','2:4'].map(k=>quadratic([[k,1],['1:1',1],['2:2',-1]]));
   assert.deepEqual(sectionOf([...mixed,cross,balance,quadratic([['1:1',1],['3:3',-1]])]),fixed(1,2,3));
+});
+
+test('[Gram section/multipliers] a dense congruence section separates rank-one support without roots',()=>{
+  const u=[[1,1,1,1],[1,-1,1,-1],[1,1,-1,-1],[1,-1,-1,1]];
+  const product=(i,j)=>u[i].flatMap((q,a)=>u[j].map((r,b)=>[`${Math.min(a,b)+1}:${Math.max(a,b)+1}`,q*r]));
+  const rows=u.flatMap((_,i)=>u.slice(i+1).map((_,j)=>quadratic(product(i,i+j+1))));
+  const minus=terms=>terms.map(([k,q])=>[k,-q]);
+  const eq=(a,b,sign=-1)=>({terms:[[String(a),[1n,1n]],[String(b),[BigInt(sign),1n]]],value:[0n,1n]});
+  const repeated=quadratic([...product(2,2),...minus(product(3,3))]);
+  assert.deepEqual(sectionOf([...rows,repeated]),[eq(1,3),eq(2,4)]);
+  // The two projections on the singleton sectors aren't automatically in
+  // the input section either: the scalar condition still has to hold.
+  const tied=quadratic([...product(0,0),...product(1,1),...minus(product(2,2))]);
+  assert.deepEqual(sectionOf([tied,...rows.slice().reverse()]),[eq(1,4),eq(2,4,1),eq(3,4,1)]);
+  // Non-orthogonal substitution x_old[1] = x_new[1] + x_new[2].
+  // The matrix space no longer commutes in the Euclidean metric.
+  const sheared=[...rows,repeated].map(({terms,value})=>({value,terms:terms.flatMap(([k,q])=>{
+    const [a,b]=k.slice(2).split(':').map(Number),slot=i=>i===1?[1,2]:[i];
+    return slot(a).flatMap(i=>slot(b).map(j=>[`g:${Math.min(i,j)}:${Math.max(i,j)}`,q]));
+  })}));
+  const expected={terms:[['1',[1n,1n]],['3',[-1n,1n]],['4',[1n,1n]]],value:[0n,1n]};
+  assert.deepEqual(sectionOf(sheared),[expected,eq(2,4)]);
 });
 
 test('[Gram section/native scale] a free ratio drives both lengths and enters the entire Gram column',()=>{
