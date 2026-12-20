@@ -2583,6 +2583,34 @@ function radialPositiveClosure(reduced,compare) {
     reduced=next;
   }
 }
+// Pull the entire quadratic row space back through multiplication by a
+// certified nonzero affine readout. No factorization or row-choice test.
+function radialUnitRows(reduced,substituted) {
+  const read=affineCoordinates(reduced),stars=new Map(),pivotEnds=new Set();
+  const ends=k=>k.slice(2).split(':');
+  for(const k of reduced.pivots)for(const i of ends(k))pivotEnds.add(i);
+  const connect=(i,j)=>{if(!stars.has(i))stars.set(i,new Set());stars.get(i).add(j);};
+  for(const k of reduced.columns) {
+    const [i,j]=ends(k);connect(i,j);connect(j,i);
+  }
+  const one=rational(1),key=(i,j)=>i==='0'&&j==='0'?'':gramKey(Number(i),Number(j));
+  const guards=[...[...pivotEnds].filter(i=>i!=='0').map(i=>[[i,one]]),
+    ...substituted.filter(u=>u.length>1).map(u=>u.map(([i,q])=>[i||'0',q]))];
+  return guards.flatMap(u=>{
+    if(!u.some(([i])=>pivotEnds.has(i)))return [];
+    // Outside the guard's own support, a missing mixed column cannot
+    // cancel against another term in this product.
+    const targets=[...new Set(u.flatMap(([i])=>[i,...stars.get(i)??[]]))];
+    const transposed=new Map();
+    for(const j of targets)for(const [i,p] of u)for(const [column,q] of read(key(i,j))) {
+      if(!transposed.has(column))transposed.set(column,[]);
+      transposed.get(column).push([j,qMul(p,q)]);
+    }
+    const image=affineReduce([...transposed.values()].map(terms=>({terms,value:0})));
+    return affineKernel(image,targets).map(({terms})=>({terms:terms.filter(([j])=>j!=='0'),
+      value:qNeg(rational(terms.find(([j])=>j==='0')?.[1]??0))}));
+  });
+}
 function radialSection(equations,positiveRadii=false) {
   const compare=(a,b)=>Number(radialLinear(a))-Number(radialLinear(b)) || a.localeCompare(b);
   let linear=affineReduce([]);
@@ -2601,6 +2629,7 @@ function radialSection(equations,positiveRadii=false) {
         const root=qRoot(square);if(root)added.push({terms:[[i,1]],value:root});
       }
     }
+    if(!added.length && positiveRadii)added.push(...radialUnitRows(reduced,linear.pivots.map(read)));
     if(!added.length)added.push(...radialFiniteRows(reduced,linear.pivots.map(read)));
     if(!added.length)added.push(...radialSectionRows(basis));
     if(!added.length)return linear;

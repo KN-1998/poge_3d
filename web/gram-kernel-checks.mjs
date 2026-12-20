@@ -72,7 +72,7 @@ test('[Gram kernel/recheck-overlap] overlapping reference certificates cannot co
 });
 
 // Unit checks execute the actual production primitives; no second solver.
-const {gramBlock,rational,gramReduce,affineDetermines}=new Function(readFileSync(new URL('./engine.js',import.meta.url),'utf8')+';return {gramBlock,rational,gramReduce,affineDetermines};')();
+const {gramBlock,rational,gramReduce,affineDetermines,affineReduce}=new Function(readFileSync(new URL('./engine.js',import.meta.url),'utf8')+';return {gramBlock,rational,gramReduce,affineDetermines,affineReduce};')();
 test('[Gram kernel/recheck-reject] indefinite, zero-pivot nonzero-row and rank-four blocks cannot issue a certificate',()=>{
   for(const matrix of [[[1,2],[2,1]],[[0,1],[1,1]],[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]])assert.equal(gramBlock(matrix),null);
 });
@@ -538,6 +538,35 @@ test('[Gram section/native] common-carrier endpoint distances express a product'
   f.ok('file.open',saved);
 });
 
+test('[Gram section/native localization] opposite endpoint paths imply a three-radius vector identity',()=>{
+  const {f,path,groups}=orthogonalPaths({a:3,b:2,c:5,x:3,z:4},([x,y,z])=>[-y,z,x]);
+  const common=[[0,1,'a'],[0,1,'b'],[0,-1,'c'],[1,1,'z']];
+  const plus=path([...common,[0,1,'x']]),minus=path([...common,[0,-1,'x']]);
+  const read=()=>{
+    const saved=JSON.parse(f.ok('file.save'));
+    const id=([,ref])=>{
+      let node=saved.nodes[0];
+      for(const name of ref.path)node=saved.nodes.find(n=>n.parent===node.id && n.name===name);
+      assert.equal(node.r.kind,'free');return node.id;
+    };
+    const normal=f.ok('model.normalForm').affine;
+    const parse=q=>{const [n,d='1']=q.split('/');return rational(BigInt(n),BigInt(d));};
+    const equations=normal.rows.map(({terms,value})=>({terms:terms.map(([k,q])=>[k,parse(q)]),value:parse(value)}));
+    const column=id(groups.get('a'));
+    const target={terms:['a','b','c'].map(k=>{
+      const j=id(groups.get(k));return ['g:'+Math.min(j,column)+':'+Math.max(j,column),1];
+    }),value:0};
+    return affineDetermines(affineReduce(equations),target);
+  };
+  f.ok('dim.setDistance',O,minus,5);
+  assert.equal(read(),false);
+  f.ok('dim.setDistance',O,plus,5);
+  assert.equal(read(),true);
+  f.ok('dim.removeDistance',O,minus);
+  assert.equal(read(),false);
+  f.ok('history.undo');assert.equal(read(),true);
+});
+
 // The proof primitive works on the row space, including its projective
 // pencil; testing its presented basis instead would miss the rank-one ray.
 const sectionOf=new Function(readFileSync(new URL('./engine.js',import.meta.url),'utf8')+
@@ -594,6 +623,28 @@ test('[Gram section/binomial residue] quadratic consequences expose a second rat
   assert.deepEqual(sectionOf([a,b,outer,closing],true),expected);
   assert.deepEqual(sectionOf([closing,{...outer,terms:[...outer.terms,...b.terms]},a,b],true),expected);
   assert.deepEqual(sectionOf([a,outer,closing],true),[],'without the cancelled product equality the ratios are not fixed');
+});
+
+test('[Gram section/localization] a nonzero radius cancels a whole hidden affine row',()=>{
+  const a=quadratic([['1:2',1],['1:3',1],['1:4',-1],['0:1',-2]]);
+  const b=quadratic([['5:6',1],['7:8',-1],['9:10',1]]);
+  const mixed=quadratic([['1:2',2],['1:3',2],['1:4',-2],['0:1',-4],
+    ['5:6',-1],['7:8',1],['9:10',-1]]);
+  const expected=[{terms:[['2',[1n,1n]],['3',[1n,1n]],['4',[-1n,1n]]],value:[2n,1n]}];
+  assert.deepEqual(sectionOf([a,b],true),expected);
+  assert.deepEqual(sectionOf([b,mixed],true),expected);
+  assert.deepEqual(sectionOf([mixed],true),[],'an unmatched outside residual cannot be projected away');
+});
+
+test('[Gram section/localization] a substituted radius retains only its original nonzero certificate',()=>{
+  const product=quadratic([['1:4',1],['1:5',1],['1:6',-1],['0:1',-2]]);
+  const original=quadratic([['0:1',1],['0:2',-1],['0:3',1]]);
+  const expected=[{terms:[['1',[1n,1n]],['2',[-1n,1n]],['3',[1n,1n]]],value:[0n,1n]},
+    {terms:[['4',[1n,1n]],['5',[1n,1n]],['6',[-1n,1n]]],value:[2n,1n]}];
+  assert.deepEqual(sectionOf([product,original],true),expected);
+  const noGuard=quadratic([['2:4',1],['3:4',-1],['2:5',1],['3:5',-1],
+    ['2:6',-1],['3:6',1],['0:2',-2],['0:3',2]]);
+  assert.deepEqual(sectionOf([noGuard],true),[],'a derived radius difference can be zero');
 });
 
 test('[Gram section/pencil] two-dimensional dual detects the single rank-one ray without a pose',()=>{
