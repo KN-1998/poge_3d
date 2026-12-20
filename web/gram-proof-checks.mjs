@@ -5,9 +5,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-const {rational:q,qAdd:add,qMul:mul,qNeg:neg,qDiv:div,qText:text,affineReduce,affineCoordinates,affineNormalForm,affineKernel,extendAffineBasis,radialBorderStep,radialBorderAction}=new Function(
+const {rational:q,qAdd:add,qMul:mul,qNeg:neg,qDiv:div,qText:text,qRoot,affineReduce,affineCoordinates,affineNormalForm,affineKernel,extendAffineBasis,radialBorderStep,radialBorderAction}=new Function(
   readFileSync(new URL('./engine.js',import.meta.url),'utf8')+
-  '\nreturn {rational,qAdd,qMul,qNeg,qDiv,qText,affineReduce,affineCoordinates,affineNormalForm,affineKernel,extendAffineBasis,radialBorderStep,radialBorderAction};')();
+  '\nreturn {rational,qAdd,qMul,qNeg,qDiv,qText,qRoot,affineReduce,affineCoordinates,affineNormalForm,affineKernel,extendAffineBasis,radialBorderStep,radialBorderAction};')();
 const sum=xs=>xs.reduce(add,q(0));
 const equal=(a,b)=>text(a)===text(b);
 const inner=(a,b)=>sum(a.map((v,i)=>mul(v,b[i])));
@@ -364,6 +364,53 @@ test('[Gram proof/sign residue] project eight-axis identities without a complete
   const a=project(reads,[f,g]),b=project(reads.toReversed(),[exactTerms([...f,...g]),g]);
   assert.deepEqual(affineNormalForm(a.kernel),affineNormalForm(b.kernel));
   assert.equal(project(reads,[f,[[z,q(1)],['0',q(-1)]]]).kernel.length,reads.length);
+});
+
+test('[Gram proof/weighted characters] the common real side gives the rational kernel without roots',()=>{
+  const squares=[2,8,3],ids=['0','1','2','3']; // The third axis is outside guard support.
+  const square=i=>q(squares.reduce((s,n,b)=>Number(i)&(1<<b)?s*n:s,1));
+  const product=(u,v)=>exactTerms(u.flatMap(([i,a])=>v.map(([j,b])=>[
+    String(Number(i)^Number(j)),mul(mul(a,b),square(Number(i)&Number(j)))])));
+  const scale=(u,a)=>u.map(([i,b])=>[i,mul(a,b)]),trace=u=>mul(q(4),new Map(u).get('0')??q(0));
+  const sign=a=>Number(a[0]>0n)-Number(a[0]<0n);
+  const signature=u=>{
+    const H=ids.map(i=>ids.map(j=>trace(product(u,product(charRead(i),charRead(j))))));
+    const inertia=A=>{
+      if(!A.length)return 0;
+      let k=A.findIndex((r,i)=>r[i][0]);
+      if(k<0) {
+        const j=A[0].findIndex(a=>a[0]);
+        if(j<0)return inertia(A.slice(1).map(r=>r.slice(1)));
+        // The zero diagonal pair is a hyperbolic plane; form a nonzero pivot.
+        const off=A[0][j];
+        for(let l=1;l<A.length;l++)A[0][l]=A[l][0]=add(A[0][l],A[j][l]);
+        A[0][0]=mul(q(2),off);k=0;
+      }
+      const keep=A.map((_,i)=>i).filter(i=>i!==k),p=A[k][k];
+      return sign(p)+inertia(keep.map(i=>keep.map(j=>add(A[i][j],neg(div(mul(A[i][k],A[k][j]),p))))));
+    };
+    return inertia(H);
+  };
+  const x=charRead(1),y=charRead(2),g=exactTerms([...x,...scale(y,q(-1))]);
+  const moments=(guards,u)=>{
+    const products=guards.reduce((words,v)=>words.flatMap(w=>{
+      const p=product(w,v);return [p,product(p,v)];
+    }),[u]);
+    return q(products.reduce((n,p)=>n+signature(p),0),2n**BigInt(guards.length));
+  };
+  const selected=moments([x,g],charRead(0));
+  assert.equal(text(selected),'1');
+  assert.equal(text(moments([g,x],charRead(0))),'1');
+  assert.equal(text(moments([x,scale(x,q(-1))],charRead(0))),'0');
+  for(const [a,b] of [[1,2],[5,6]]) {
+    const labels=[a,b].map(String),rows=labels.map(i=>({terms:labels.map(j=>{
+      const gain=qRoot(mul(square(i),square(j)));
+      assert.ok(gain,'the two readouts belong to the same rational square class');
+      return [j,mul(gain,moments([x,g],charRead(Number(i)^Number(j))))];
+    }),value:0}));
+    assert.deepEqual(affineNormalForm(affineKernel(affineReduce(rows),labels)).rows,
+      [{terms:[[String(a),'1'],[String(b),'1/2']],value:'0'}]);
+  }
 });
 
 test('[Gram proof/sign fibre] remove empty fibres on the small coefficient subgroup',()=>{
