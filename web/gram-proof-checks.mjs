@@ -5,9 +5,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-const {rational:q,qAdd:add,qMul:mul,qNeg:neg,qDiv:div,qText:text,affineReduce,affineCoordinates,affineNormalForm,radialBorderStep,radialBorderAction}=new Function(
+const {rational:q,qAdd:add,qMul:mul,qNeg:neg,qDiv:div,qText:text,affineReduce,affineCoordinates,affineNormalForm,affineKernel,extendAffineBasis,radialBorderStep,radialBorderAction}=new Function(
   readFileSync(new URL('./engine.js',import.meta.url),'utf8')+
-  '\nreturn {rational,qAdd,qMul,qNeg,qDiv,qText,affineReduce,affineCoordinates,affineNormalForm,radialBorderStep,radialBorderAction};')();
+  '\nreturn {rational,qAdd,qMul,qNeg,qDiv,qText,affineReduce,affineCoordinates,affineNormalForm,affineKernel,extendAffineBasis,radialBorderStep,radialBorderAction};')();
 const sum=xs=>xs.reduce(add,q(0));
 const equal=(a,b)=>text(a)===text(b);
 const inner=(a,b)=>sum(a.map((v,i)=>mul(v,b[i])));
@@ -323,6 +323,64 @@ test('[Gram proof/sparse border] a wide tensor border closes on sparse exact rel
   const apply=(i,v)=>exactTerms(v.flatMap(([k,c])=>A.action.get(i).get(k).map(([j,p])=>[j,mul(c,p)])));
   for(const k of A.ids)assert.deepEqual(new Map(apply(x,apply(x,charRead(k)))),new Map(exactTerms([
     [k,q(5)],...apply(x,apply(y,charRead(k))).map(([j,p])=>[j,mul(q(4),p)]),[k,q(-8)]])));
+});
+
+function projectedKernel(reads,image) {
+  const read=affineCoordinates(affineReduce(image.map(row=>({terms:[...row],value:0}))));
+  const transposed=new Map();
+  for(const [name,u] of reads)for(const [k,q] of exactTerms(u.flatMap(([j,p])=>read(j).map(([k,r])=>[k,mul(p,r)])))) {
+    if(!transposed.has(k))transposed.set(k,[]);
+    transposed.get(k).push([name,q]);
+  }
+  const equations=[...transposed.values()].map(terms=>({terms,value:0}));
+  return affineKernel(affineReduce(equations),reads.map(([k])=>k));
+}
+
+// A local sign residue on an already proved sign torsor. Close under the
+// residue, not under every generator of the surrounding group algebra.
+test('[Gram proof/sign residue] project eight-axis identities without a complete anchor action',()=>{
+  const product=(a,b)=>exactTerms(a.flatMap(([i,p])=>b.map(([j,r])=>[String(Number(i)^Number(j)),mul(p,r)])));
+  const [x,y,z,t]=[3,5,6,9].map(String);
+  const project=(reads,residuals)=>{
+    const energy=exactTerms(residuals.flatMap(f=>product(f,f)));
+    const image=[],basis=[],queue=[];
+    const include=u=>{if(extendAffineBasis(basis,u))queue.push(u);};
+    for(const [,u] of reads)include(u);
+    for(let i=0;i<queue.length;i++) {
+      const u=product(queue[i],energy);extendAffineBasis(image,u);include(u);
+    }
+    return {dimension:basis.length,kernel:projectedKernel(reads,image)};
+  };
+  const reads=['0',...charPairs(8).map(String)].map(i=>[i,charRead(i)]);
+  const whole=project(reads,[]);
+  assert.equal(whole.dimension,29);assert.deepEqual(whole.kernel,[]);
+  const f=[[x,q(1)],[y,q(1)]],g=[[t,q(1)],['0',q(-1)]];
+  const residue=project(reads,[f]);
+  assert.ok(residue.dimension<=2*reads.length);
+  assert.deepEqual(residue.kernel,[{terms:[[y,1],[x,q(1)]],value:0},
+    {terms:[[z,1],['0',q(1)]],value:0},...Array.from({length:5},(_,i)=>{
+      const mask=1<<(i+3);return {terms:[[String(4+mask),1],[String(2+mask),q(1)]],value:0};
+    })].sort((a,b)=>reads.findIndex(([i])=>i===a.terms[0][0])-reads.findIndex(([i])=>i===b.terms[0][0])));
+  const a=project(reads,[f,g]),b=project(reads.toReversed(),[exactTerms([...f,...g]),g]);
+  assert.deepEqual(affineNormalForm(a.kernel),affineNormalForm(b.kernel));
+  assert.equal(project(reads,[f,[[z,q(1)],['0',q(-1)]]]).kernel.length,reads.length);
+});
+
+test('[Gram proof/sign fibre] remove empty fibres on the small coefficient subgroup',()=>{
+  // p=-1 forces y=1,z=0; p=+1 gives the impossible 0*y=2.
+  // q is an exterior character. Only the local p-table is needed.
+  const local=[[["0/y",q(1)],["1/y",q(-1)],["0/0",q(-2)]],[["0/z",q(1)],["1/z",q(-1)]]];
+  const shift=terms=>terms.map(([key,r])=>[`${Number(key[0])^1}${key.slice(1)}`,r]);
+  const form=affineReduce([...local,...local.map(shift)].map(terms=>({terms,value:0})),
+    (a,b)=>Number(a.endsWith('/0'))-Number(b.endsWith('/0'))||a.localeCompare(b));
+  const N=form.rows.slice(0,form.rank),J=N.filter(row=>[...row].every(([k,r])=>!r[0]||!k||k.endsWith('/0')));
+  assert.equal(J.length,1);
+  const rows=[...N,...J.flatMap(row=>['y','z'].map(i=>new Map([...row].filter(([k,r])=>k&&r[0]).map(([k,r])=>[k[0]+'/'+i,r]))))];
+  const reads=[['0',charRead('0/0')],['q',charRead('2/0')],['qy',charRead('2/y')],['qz',charRead('2/z')]];
+  const extend=rows.flatMap(row=>[row,new Map([...row].filter(([k,r])=>k&&r[0]).map(([k,r])=>[`${Number(k[0])^2}${k.slice(1)}`,r]))]);
+  const kernel=projectedKernel(reads,extend);
+  assert.deepEqual(affineNormalForm(kernel).rows,[{terms:[['q','1'],['qy','-1']],value:'0'},
+    {terms:[['qz','1']],value:'0'}]);
 });
 
 test('[Gram proof/partial core] the finite support retains a quadratic readout beside a polynomial fibre',()=>{
