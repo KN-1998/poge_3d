@@ -555,6 +555,39 @@ function columnRelation(f,groups,coefficients) {
   return affineDetermines(affineReduce(equations),target);
 }
 
+test('[Gram section/native axes] path subdivision and inferred angles preserve vector identities',()=>{
+  for(const long of [false,true])for(const explicit of [false,true]) {
+    const f=fixture(),z=f.ok('draw.start',long?[3,0,0]:[3,4,0]),w=long?f.ok('draw.extend',z,[3,4,0]):z;
+    const x=f.ok('draw.extend',w,[3,4,12]),y=f.ok('draw.extend',w,[3,4,-12]);
+    const a=[O,z],b=[z,w],c=[w,x],d=[w,y],groups=new Map([['x',c],['y',d]]);
+    if(long)f.ok('rel.perpendicular',a,b);
+    for(const u of long?[a,b]:[a]) {
+      f.ok('rel.perpendicular',u,c);
+      if(explicit)f.ok('rel.perpendicular',u,d);
+    }
+    f.ok('rel.parallel',c,d,'opposite');
+    for(const v of explicit?[x,y]:[y,x])f.ok('dim.setDistance',O,v,13);
+    const check=()=>columnRelation(f,groups,{x:1,y:1});
+    assert.equal(check(),true);
+    f.ok('dim.removeDistance',O,y);assert.equal(check(),false);
+    f.ok('history.undo');assert.equal(check(),true);
+  }
+});
+
+test('[Gram section/native tensor] shared free radii transport a three-direction circuit',()=>{
+  const f=fixture(),w=f.ok('draw.start',[0,0,5]),groups=new Map();
+  for(const [i,name] of ['x','y','z'].entries()) {
+    const t=i*2*Math.PI/3,v=f.ok('draw.extend',w,[12*Math.cos(t),12*Math.sin(t),5]);
+    groups.set(name,[w,v]);
+  }
+  const lines=[...groups.values()];
+  for(const line of lines)f.ok('rel.perpendicular',[O,w],line);
+  for(const [i,j] of [[0,1],[1,2],[0,2]])f.ok('dim.setAngle',lines[i],lines[j],2*Math.PI/3);
+  for(const [,v] of lines)f.ok('dim.setDistance',O,v,13);
+  assert.equal(columnRelation(f,groups,{x:1,y:1,z:1}),true);
+  f.ok('dim.removeDistance',O,lines[2][1]);assert.equal(columnRelation(f,groups,{x:1,y:1,z:1}),false);
+});
+
 test('[Gram section/native ratios] separate carriers join through a shared sum',()=>{
   const {f,path,groups}=orthogonalPaths({a:1,b:3,x:3,y:3,z:Math.sqrt(120),w:Math.sqrt(120)});
   // (a+b ± x)^2+z² = 13²,11² and independently for y,w. The carriers are not tied.
@@ -613,8 +646,8 @@ test('[Gram section/binomial quotient] mixed products imply ratios without squar
   assert.deepEqual(sectionOf([{...a,terms:[...a.terms,...b.terms]},b],true),expected);
   assert.notDeepEqual(sectionOf([a,b]),expected,'both signed components need not give the positive ratio');
   const onAxis=new Function(readFileSync(new URL('./engine.js',import.meta.url),'utf8')+`
-    ;return rows=>radialVectorRows(rows,[1,2,3,4].map(id=>({id})),new Map([1,2,3,4].map(i=>[i,i])),
-      new Map([[1,{axis:1,sign:1}],[4,{axis:1,sign:-1}],[2,{axis:2,sign:1}],[3,{axis:2,sign:-1}]]),new Map());`)();
+    ;return rows=>radialInterior(radialVectorRows(rows,[1,2,3,4].map(id=>({id})),new Map([1,2,3,4].map(i=>[i,i])),
+      i=>[[i<3?i:String(5-i),rational(i<3?1:-1)]]),()=>true).map(terms=>({terms:terms.sort(),value:0}));`)();
   assert.deepEqual(onAxis(expected),[
     {terms:[['1',[1n,1n]],['4',[4n,1n]]],value:0},
     {terms:[['2',[1n,1n]],['3',[1n,2n]]],value:0}]);

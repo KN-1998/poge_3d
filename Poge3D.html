@@ -3298,27 +3298,46 @@ function radialSection(equations,positiveRadii=false) {
 }
 
 
-// A scalar identity lifts along any signed axis carrying its operands.
-// Intersect the whole row space with that axis's support, not each row alone.
-function radialVectorRows(reads,bones,owner,signed,dimensions) {
-  if(!reads.length || !signed)return [];
-  const axes=new Map(),anchors=new Map();
-  for(const {id} of bones) {
-    const {axis,sign}=signed.get(id),key=String(owner.get(id));
-    if(!axes.has(axis))axes.set(axis,new Map());
-    if(!axes.get(axis).has(key))axes.get(axis).set(key,[String(id),rational(sign)]);
-    if(dimensions.has(Number(key)) && !anchors.has(axis))anchors.set(axis,[String(id),qDiv(rational(sign),rational(dimensions.get(Number(key))))]);
+// Positive square roots of affine chart entries share one rational line
+// exactly when their square classes agree. Never use the selected parameter.
+function radialChartRows(charts) {
+  const rows=[],fixed=[],seen=new Map(),one=rational(1);
+  function join(key,id,x) {
+    const prior=seen.get(key);
+    if(!prior)seen.set(key,{id,x});
+    else rows.push({terms:[[id,one],[prior.id,qNeg(qRoot(qDiv(x,prior.x)))]],value:0});
   }
-  const homogeneous=reads.map(({terms,value})=>({terms:[...terms,['!',qNeg(value)]],value:0})),vectors=[];
-  for(const [axis,carriers] of axes) {
-    if(anchors.has(axis))carriers.set('!',anchors.get(axis));
-    if(carriers.size<2)continue;
-    for(const terms of radialInterior(homogeneous,k=>carriers.has(k)))vectors.push({
-      terms:terms.map(([k,q])=>{const [id,sign]=carriers.get(k);return [id,qMul(q,sign)];}),value:0});
+  for(const chart of new Set(charts.values()))if(chart.certified) {
+    seen.clear();
+    for(const [id,{sign,offset}] of chart.values) {
+      if(!chart.fixed)join(sign+':'+qText(offset),String(id),one);
+      else {
+        const x=qAdd(offset,sign===1?chart.fixed:qNeg(chart.fixed));
+        if(x[0]<=0n)continue;
+        const root=qRoot(x);
+        if(root)rows.push({terms:[[String(id),one]],value:root});
+        else fixed.push({id:String(id),x,label:[]});
+      }
+    }
   }
-  return vectors;
+  seen.clear();
+  for(const [base,col] of radialLogColumns(fixed.map(r=>r.x)))if(integerRoot(base)**2n!==base)
+    for(const [i,p] of col)if(p%2n)fixed[i].label.push(base);
+  for(const {id,x,label} of fixed)join(label.join(':'),id,x);
+  return rows;
 }
 
+// A bone is the diagonal tensor of its scalar and unit-direction readings.
+// Its kernel includes all cancellations across carriers, not only one axis.
+function radialVectorRows(reads,bones,owner,direction) {
+  const space=affineReduce(reads);if(affineInconsistent(space))return [];
+  const radius=affineCoordinates(space),images=bones.map(({id})=>[String(id),
+    radius(String(owner.get(id))).flatMap(([i,q])=>direction(String(id)).map(([j,p])=>[i+'/'+j,qMul(q,p)]))]);
+  const vectors=[];
+  for(const block of radialComponents(images,u=>u[1]))if(block.length>1)
+    for(const terms of radialPullback(block))vectors.push({terms,value:0});
+  return vectors;
+}
 
 // x_i = r_i^2. Fixed right angles give x_i+x_j=d_ij^2; equal
 // radii at a fixed angle give 2(1-cos(a))*x_i=d_ij^2. An arbitrary
@@ -3361,7 +3380,7 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
     if(angles.has(key))return angles.get(key);
     if(axes===undefined) {
       const rows=[...angles.values()].filter(r=>r.exact || !pole(r.angle));
-      axes=rows.some(r=>pole(r.angle))?directionRelations(nodes.keys(),rows):null;
+      axes=rows.some(r=>pole(r.angle))?directionRelations([...nodes.keys()],rows):null;
     }
     if(!axes)return;
     const [a,b]=points.map(id=>axes.signed.get(id));
@@ -3490,8 +3509,7 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
     graph.get(a).push(edge);graph.get(b).push(edge);covered.add(last.key);
   }
   const visited=new Set(), blocks=[], charts=new Map(), redundant=[];
-  const identities=radialVectorRows(reads,bones,owner,axes?.signed,dimensions);
-  const program={kind:'signed-affine-squared-lengths',dof:0,covered,redundant,blocks,identities,sectionPinned:sectionPins.size>0};
+  const program={kind:'signed-affine-squared-lengths',dof:0,covered,redundant,blocks,identities:[],sectionPinned:sectionPins.size>0};
   const priority=new Map(radiusDrives(doc).map((id,i)=>[owner.get(id),i+1]).reverse());
   const order=id=>priority.get(id)??Infinity, required=owner.get(requiredRadius);
   const input=id=>lengths.get(id)?.operand??classes.get(id)[0].r.value;
@@ -4209,6 +4227,19 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
       })});
   }
   if(replaced.size)program.blocks=program.blocks.filter(b=>!replaced.has(b));
+  if(angles.size && (classes.size<bones.length || doc.distances?.length)) {
+    const exact=[...angles.values()].filter(r=>exactCos(r.source));
+    if(exact.some(r=>cosine(r.source))) {
+      reads.push(...radialChartRows(charts));
+      if(reads.length || classes.size<bones.length) {
+        const ids=[...new Set(exact.flatMap(r=>r.lines))];
+        const unit=ids.map(id=>({terms:[[gramKey(id,id),1]],value:1}));
+        for(const r of exact)unit.push({terms:[[gramKey(...r.lines),1]],value:cosine(r.source)*(r.reflected?-1:1)});
+        const {kernels}=gramReduce(unit,ids);
+        if(kernels.length)program.identities=radialVectorRows(reads,bones,owner,affineCoordinates(affineReduce(kernels)));
+      }
+    }
+  }
   lengths.radial=program; return program;
 }
 
