@@ -32,6 +32,6 @@ for(const result of report.tests) {
   const id=/^\[内核\/([^\]]+)\]/.exec(result.name)?.[1];
   if(reproductions.has(id)) result.reproduction=reproductions.get(id);
 }
-writeFileSync(new URL('./test-results.json',import.meta.url),JSON.stringify(report,null,2)+'\n');
+writeFileSync(new URL('./test-results.json',import.meta.url),JSON.stringify(report,(_,v)=>typeof v==='bigint'?String(v):v,2)+'\n');
 console.log(`\n${report.passed} passed, ${report.failed} failed, ${report.skipped} skipped`);
 process.exitCode=report.failed||report.skipped?1:0;

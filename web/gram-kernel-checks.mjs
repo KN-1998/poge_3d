@@ -538,26 +538,40 @@ test('[Gram section/native] common-carrier endpoint distances express a product'
   f.ok('file.open',saved);
 });
 
+function columnRelation(f,groups,coefficients) {
+  const saved=JSON.parse(f.ok('file.save'));
+  const id=([,ref])=>{
+    let node=saved.nodes[0];
+    for(const name of ref.path)node=saved.nodes.find(n=>n.parent===node.id && n.name===name);
+    assert.equal(node.r.kind,'free');return node.id;
+  };
+  const normal=f.ok('model.normalForm').affine;
+  const parse=q=>{const [n,d='1']=q.split('/');return rational(BigInt(n),BigInt(d));};
+  const equations=normal.rows.map(({terms,value})=>({terms:terms.map(([k,q])=>[k,parse(q)]),value:parse(value)}));
+  const column=id(groups.get(Object.keys(coefficients)[0]));
+  const target={terms:Object.entries(coefficients).map(([k,q])=>{
+    const j=id(groups.get(k));return ['g:'+Math.min(j,column)+':'+Math.max(j,column),q];
+  }),value:0};
+  return affineDetermines(affineReduce(equations),target);
+}
+
+test('[Gram section/native ratios] separate carriers join through a shared sum',()=>{
+  const {f,path,groups}=orthogonalPaths({a:1,b:3,x:3,y:3,z:Math.sqrt(120),w:Math.sqrt(120)});
+  // (a+b ± x)^2+z² = 13²,11² and independently for y,w. The carriers are not tied.
+  const tips=['x','y'].flatMap((r,i)=>[1,-1].map(sign=>path([[0,1,'a'],[0,1,'b'],[0,sign,r],[1,1,i?'w':'z']])));
+  const read=()=>columnRelation(f,groups,{x:1,y:-1});
+  for(const i of [2,1,0])f.ok('dim.setDistance',O,tips[i],i%2?11:13);
+  assert.equal(read(),false);
+  f.ok('dim.setDistance',O,tips[3],11);assert.equal(read(),true);
+  f.ok('dim.removeDistance',O,tips[0]);assert.equal(read(),false);
+  f.ok('history.undo');assert.equal(read(),true);
+});
+
 test('[Gram section/native localization] opposite endpoint paths imply a three-radius vector identity',()=>{
   const {f,path,groups}=orthogonalPaths({a:3,b:2,c:5,x:3,z:4},([x,y,z])=>[-y,z,x]);
   const common=[[0,1,'a'],[0,1,'b'],[0,-1,'c'],[1,1,'z']];
   const plus=path([...common,[0,1,'x']]),minus=path([...common,[0,-1,'x']]);
-  const read=()=>{
-    const saved=JSON.parse(f.ok('file.save'));
-    const id=([,ref])=>{
-      let node=saved.nodes[0];
-      for(const name of ref.path)node=saved.nodes.find(n=>n.parent===node.id && n.name===name);
-      assert.equal(node.r.kind,'free');return node.id;
-    };
-    const normal=f.ok('model.normalForm').affine;
-    const parse=q=>{const [n,d='1']=q.split('/');return rational(BigInt(n),BigInt(d));};
-    const equations=normal.rows.map(({terms,value})=>({terms:terms.map(([k,q])=>[k,parse(q)]),value:parse(value)}));
-    const column=id(groups.get('a'));
-    const target={terms:['a','b','c'].map(k=>{
-      const j=id(groups.get(k));return ['g:'+Math.min(j,column)+':'+Math.max(j,column),1];
-    }),value:0};
-    return affineDetermines(affineReduce(equations),target);
-  };
+  const read=()=>columnRelation(f,groups,{a:1,b:1,c:1});
   f.ok('dim.setDistance',O,minus,5);
   assert.equal(read(),false);
   f.ok('dim.setDistance',O,plus,5);
@@ -634,6 +648,49 @@ test('[Gram section/localization] a nonzero radius cancels a whole hidden affine
   assert.deepEqual(sectionOf([a,b],true),expected);
   assert.deepEqual(sectionOf([b,mixed],true),expected);
   assert.deepEqual(sectionOf([mixed],true),[],'an unmatched outside residual cannot be projected away');
+});
+
+test('[Gram section/localization] a common Laurent multiplier need not be a model radius',()=>{
+  // cd=2bx, ce=3ay, cf=bh, gh=az. Thus ad+be-fg=(ab/c)(2x+3y-z).
+  const pairs=[quadratic([['3:4',1],['2:8',-2]]),quadratic([['3:5',1],['1:9',-3]]),
+    quadratic([['3:6',1],['2:10',-1]]),quadratic([['7:10',1],['1:11',-1]])];
+  const sum=quadratic([['1:4',1],['2:5',1],['6:7',-1]]);
+  const expected=[{terms:[['11',[1n,1n]],['8',[-2n,1n]],['9',[-3n,1n]]],value:[0n,1n]}];
+  assert.deepEqual(sectionOf([...pairs,sum],true),expected);
+  assert.deepEqual(sectionOf([{...sum,terms:[...sum.terms,...pairs[0].terms]},...pairs.toReversed()],true),expected);
+  assert.deepEqual(sectionOf([...pairs.slice(1),sum],true),[]);
+});
+
+test('[Gram section/localization] a shared sum gives a ratio without any initial binomial',()=>{
+  // x(a+b)=z=y(a+b). No radius or single product divides either equation.
+  const a=quadratic([['1:3',1],['1:4',1],['0:5',-1]]),b=quadratic([['2:3',1],['2:4',1],['0:5',-1]]);
+  const expected=[{terms:[['1',[1n,1n]],['2',[-1n,1n]]],value:[0n,1n]}];
+  assert.deepEqual(sectionOf([a,b],true),expected);
+  assert.deepEqual(sectionOf([b,{...a,terms:[...a.terms,...b.terms]}],true),expected);
+  assert.deepEqual(sectionOf([a,b],false),[]);
+});
+
+test('[Gram section/localization] translation between quadratic supports exposes new ratios',()=>{
+  // hx=ka, hz=kb, hv=kc. Thus xy+zt=vw transports to ay+bt=cw.
+  const rows=[quadratic([['1:3',1],['2:4',-1]]),quadratic([['1:5',1],['2:6',-1]]),
+    quadratic([['1:7',1],['2:8',-1]]),quadratic([['3:9',1],['5:10',1],['7:11',-1]]),
+    quadratic([['4:9',1],['6:10',1],['12:13',-1]]),quadratic([['8:13',1],['11:12',-1]])];
+  const expected=[{terms:[['11',[1n,1n]],['13',[-1n,1n]]],value:[0n,1n]},
+    {terms:[['12',[1n,1n]],['8',[-1n,1n]]],value:[0n,1n]}];
+  assert.deepEqual(sectionOf(rows,true),expected);
+  assert.deepEqual(sectionOf(rows.slice(0,-1),true),[]);
+});
+
+test('[Gram section/localization] dual positive rays survive mixed rows but differences may vanish',()=>{
+  // (2a+3b)(x+y-z)=0 and (2a+3b)(x-w)=0; a,b are independent.
+  const product=(sign,terms)=>quadratic(terms.flatMap(([i,q])=>[['1:'+i,2*q],['2:'+i,sign*3*q]]));
+  const rows=sign=>[product(sign,[[3,1],[4,1],[5,-1]]),product(sign,[[3,1],[6,-1]])];
+  const expected=sectionOf([quadratic([['0:3',1],['0:4',1],['0:5',-1]]),quadratic([['0:3',1],['0:6',-1]])],true);
+  assert.equal(expected.length,2);
+  const [a,b]=rows(1);
+  assert.deepEqual(sectionOf([b,{...a,terms:[...a.terms,...b.terms]}],true),expected);
+  assert.deepEqual(sectionOf(rows(-1),true),[]);
+  assert.deepEqual(sectionOf(rows(1),false),[]);
 });
 
 test('[Gram section/localization] a substituted radius retains only its original nonzero certificate',()=>{

@@ -2519,9 +2519,14 @@ function radialExactRatio(terms,bases) {
   return rational(n,d);
 }
 
+// Projective key for both quotient readings and coefficient functionals.
+function radialRay(u) {
+  const c=u[0][1];
+  return [JSON.stringify(u.map(([i,q])=>[i,qText(qDiv(q,c))])),c];
+}
 // Every existing monomial on one ray contributes one exponent relation.
 // Such relations are simultaneous, including those hidden by row mixing.
-function radialBinomialRows(reduced) {
+function radialRatioRows(reduced,extra) {
   const read=affineCoordinates(reduced),one=rational(1),rays=new Map(),relations=[],constants=[];
   const slots=[...new Set(reduced.columns.flatMap(k=>k.slice(2).split(':')))].filter(i=>i!=='0').sort();
   const unit='g:0:0',monomials=[...new Set([unit,...reduced.columns,
@@ -2530,18 +2535,24 @@ function radialBinomialRows(reduced) {
   const key=u=>JSON.stringify(u.map(([k,q])=>[k,qText(q)]));
   const factorsOf=k=>k.slice(2).split(':').filter(i=>i!=='0');
   const exponent=(k,q)=>factorsOf(k).map(i=>[i,q]);
-  const rayOf=new Map();
+  const rayOf=new Map(),forest=components();
   for(const k of monomials) {
     const u=k===unit?[['',one]]:ordered(read(k));
     if(!u.length)return;
-    const c=u[0][1],label=key(u.map(([i,q])=>[i,qDiv(q,c)]));
+    const [label,c]=radialRay(u);
     rayOf.set(k,label);
     const prior=rays.get(label);
-    if(!prior){rays.set(label,{k,c});continue;}
+    if(!prior){
+      rays.set(label,{k,c,u});
+      for(const [i] of u)forest.join(k,i||unit);
+      continue;
+    }
     const ratio=qDiv(c,prior.c);if(ratio[0]<0n)return;
     relations.push([...exponent(k,one),...exponent(prior.k,qNeg(one))]);constants.push(ratio);
   }
-  if(!relations.length)return [];
+  const pure=reduced.rank===relations.length;
+  for(const [terms,c] of extra){relations.push([...terms]);constants.push(c);}
+  if(!relations.length && pure)return [];
   const factors=radialLogColumns(constants),marker=k=>k.startsWith('@');
   for(const [j,[,terms]] of factors.entries())for(const [i,p] of terms)relations[i].push(['@'+j,-p]);
   const form=affineReduce(relations.map(terms=>({terms,value:0})),
@@ -2553,29 +2564,77 @@ function radialBinomialRows(reduced) {
     for(const [k,q] of terms)row.set(k,qAdd(row.get(k)??zero,q));
     return ordered(radialTerms(row));
   };
-  for(const i of monomials) {
-    const u=summed(factorsOf(i).flatMap(chart)),label=key(u.filter(([k])=>!marker(k)));
-    if(!groups.has(label))groups.set(label,[]);
-    const group=groups.get(label),offset=new Map(u.filter(([k])=>marker(k)));
-    let matched=false;
-    for(const {j,offset:other} of group) {
-      const terms=[...new Set([...offset.keys(),...other.keys()])].map(k=>[k,
-        qAdd(offset.get(k)??rational(0),qNeg(other.get(k)??rational(0)))]).filter(([,q])=>q[0]);
-      const gain=radialExactRatio(terms,bases);if(!gain)continue;
-      if(rayOf.get(i)!==rayOf.get(j))rows.push(j===unit?{terms:[[i,one]],value:gain}:
-        {terms:[[i,one],[j,qNeg(gain)]],value:zero});
-      matched=true;break;
+  // Index a Laurent character modulo rational gain. The same index serves
+  // both the input monomials and their translations by affine targets.
+  const locate=(terms,create=true)=>{
+    const u=summed(terms),label=key(u.filter(([k])=>!marker(k)));
+    const group=groups.get(label)??[],offset=new Map(u.filter(([k])=>marker(k)));
+    for(const entry of group) {
+      const other=entry.offset,difference=[...new Set([...offset.keys(),...other.keys()])].map(k=>[k,
+        qAdd(offset.get(k)??zero,qNeg(other.get(k)??zero))]).filter(([,q])=>q[0]);
+      const gain=radialExactRatio(difference,bases);if(gain)return [entry,gain];
     }
-    if(!matched)group.push({j:i,offset});
+    if(!create)return [];
+    const entry={offset};group.push(entry);groups.set(label,group);return [entry,one];
+  };
+  for(const i of monomials) {
+    const [entry,gain]=locate(factorsOf(i).flatMap(chart)),j=entry.first;
+    if(!j){entry.first=i;continue;}
+    if(rayOf.get(i)!==rayOf.get(j))rows.push(j===unit?{terms:[[i,one]],value:gain}:
+      {terms:[[i,one],[j,qNeg(gain)]],value:zero});
+  }
+  if(rows.length || pure)return rows;
+  // Components of the column matroid: quotient columns sharing a free
+  // coordinate belong to one block. Scale the entire block by each port.
+  const blocks=new Map(),minus=qNeg(one);
+  for(const port of rays.values()) {
+    const root=forest.find(port.k);
+    if(!blocks.has(root))blocks.set(root,[]);
+    blocks.get(root).push(port);
+  }
+  groups.clear();
+  const ratios=[],joins=[],powers=terms=>terms.flatMap(([i,p])=>chart(i).map(([k,q])=>[k,qMul(p,q)]));
+  for(const block of blocks.values())if(block.length>=3)
+    for(const {k:d} of block)for(const {k,u} of block) {
+      const diff=[...exponent(k,one),...exponent(d,minus)];
+      const [entry,gain]=locate(powers(diff));
+      const image=u.map(([i,q])=>[d+'/'+i,qDiv(q,gain)]);
+      if(!entry.image){entry.image=image;entry.diff=diff;ratios.push(entry);}
+      else joins.push({terms:[...image,...entry.image.map(([i,q])=>[i,qNeg(q)])],value:0});
+    }
+  // The local rows are already reduced. Only equal ratios in different
+  // charts need a new equation; unshared coordinates stay independent.
+  const project=affineCoordinates(affineReduce(joins)),lines=new Map();
+  for(const entry of ratios) {
+    const {diff,image}=entry;
+    const u=entry.image=summed(image.flatMap(([i,p])=>project(i).map(([k,q])=>[k,qMul(p,q)])));
+    if(!u.length)return;
+    const [label,c]=radialRay(u),prior=lines.get(label);
+    if(!prior){lines.set(label,{diff,c});continue;}
+    const gain=qDiv(c,prior.c);if(gain[0]<0n)return;
+    const terms=[...diff,...prior.diff.map(([i,q])=>[i,qNeg(q)])];
+    if(summed(powers(terms)).some(([i])=>!marker(i)))extra.push([terms,gain]);
+  }
+  const targets=['0',...slots];
+  for(const d of targets) {
+    const images=[];
+    for(const i of targets) {
+      const [entry,gain]=locate(powers([[i,one],[d,minus]].filter(([j])=>j!=='0')),false);
+      if(entry)images.push([i,entry.image.map(([k,q])=>[k,qMul(q,gain)])]);
+    }
+    if(images.length>2)for(const {terms,value} of radialPullback(images))
+      rows.push({terms:terms.map(([i,q])=>[gramKey(0,Number(i)),q]),value});
   }
   return rows;
 }
 // Close only the observed quadratic space. A multiplicative consequence
 // can cancel columns of an additive row before any first-degree row exists.
 function radialPositiveClosure(reduced,compare) {
+  const extra=[];
   for(;;) {
-    const rows=radialBinomialRows(reduced);
+    const count=extra.length,rows=radialRatioRows(reduced,extra);
     if(!rows)return;
+    if(extra.length>count)continue;
     if(!rows.length)return reduced;
     const next=affineReduce([...radialRows(reduced),...rows],compare);
     if(affineInconsistent(next))return;
@@ -2593,23 +2652,42 @@ function radialUnitRows(reduced,substituted) {
   for(const k of reduced.columns) {
     const [i,j]=ends(k);connect(i,j);connect(j,i);
   }
-  const one=rational(1),key=(i,j)=>i==='0'&&j==='0'?'':gramKey(Number(i),Number(j));
-  const guards=[...[...pivotEnds].filter(i=>i!=='0').map(i=>[[i,one]]),
-    ...substituted.filter(u=>u.length>1).map(u=>u.map(([i,q])=>[i||'0',q]))];
-  return guards.flatMap(u=>{
+  const key=(i,j)=>i==='0'&&j==='0'?'':gramKey(Number(i),Number(j));
+  // Dual rays: coefficients with the same positive ratio on ALL rows
+  // give a positive sum at a shared endpoint, never an unsigned difference.
+  const guards=new Map(),basis=reduced.rows.slice(0,reduced.rank);
+  const add=u=>{
+    if(u.length>1)guards.set(radialRay(u.sort(([a],[b])=>a.localeCompare(b)))[0],u);
+  };
+  for(const u of substituted)add(u.map(([i,q])=>[i||'0',q]));
+  for(const [i,adj] of stars) {
+    if(adj.size<2)continue;
+    const rays=new Map();
+    for(const j of adj) {
+      const k=key(i,j),col=basis.flatMap((row,t)=>row.get(k)?.[0]?[[t,row.get(k)]]:[]);
+      const [label,c]=radialRay(col),ray=(c[0]<0n?'-':'+')+label;
+      if(!rays.has(ray))rays.set(ray,[]);
+      rays.get(ray).push([j,c]);
+    }
+    for(const u of rays.values())add(u);
+  }
+  return [...guards.values()].flatMap(u=>{
     if(!u.some(([i])=>pivotEnds.has(i)))return [];
     // Outside the guard's own support, a missing mixed column cannot
     // cancel against another term in this product.
     const targets=[...new Set(u.flatMap(([i])=>[i,...stars.get(i)??[]]))];
-    const transposed=new Map();
-    for(const j of targets)for(const [i,p] of u)for(const [column,q] of read(key(i,j))) {
-      if(!transposed.has(column))transposed.set(column,[]);
-      transposed.get(column).push([j,qMul(p,q)]);
-    }
-    const image=affineReduce([...transposed.values()].map(terms=>({terms,value:0})));
-    return affineKernel(image,targets).map(({terms})=>({terms:terms.filter(([j])=>j!=='0'),
-      value:qNeg(rational(terms.find(([j])=>j==='0')?.[1]??0))}));
+    return radialPullback(targets.map(j=>[j,u.flatMap(([i,p])=>read(key(i,j)).map(([k,q])=>[k,qMul(p,q)]))]));
   });
+}
+function radialPullback(images) {
+  const transposed=new Map();
+  for(const [j,u] of images)for(const [column,q] of u) {
+    if(!transposed.has(column))transposed.set(column,[]);
+    transposed.get(column).push([j,q]);
+  }
+  const image=affineReduce([...transposed.values()].map(terms=>({terms,value:0})));
+  return affineKernel(image,images.map(([j])=>j)).map(({terms})=>({terms:terms.filter(([j])=>j!=='0'),
+    value:qNeg(rational(terms.find(([j])=>j==='0')?.[1]??0))}));
 }
 function radialSection(equations,positiveRadii=false) {
   const compare=(a,b)=>Number(radialLinear(a))-Number(radialLinear(b)) || a.localeCompare(b);
