@@ -448,8 +448,9 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
         anchorKeys.add(key);addDot([a,b],frameDots.get(key));
       }
     }
+    const identities=gramColumns(lengths.radial?.identities??[],gramIds);
     const baseReduced=gramReduce(base,gramIds), basis=baseReduced.rows.slice(0,baseReduced.rank).map(r=>new Map([...r].filter(([k,v])=>k && v[0])));
-    const reduced=gramReduce([...base,...pending],gramIds), representedBase=[...base,...baseReduced.consequences];
+    const reduced=gramReduce([...base,...identities,...pending],gramIds), representedBase=[...base,...baseReduced.consequences,...identities];
     for(const row of reduced.rows.slice(0,reduced.rank)) {
       const equation=[...row].filter(([key,v])=>key && v[0]);if(equation.length>2)continue;
       const terms=equation.map(([key,v])=>[...key.slice(2).split(':').map(Number),v]);
@@ -479,7 +480,8 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
       representedBase.push({terms:equation,value:rhs});
     }
     const affinePending=affineReduce([...base,...baseReduced.consequences,...pending]);
-    const excess=pending.length-(affinePending.rank-baseReduced.rank);
+    // Derived section pins can depend on these endpoint inputs.
+    const excess=lengths.radial?.sectionPinned?0:pending.length-(affinePending.rank-baseReduced.rank);
     if(excess>0) redundant.push({reason:'dependent-endpoint-distance',lines:endpointRows.flatMap(r=>r.points),excess});
     const representedSpace=gramReduce(representedBase,gramIds);
     for(const row of endpointRows) {
@@ -514,7 +516,7 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
       }
       freeAngles.splice(i,1);finiteAngles.delete(group);selectGroupValue(group,true);
     }
-    if(dependent>excess) redundant.push({reason:'dependent-endpoint-distance',
+    if(!lengths.radial?.sectionPinned && dependent>excess) redundant.push({reason:'dependent-endpoint-distance',
       lines:[...boundaries.keys()].flatMap(r=>r.points),excess:dependent-excess});
   }
   // Direction identities do not require fixed radii. Use unit-vector Gram
@@ -1571,13 +1573,15 @@ function affineDetermines(reduced,{terms,value}) {
 // Scan constant or scaled edges and simplicial bags, then reference frontiers; never fill an
 // unknown dot from the current witness. Each saturation pass increases the
 // exact vector-kernel dimension (at most ids.length), not a convergence loop.
+const gramColumns=(kernels,ids)=>kernels.flatMap(({terms})=>ids.map(id=>({
+  terms:terms.map(([k,q])=>[gramKey(Number(k),id),q]),value:0})));
 function gramReduce(equations,ids) {
   ids=[...ids].sort((a,b)=>a-b);
   const domain=new Set(ids);
   let reduced=affineReduce(equations),kernels=[],kernelRank=0,consequences=[];
   const close=basis=>{
     const kernels=basis.rows.slice(0,basis.rank).map(row=>({terms:basis.columns.filter(k=>row.get(k)?.[0]).map(k=>[k,row.get(k)]),value:0}));
-    const consequences=kernels.flatMap(({terms})=>ids.map(id=>({terms:terms.map(([k,q])=>[gramKey(Number(k),id),q]),value:0})));
+    const consequences=gramColumns(kernels,ids);
     return {kernels,consequences,reduced:affineReduce([...equations,...consequences])};
   };
   for(;;) {
@@ -1764,6 +1768,7 @@ function constraintNormalForm(doc, cache) {
   }
   for(const n of bones) if(n.b.kind==='dim') residuals.push({kind:'moving-frame-meridian',line:n.id,parent:n.parent,value:n.b.value});
   residuals.sort((a,b)=>serialize(a).localeCompare(serialize(b)));
+  equations.push(...gramColumns(cache.compiled.radial?.identities??[],doc.nodes.map(n=>n.id)));
   return {coordinates:'bone-vector-gram',equivalenceScope:'identical-labelled-psd-kernel-closed-affine-row-space',
     affine:affineNormalForm([...equations,...gramReduce(equations,doc.nodes.map(n=>n.id)).consequences]),residuals,
     realization:{positiveLengths:true,gram:'positive-semidefinite-rank-at-most-3',worldAxis:'G[0,0]=1',
@@ -1771,6 +1776,178 @@ function constraintNormalForm(doc, cache) {
     radial:cache.compiled.radial?structuredClone({kind:cache.compiled.radial.kind,dof:cache.compiled.radial.dof,blocks:cache.compiled.radial.blocks}):null,
     complete:false};
 }
+
+// A radial quadratic is a linear form in r_i*r_j, with r_0=1.
+// Substitute affine readouts; the empty key denotes a constant.
+function radialQuadratics(equations,coordinates) {
+  return equations.map(({terms,value})=>{
+    const products=new Map();
+    for(const [key,q] of terms) if(q[0]) {
+      const [a,b]=key.slice(2).split(':');
+      for(const [i,u] of coordinates(a))for(const [j,v] of coordinates(b)) {
+        const k=i || j?gramKey(Number(i),Number(j)):'';
+        products.set(k,qAdd(products.get(k)??rational(0),qMul(q,qMul(u,v))));
+      }
+    }
+    return {terms:radialTerms(products),value:qAdd(value,qNeg(products.get('')??rational(0)))};
+  });
+}
+const radialFactor=id=>[[id==='0'?'':id,rational(1)]];
+const radialTerms=row=>[...row].filter(([k,q])=>k && q[0]);
+const radialLinear=k=>k.startsWith('g:0:');
+const radialRows=({rows,rank})=>rows.slice(0,rank).map(row=>({terms:radialTerms(row),value:row.get('')}));
+
+const matrixRows=(matrix,keys)=>affineReduce(matrix.map(row=>({terms:row.map((q,i)=>[keys[i],q]),value:0})));
+
+// Rank at most one is equivalent to A_ii A_jk = A_ij A_ik. If every
+// diagonal vanishes, j=k also forces every off-diagonal to vanish.
+// Restrict these equations to the pencil; only THREE coefficient columns
+// survive. The two-variable homogeneous law gives the span, not the roots.
+function radialPencilSpan([A,B]) {
+  const basis=[],keys=['g:1:1','g:1:2','g:2:2'],n=A.length;
+  const product=(i,j,k,l)=>[
+    qMul(A[i][j],A[k][l]),qAdd(qMul(A[i][j],B[k][l]),qMul(B[i][j],A[k][l])),qMul(B[i][j],B[k][l])];
+  for(let i=0;i<n;i++)for(let j=0;j<n;j++)if(j!==i)for(let k=j;k<n;k++)if(k!==i) {
+    const p=product(i,i,j,k),q=product(i,j,i,k);
+    extendAffineBasis(basis,keys.map((key,c)=>[key,qAdd(p[c],qNeg(q[c]))]));
+    if(basis.length===3)return [];
+  }
+  const section=radialSectionRows(basis.map(row=>({terms:[...row],value:rational(0)})));
+  return affineKernel(affineReduce(section),['1','2']).map(({terms})=>{
+    const weights=new Map(terms.map(([k,q])=>[k,rational(q)])),a=weights.get('1')??rational(0),b=weights.get('2')??rational(0);
+    return A.map((row,i)=>row.map((q,j)=>qAdd(qMul(a,q),qMul(b,B[i][j]))));
+  });
+}
+
+// Missing cross products force a rank-one vector to live in just one
+// connected support. Intersect the section with each support, rather than
+// projecting the dual space: equations can still tie the diagonal blocks.
+function radialSupportRows(space,labels) {
+  const rows=radialRows(space),zero=new Set(rows.filter(r=>r.terms.length===1).map(r=>r.terms[0][0]));
+  if(!zero.size)return;
+  const forest=components();
+  for(const [i,a] of labels.entries())for(const b of labels.slice(i+1))
+    if(!zero.has(gramKey(Number(a),Number(b))))forest.join(a,b);
+  const groups=new Map();
+  for(const a of labels)groups.set(forest.find(a),[]);
+  if(groups.size===1)return;
+  for(const {terms} of rows) {
+    const restricted=new Map();
+    for(const [k,q] of terms) {
+      const [a,b]=k.slice(2).split(':'),root=forest.find(a);
+      if(root!==forest.find(b))continue;
+      if(!restricted.has(root))restricted.set(root,[]);
+      restricted.get(root).push([k,q]);
+    }
+    for(const [root,terms] of restricted)groups.get(root).push({terms,value:rational(0)});
+  }
+  return [...groups.values()].flatMap(radialSectionRows);
+}
+
+// The centred zero-value slice acts on the quotient by its common radical.
+// Its orthogonal complement contains every admissible outer product yy^T.
+function radialSectionRows(equations) {
+  const gradient=({terms})=>{
+    const rows=new Map(),add=(i,j,q)=>{
+      if(!rows.has(i))rows.set(i,{terms:[],value:rational(0)});
+      if(j==='0')rows.get(i).value=qNeg(q);else rows.get(i).terms.push([j,q]);
+    };
+    for(const [k,q] of terms) {
+      const [i,j]=k.slice(2).split(':');
+      if(i==='0')add(j,i,q);
+      else if(i===j)add(i,j,qMul(q,rational(2)));
+      else {add(i,j,q);add(j,i,q);}
+    }
+    return [...rows.values()];
+  };
+  const centre=affineReduce(equations.flatMap(gradient));
+  if(affineInconsistent(centre))return [];
+  const read=affineCoordinates(centre),origin=i=>read(i).find(([k])=>!k)?.[1]??rational(0);
+  const translated=radialQuadratics(equations,i=>i==='0'?radialFactor(i):[...radialFactor(i),['',origin(i)]]);
+  // The kernel of the first column is the full zero-value row space.
+  const slice=affineReduce(translated.map(({terms,value})=>({terms:[['!',value],...terms],value:0})));
+  const homogeneous=radialRows(slice).slice(Number(slice.pivots[0]==='!'));
+  if(!homogeneous.length)return [];
+  const quotient=affineReduce(homogeneous.flatMap(gradient));
+  const {pivots}=quotient,n=pivots.length;
+  const matrix=entry=>pivots.map(i=>pivots.map(j=>entry(gramKey(Number(i),Number(j)),i===j)));
+  let relations;
+  if(homogeneous.length===1) {
+    const row=new Map(homogeneous[0].terms),Q=matrix((k,diag)=>qDiv(row.get(k)??rational(0),rational(diag?1:2)));
+    if(!gramBlock(Q,Infinity) && !gramBlock(Q.map(r=>r.map(qNeg)),Infinity))return [];
+  } else {
+    const keys=new Set(pivots.flatMap((i,k)=>pivots.slice(k).map(j=>gramKey(Number(i),Number(j)))));
+    const space=affineReduce(homogeneous.map(({terms})=>({terms:terms.filter(([k])=>keys.has(k)),value:0})));
+    relations=radialSupportRows(space,pivots);
+    if(!relations) {
+      if(keys.size-space.rank>2)return [];
+      let section=affineKernel(space,[...keys]).map(({terms})=>{
+        const row=new Map(terms.map(([k,q])=>[k,rational(q)]));
+        return matrix(k=>row.get(k)??rational(0));
+      });
+      if(section.length===2)section=radialPencilSpan(section);
+      else if(section.length===1 && matrixRows(section[0],pivots).rank!==1)section=[];
+      if(section.length)relations=affineKernel(matrixRows(section.flat(),pivots),pivots);
+    }
+  }
+  relations??=pivots.map(k=>({terms:[[k,1]]}));
+  return relations.map(({terms})=>{
+    const lhs=terms.flatMap(([k,c])=>radialTerms(quotient.rows[pivots.indexOf(k)]).map(([i,q])=>[i,qMul(rational(c),q)]));
+    return {terms:lhs,value:lhs.reduce((v,[i,q])=>qAdd(v,qMul(q,origin(i))),rational(0))};
+  });
+}
+
+function radialSection(equations) {
+  const compare=(a,b)=>Number(radialLinear(a))-Number(radialLinear(b)) || a.localeCompare(b);
+  let linear=affineReduce([]);
+  for(;;) {
+    const read=affineCoordinates(linear);
+    const reduced=affineReduce(radialQuadratics(equations,i=>i==='0'?radialFactor(i):read(i)),compare);
+    if(affineInconsistent(reduced))return;
+    const basis=radialRows(reduced),added=[];
+    for(const {terms,value} of basis) {
+      if(terms.every(([k])=>radialLinear(k))) added.push({terms:terms.map(([k,q])=>[k.slice(4),q]),value});
+      else if(terms.length===1) {
+        const [k,q]=terms[0],[i,j]=k.slice(2).split(':');
+        if(i!==j)continue;
+        const square=qDiv(value,q);
+        if(square[0]<=0n)return;
+        const root=qRoot(square);
+        if(root)added.push({terms:[[i,1]],value:root});
+      }
+    }
+    if(!added.length)added.push(...radialSectionRows(basis));
+    if(!added.length)return linear;
+    const next=affineReduce([...radialRows(linear),...added]);
+    if(affineInconsistent(next))return;
+    if(next.rank===linear.rank)return linear;
+    linear=next;
+  }
+}
+
+
+// A scalar identity lifts along any signed axis carrying its operands.
+// Intersect the whole row space with that axis's support, not each row alone.
+function radialVectorRows(reads,bones,owner,signed,dimensions) {
+  if(!reads.length || !signed)return [];
+  const axes=new Map(),anchors=new Map();
+  for(const {id} of bones) {
+    const {axis,sign}=signed.get(id),key=String(owner.get(id));
+    if(!axes.has(axis))axes.set(axis,new Map());
+    if(!axes.get(axis).has(key))axes.get(axis).set(key,[String(id),rational(sign)]);
+    if(dimensions.has(Number(key)) && !anchors.has(axis))anchors.set(axis,[String(id),qDiv(rational(sign),rational(dimensions.get(Number(key))))]);
+  }
+  const homogeneous=reads.map(({terms,value})=>({terms:[...terms,['!',qNeg(value)]],value:0})),vectors=[];
+  for(const [axis,carriers] of axes) {
+    if(anchors.has(axis))carriers.set('!',anchors.get(axis));
+    if(carriers.size<2)continue;
+    const rows=affineReduce(homogeneous,(a,b)=>Number(carriers.has(a))-Number(carriers.has(b)) || a.localeCompare(b));
+    for(const {terms} of radialRows(rows))if(terms.every(([k])=>carriers.has(k)))vectors.push({
+      terms:terms.map(([k,q])=>{const [id,sign]=carriers.get(k);return [id,qMul(q,sign)];}),value:0});
+  }
+  return vectors;
+}
+
 
 // x_i = r_i^2. Fixed right angles give x_i+x_j=d_ij^2; equal
 // radii at a fixed angle give 2(1-cos(a))*x_i=d_ij^2. An arbitrary
@@ -1860,6 +2037,70 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
       const edge={a,b,value,angle,exact,d:row.value}; graph.get(a).push(edge); graph.get(b).push(edge);
     }
   }
+  // Long endpoint paths with exact relative dots share one scalar product
+  // space. The equal-length quotient is applied before taking components.
+  const sectionPins=new Map(),reads=[],lines=[];
+  if(residualPaths.some(ids=>ids.length>2)) {
+    const one=rational(1),forest=components(),polynomials=[],uses=new Map();
+    for(const row of doc.distances) {
+      const path=pathBetween(id=>nodes.get(id),row.points),terms=[],key=angleKey(row.points);
+      for(const {id} of path) {
+        const k=String(owner.get(id));if(!uses.has(k))uses.set(k,new Set());uses.get(k).add(key);
+      }
+      if(path.every(({id})=>dimensions.has(owner.get(id))))continue;
+      let exact=true;
+      for(const [i,{id:a,sign:s}] of path.entries()) {
+        terms.push([gramKey(owner.get(a),owner.get(a)),one]);
+        for(const {id:b,sign:t} of path.slice(i+1)) {
+          const angle=fixedAngle([a,b],angleKey([a,b]));
+          if(!angle || !exactCos(angle.source)){exact=false;break;}
+          const q=2*s*t*cosine(angle.source)*(angle.reflected?-1:1);
+          if(q)terms.push([gramKey(owner.get(a),owner.get(b)),rational(q)]);
+        }
+        if(!exact)break;
+      }
+      if(!exact)continue;
+      const [equation]=radialQuadratics([{terms,value:square(row.value)}],k=>dimensions.has(Number(k))?
+        [['',rational(dimensions.get(Number(k)))]]:radialFactor(k));
+      const ids=[...new Set(equation.terms.flatMap(([k])=>k.slice(2).split(':')).filter(k=>k!=='0'))];
+      if(!ids.length)continue;
+      for(const i of ids)forest.join(ids[0],i);
+      polynomials.push({equation,ids,long:path.length>2,key});
+    }
+    const groups=new Map();
+    for(const row of polynomials) {
+      const key=forest.find(row.ids[0]);
+      if(!groups.has(key))groups.set(key,[]);
+      groups.get(key).push(row);
+    }
+    for(const group of groups.values())if(group.some(r=>r.long)) {
+      const equations=group.map(r=>r.equation),section=radialSection(equations);
+      if(!section)continue;
+      const read=affineCoordinates(section),ids=new Set(group.flatMap(r=>r.ids));
+      const fixed=[...ids].flatMap(id=>{
+        const row=read(id);return row.every(([k])=>!k)?[[Number(id),row[0]?.[1]??rational(0)]]:[];
+      });
+      if(fixed.some(([,q])=>q[0]<=0n || less(qSquare(q),minimum)))continue;
+      for(const [id,q] of fixed)sectionPins.set(id,qSquare(q));
+      const constants=new Map(fixed.map(([i,q])=>[String(i),q]));
+      const keys=new Set(group.map(r=>r.key)),free=[...ids].filter(i=>!constants.has(i));
+      if(free.length>1 && free.length+constants.size-section.rank===1 &&
+        free.every(i=>[...uses.get(i)].every(key=>keys.has(key)))) {
+        const root=free.find(i=>!section.pivots.includes(i));
+        // Every original equation must vanish on the entire affine line.
+        if(radialQuadratics(equations,i=>i==='0'?radialFactor(i):read(i)).every(r=>!r.terms.length && !r.value[0]))
+          lines.push({root:Number(root),read:new Map(free.map(i=>{
+            const r=new Map(read(i));return [Number(i),{gain:r.get(root),offset:r.get('')??rational(0)}];
+          })),keys});
+      }
+      reads.push(...radialRows(section).filter(({terms})=>terms.length>1));
+      const checked=radialQuadratics(equations,i=>constants.has(i)?[['',constants.get(i)]]:radialFactor(i));
+      checked.forEach(({terms,value},i)=>{
+        if(group[i].long && !terms.length && !value[0])covered.add(group[i].key);
+      });
+    }
+  }
+
   // Rows sharing a product need no anchor. Keep one original guard and
   // replace the other row by the exact sum of the two squared radii.
   const pairs=new Map();
@@ -1878,7 +2119,8 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
     graph.get(a).push(edge);graph.get(b).push(edge);covered.add(last.key);
   }
   const visited=new Set(), blocks=[], charts=new Map(), redundant=[];
-  const program={kind:'signed-affine-squared-lengths',dof:0,covered,redundant,blocks};
+  const identities=radialVectorRows(reads,bones,owner,axes?.signed,dimensions);
+  const program={kind:'signed-affine-squared-lengths',dof:0,covered,redundant,blocks,identities,sectionPinned:sectionPins.size>0};
   const priority=new Map(radiusDrives(doc).map((id,i)=>[owner.get(id),i+1]).reverse());
   const order=id=>priority.get(id)??Infinity, required=owner.get(requiredRadius);
   const input=id=>lengths.get(id)?.operand??classes.get(id)[0].r.value;
@@ -1919,9 +2161,10 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
         }
       }
     }
+    const excess=edges.size+pinCount-ids.length+Number(!fixed);
+    for(const [id,{sign,offset}] of values)if(sectionPins.has(id))pin(signed(sign,minus(sectionPins.get(id),offset)));
     const interval=[number(low),number(high)], inside=t=>!less(t,low) && (!high || !less(high,t));
     assert(fixed?inside(fixed):!high || !less(high,low),'E-CONFLICT',{reason:'no-positive-lengths',related:related()});
-    const excess=edges.size+pinCount-ids.length+Number(!fixed);
     if(excess>0) redundant.push({reason:'distance-implied-by-lengths-and-angle',lines:related(),excess});
     ids.sort((a,b)=>a-b);
     const block={variables:ids,dimension:Number(!fixed),parameter:number(fixed),interval,expressions:[],excess};
@@ -2566,6 +2809,35 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
   }
   const remaining=chords.filter(e=>!covered.has(e.key));
   if(remaining.length)linkRadialBlocks(program,remaining,graph,classes,lengths,order,external,functional,witness,cutProof,contactProof);
+  const byVariable=new Map(program.blocks.filter(b=>b.variables.length===1).map(b=>[b.variables[0],b]));
+  const replaced=new Set();
+  for(const {root,read,keys} of lines) {
+    const ids=[...read.keys()].sort((a,b)=>a-b),old=ids.map(id=>byVariable.get(id));
+    if(!old.every(b=>b?.dimension===1))continue;
+    const handle=ids.reduce((a,b)=>order(b)<order(a)?b:a,ids[0]),driver=read.get(handle);
+    const seed=qDiv(minus(rational(lengths.get(handle).value),driver.offset),driver.gain);
+    let low=rational(EPS),high=null;
+    for(const {gain,offset} of read.values()) {
+      const bound=qDiv(minus(rational(EPS),offset),gain);
+      if(gain[0]>0n){if(less(low,bound))low=bound;}
+      else if(!high || less(bound,high))high=bound;
+    }
+    assert(!high || !less(high,low),'E-CONFLICT',{reason:'affine-length-empty-domain',related:ids});
+    const parameter=less(seed,low)?low:high && less(high,seed)?high:seed;
+    if(handle===required)assert(parameter===seed,'E-CONFLICT',{reason:'affine-length-driver-outside-domain',related:ids});
+    const values=ids.map(id=>{const {gain,offset}=read.get(id);return number(qAdd(qMul(gain,parameter),offset));});
+    if(values.some(v=>v<EPS || !finite(v)))continue;
+    for(const [i,id] of ids.entries())for(const n of classes.get(id))lengths.set(n.id,{...lengths.get(n.id),value:values[i]});
+    for(const b of old)replaced.add(b);
+    for(const key of keys)covered.add(key);
+    const dimension=Number(!high || less(low,high));
+    program.dof+=dimension-ids.length;
+    program.blocks.push({kind:'affine-length-line',variables:ids,dimension,root,
+      interval:[number(low),number(high)],expressions:ids.map(variable=>{
+        const {gain,offset}=read.get(variable);return {variable,gain:qText(gain),...(offset[0]?{offset:qText(offset)}:{})};
+      })});
+  }
+  if(replaced.size)program.blocks=program.blocks.filter(b=>!replaced.has(b));
   lengths.radial=program; return program;
 }
 

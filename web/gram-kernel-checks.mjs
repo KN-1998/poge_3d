@@ -522,8 +522,10 @@ test('[Gram section/native] two indefinite comparisons can force a unique relati
   const tips=[path([a,p,b,q,z]),path([a,p,[1,1,'a'],q,z]),path([a,[0,1,'b'],p,p,z])];
   expectDefinition(f,{dof:3});
   for(const tip of tips)f.ok('dim.setDistance',O,tip,1);
-  for(const [,line] of groups)assert.equal(f.api.snapshot().points.find(x=>JSON.stringify(x.ref)===JSON.stringify(line[1])).params.r.kind,'free');
-  assert.equal(JSON.parse(f.ok('file.save')).distances.length,3);
+  expectDefinition(f,{dof:0});
+  const saved=JSON.parse(f.ok('file.save'));
+  for(const [,line] of groups)assert.equal(saved.nodes.find(n=>n.label===line[1].path.at(-1)).r.kind,'free');
+  assert.equal(saved.distances.length,3);
 });
 
 test('[Gram section/native] common-carrier endpoint distances express a product',()=>{
@@ -534,4 +536,93 @@ test('[Gram section/native] common-carrier endpoint distances express a product'
   for(const tip of [minus,plus])f.ok('dim.setDistance',O,tip,2.5);
   const saved=f.ok('file.save');assert.equal(JSON.parse(saved).distances.length,2);
   f.ok('file.open',saved);
+});
+
+// The proof primitive works on the row space, including its projective
+// pencil; testing its presented basis instead would miss the rank-one ray.
+const sectionOf=new Function(readFileSync(new URL('./engine.js',import.meta.url),'utf8')+
+  ';return equations=>radialRows(radialSection(equations));')();
+const quadratic=(terms,value=0)=>({terms:terms.map(([key,q])=>['g:'+key,rational(q)]),value:rational(value)});
+test('[Gram section/pencil] two-dimensional dual detects the single rank-one ray without a pose',()=>{
+  // The dual pencil is span(diag(1,1,0),diag(0,0,1)). Only the latter
+  // ray survives. The rows below use a non-centred presentation.
+  const xy=quadratic([['1:1',1],['2:2',-1],['0:1',-2],['0:2',4]],3);
+  const cross=quadratic([['1:2',1],['0:2',-1],['0:1',-2]],-2);
+  const xz=quadratic([['1:3',1],['0:3',-1]]),yz=quadratic([['2:3',1],['0:3',-2]]);
+  const expected=[{terms:[['1',[1n,1n]]],value:[1n,1n]},{terms:[['2',[1n,1n]]],value:[2n,1n]}];
+  assert.deepEqual(sectionOf([xy,cross,xz,yz]),expected);
+  assert.deepEqual(sectionOf([yz,xz,cross,xy]),expected);
+});
+test('[Gram section/pencil] an entirely indefinite pencil has two real rank-one rays spanning the support',()=>{
+  // x²-2y²=0: their directions are irrational, but their span is full.
+  assert.deepEqual(sectionOf([quadratic([['1:1',1],['2:2',-2]])]),[]);
+  // The slice has support three and its two-dimensional dual is span
+  // of the outer products of (1,±sqrt(2),0). Only the third slot is fixed.
+  const rows=[quadratic([['1:1',2],['2:2',-1]]),quadratic([['1:3',1],['0:1',-3]]),
+    quadratic([['2:3',1],['0:2',-3]]),quadratic([['3:3',1],['0:3',-6]],-9)];
+  assert.deepEqual(sectionOf(rows),[{terms:[['3',[1n,1n]]],value:[3n,1n]}]);
+});
+test('[Gram section/support] disconnected product support restricts, never projects, the dual',()=>{
+  const cross=quadratic([['1:2',1]]),balance=quadratic([['1:1',1],['2:2',-1]]);
+  const detached=['1:3','1:4','2:3','2:4'].map(k=>quadratic([[k,1]]));
+  const fixed=(...ids)=>ids.map(id=>({terms:[[String(id),[1n,1n]]],value:[0n,1n]}));
+  assert.deepEqual(sectionOf([cross,balance,...detached]),fixed(1,2));
+  // The cross products are hidden by a change of basis; z,w still share a
+  // connected support. A diagonal relation across blocks must survive.
+  const mixed=['1:3','1:4','2:3','2:4'].map(k=>quadratic([[k,1],['1:1',1],['2:2',-1]]));
+  assert.deepEqual(sectionOf([...mixed,cross,balance,quadratic([['1:1',1],['3:3',-1]])]),fixed(1,2,3));
+});
+
+test('[Gram section/native scale] a free ratio drives both lengths and enters the entire Gram column',()=>{
+  const {f,path,groups}=orthogonalPaths({a:2,b:1});
+  const tip=path([[0,1,'a'],[0,-1,'b'],[0,-1,'b'],[2,1,1]]);
+  f.ok('dim.setDistance',O,tip,1);expectDefinition(f,{dof:1});
+  const form=f.ok('model.normalForm'),saved=f.ok('file.save'),doc=JSON.parse(saved);
+  const a=groups.get('a'),b=groups.get('b'),index=ref=>doc.nodes.find(n=>n.label===ref.path.at(-1)).id;
+  const A=index(a[1]),B=index(b[1]),keys=form.affine.columns,col=keys.find(k=>k===`g:${A}:${A}`);
+  assert.ok(col);
+  const radial=form.radial.blocks.find(b=>b.kind==='affine-length-line');
+  assert.deepEqual(radial.expressions,[{variable:A,gain:'2'},{variable:B,gain:'1'}]);
+  const {affineReduce}=new Function(readFileSync(new URL('./engine.js',import.meta.url),'utf8')+';return {affineReduce};')();
+  const frac=s=>{const [n,d='1']=s.split('/');return rational(BigInt(n),BigInt(d));};
+  const reduced=affineReduce(form.affine.rows.map(({terms,value})=>({terms:terms.map(([k,q])=>[k,frac(q)]),value:frac(value)})));
+  const g=(i,j)=>`g:${Math.min(i,j)}:${Math.max(i,j)}`;
+  for(const {id} of doc.nodes)assert.ok(affineDetermines(reduced,{terms:[[g(A,id),1],[g(B,id),2]],value:0}));
+  const point=r=>f.api.snapshot().points.find(p=>JSON.stringify(p.ref)===JSON.stringify(r));
+  // Drive the first length; the other is on a different mother handle.
+  f.ok('edit.move',[a[1]],[4,0,0]);expectDefinition(f,{dof:1});
+  near(point(a[1]).position[0],4);near(point(b[1]).position[0],2);
+  assert.deepEqual(f.ok('model.normalForm').affine,form.affine);
+  f.ok('dim.removeDistance',O,tip);expectDefinition(f,{dof:2});
+  f.ok('history.undo');expectDefinition(f,{dof:1});
+  f.ok('file.open',saved);expectDefinition(f,{dof:1});
+});
+
+
+test('[Gram section/native affine line] negative gain transports with its carrier without saving a lock',()=>{
+  const rotate=([x,y,z])=>[-y,z,x];
+  const {f,path,groups}=orthogonalPaths({a:1,b:2},rotate);
+  const unrelated=f.ok('draw.extend',O,[4,5,6]);
+  const point=r=>f.api.snapshot().points.find(p=>JSON.stringify(p.ref)===JSON.stringify(r));
+  const untouched=point(unrelated).position;
+  const tip=path([[0,-1,'a'],[0,-1,'b'],[0,1,3],[2,1,1]]);
+  f.ok('dim.setDistance',O,tip,1);
+  const {radial}=f.ok('model.normalForm');
+  const line=radial.blocks.find(b=>b.kind==='affine-length-line');
+  assert.ok(line);assert.equal(line.dimension,1);
+  assert.ok(line.expressions.some(e=>e.gain==='-1' && e.offset==='3'));
+  const a=groups.get('a')[1],b=groups.get('b')[1];
+  f.ok('edit.move',[a],rotate([-2,0,0]));
+  near(point(a).position[2],-2);
+  near(point(b).position[2]-point(a).position[2],-1);
+  assert.deepEqual(point(unrelated).position,untouched);
+  const saved=f.ok('file.save');
+  for(const ref of [a,b])assert.equal(JSON.parse(saved).nodes.find(n=>n.label===ref.path.at(-1)).r.kind,'free');
+  f.ok('file.open',saved);
+  assert.deepEqual(f.ok('model.normalForm').radial,radial);
+  const rejected=f.api.run('edit.move',[a],rotate([-4,0,0]));
+  assert.equal(rejected.ok,false);assert.equal(f.ok('file.save'),saved);
+  f.ok('dim.removeDistance',O,tip);
+  assert.ok(!f.ok('model.normalForm').radial.blocks.some(b=>b.kind==='affine-length-line'));
+  f.ok('history.undo');assert.deepEqual(f.ok('model.normalForm').radial,radial);
 });
