@@ -541,7 +541,10 @@ test('[Gram section/native] common-carrier endpoint distances express a product'
 // The proof primitive works on the row space, including its projective
 // pencil; testing its presented basis instead would miss the rank-one ray.
 const sectionOf=new Function(readFileSync(new URL('./engine.js',import.meta.url),'utf8')+
-  ';return (equations,positive)=>((f)=>f && radialRows(f))(radialSection(equations,positive))?.map(r=>({...r,terms:r.terms.sort(([a],[b])=>a.localeCompare(b))}));')();
+  `;return (equations,positive)=>{
+    const section=radialSection(equations,positive);
+    return section && radialRows(section).map(r=>({...r,terms:r.terms.sort(([a],[b])=>a.localeCompare(b))}));
+  };`)();
 const quadratic=(terms,value=0)=>({terms:terms.map(([key,q])=>['g:'+key,rational(q)]),value:rational(value)});
 test('[Gram section/square rays] exact positive gains need not have rational lengths',()=>{
   const pin=(i,d)=>quadratic([[`${i}:${i}`,1]],d);
@@ -579,6 +582,18 @@ test('[Gram section/binomial quotient] shared factors, irrational classes and in
   assert.deepEqual(sectionOf([pin('1:1',12),pin('2:2',27),pin('3:3',18)],true),[
     {terms:[['1',[1n,1n]],['2',[-2n,3n]]],value:[0n,1n]}]);
   assert.equal(sectionOf([pin('1:1',12),pin('2:2',27),pin('1:2',17)],true),undefined);
+});
+
+test('[Gram section/binomial residue] quadratic consequences expose a second ratio family',()=>{
+  const a=quadratic([['1:2',1],['3:4',-1]]),b=quadratic([['3:5',1],['1:6',-1]]);
+  const outer=quadratic([['2:5',1],['4:6',-1],['7:8',1],['9:10',-4]]);
+  const closing=quadratic([['7:9',1],['8:10',-1]]);
+  const expected=[{terms:[['10',[1n,1n]],['7',[-1n,2n]]],value:[0n,1n]},
+    {terms:[['8',[1n,1n]],['9',[-2n,1n]]],value:[0n,1n]}];
+  assert.deepEqual(sectionOf([a,b],true),[],'the first quotient has no length relation');
+  assert.deepEqual(sectionOf([a,b,outer,closing],true),expected);
+  assert.deepEqual(sectionOf([closing,{...outer,terms:[...outer.terms,...b.terms]},a,b],true),expected);
+  assert.deepEqual(sectionOf([a,outer,closing],true),[],'without the cancelled product equality the ratios are not fixed');
 });
 
 test('[Gram section/pencil] two-dimensional dual detects the single rank-one ray without a pose',()=>{

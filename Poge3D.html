@@ -2948,14 +2948,18 @@ function radialExactRatio(terms,bases) {
 function radialBinomialRows(reduced) {
   const read=affineCoordinates(reduced),one=rational(1),rays=new Map(),relations=[],constants=[];
   const slots=[...new Set(reduced.columns.flatMap(k=>k.slice(2).split(':')))].filter(i=>i!=='0').sort();
-  const diagonal=slots.map(i=>gramKey(Number(i),Number(i)));
+  const unit='g:0:0',monomials=[...new Set([unit,...reduced.columns,
+    ...slots.flatMap(i=>[gramKey(0,Number(i)),gramKey(Number(i),Number(i))])])];
   const ordered=u=>u.sort(([a],[b])=>a.localeCompare(b));
   const key=u=>JSON.stringify(u.map(([k,q])=>[k,qText(q)]));
-  const exponent=(k,q)=>k.slice(2).split(':').filter(i=>i!=='0').map(i=>[i,q]);
-  for(const k of new Set(['g:0:0',...reduced.columns,...diagonal])) {
-    const u=k==='g:0:0'?[['',one]]:ordered(read(k));
+  const factorsOf=k=>k.slice(2).split(':').filter(i=>i!=='0');
+  const exponent=(k,q)=>factorsOf(k).map(i=>[i,q]);
+  const rayOf=new Map();
+  for(const k of monomials) {
+    const u=k===unit?[['',one]]:ordered(read(k));
     if(!u.length)return;
     const c=u[0][1],label=key(u.map(([i,q])=>[i,qDiv(q,c)]));
+    rayOf.set(k,label);
     const prior=rays.get(label);
     if(!prior){rays.set(label,{k,c});continue;}
     const ratio=qDiv(c,prior.c);if(ratio[0]<0n)return;
@@ -2968,8 +2972,13 @@ function radialBinomialRows(reduced) {
     (a,b)=>Number(marker(a))-Number(marker(b))||a.localeCompare(b));
   if(form.pivots.some(marker))return;
   const chart=affineCoordinates(form),bases=factors.map(([n])=>n),groups=new Map(),rows=[];
-  for(const i of ['0',...slots]) {
-    const u=i==='0'?[]:ordered(chart(i)),label=key(u.filter(([k])=>!marker(k)));
+  const zero=rational(0),summed=terms=>{
+    const row=new Map();
+    for(const [k,q] of terms)row.set(k,qAdd(row.get(k)??zero,q));
+    return ordered(radialTerms(row));
+  };
+  for(const i of monomials) {
+    const u=summed(factorsOf(i).flatMap(chart)),label=key(u.filter(([k])=>!marker(k)));
     if(!groups.has(label))groups.set(label,[]);
     const group=groups.get(label),offset=new Map(u.filter(([k])=>marker(k)));
     let matched=false;
@@ -2977,21 +2986,37 @@ function radialBinomialRows(reduced) {
       const terms=[...new Set([...offset.keys(),...other.keys()])].map(k=>[k,
         qAdd(offset.get(k)??rational(0),qNeg(other.get(k)??rational(0)))]).filter(([,q])=>q[0]);
       const gain=radialExactRatio(terms,bases);if(!gain)continue;
-      rows.push(j==='0'?{terms:[[i,one]],value:gain}:{terms:[[i,one],[j,qNeg(gain)]],value:0});matched=true;break;
+      if(rayOf.get(i)!==rayOf.get(j))rows.push(j===unit?{terms:[[i,one]],value:gain}:
+        {terms:[[i,one],[j,qNeg(gain)]],value:zero});
+      matched=true;break;
     }
     if(!matched)group.push({j:i,offset});
   }
   return rows;
+}
+// Close only the observed quadratic space. A multiplicative consequence
+// can cancel columns of an additive row before any first-degree row exists.
+function radialPositiveClosure(reduced,compare) {
+  for(;;) {
+    const rows=radialBinomialRows(reduced);
+    if(!rows)return;
+    if(!rows.length)return reduced;
+    const next=affineReduce([...radialRows(reduced),...rows],compare);
+    if(affineInconsistent(next))return;
+    if(next.rank===reduced.rank)return reduced;
+    reduced=next;
+  }
 }
 function radialSection(equations,positiveRadii=false) {
   const compare=(a,b)=>Number(radialLinear(a))-Number(radialLinear(b)) || a.localeCompare(b);
   let linear=affineReduce([]);
   for(;;) {
     const read=affineCoordinates(linear);
-    const reduced=affineReduce(radialQuadratics(equations,i=>i==='0'?radialFactor(i):read(i)),compare);
+    let reduced=affineReduce(radialQuadratics(equations,i=>i==='0'?radialFactor(i):read(i)),compare);
     if(affineInconsistent(reduced))return;
-    const basis=radialRows(reduced),added=positiveRadii?radialBinomialRows(reduced):[];
-    if(!added)return;
+    if(positiveRadii)reduced=radialPositiveClosure(reduced,compare);
+    if(!reduced)return;
+    const basis=radialRows(reduced),added=[];
     for(const {terms,value} of basis) {
       if(terms.every(([k])=>radialLinear(k)))added.push({terms:terms.map(([k,q])=>[k.slice(4),q]),value});
       else if(!positiveRadii && terms.length===1) {
