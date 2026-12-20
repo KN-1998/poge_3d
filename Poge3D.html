@@ -2500,18 +2500,18 @@ function radialRestrictLift(lift,relations,combine) {
     [...lift[Number(i)]].map(([k,p])=>[k,qMul(rational(p),rational(q))])))));
 }
 
-// Read multiplication by U on the part of the quadratic space W where
-// it is closed. Columns outside W are cubic slots, not new model inputs.
-function radialBorderAction(names,frame,product,combine) {
-  const one=rational(1),zero=rational(0),unit=k=>[[k,one]],inside=new Set(frame);
+// Extend the shared products from a known domain by commutation, keeping
+// a complement only for columns that are not read by existing coordinates.
+function radialBorderStep(generators,domain,frame,product,combine) {
+  const one=rational(1),unit=k=>[[k,one]],inside=new Set(frame);
   const scale=(u,q)=>u.map(([i,p])=>[i,qMul(p,q)]);
   const difference=(u,v)=>combine([...u,...scale(v,qNeg(one))]);
-  const border=k=>k.startsWith('!'),first=new Set(names),generators=names.slice(1);
-  const column=(u,w)=>u==='0'?unit(w):first.has(w)?product(u,w):unit('!'+u+'/'+w);
+  const border=k=>k.startsWith('!'),known=new Set(domain);
+  const column=(u,w)=>known.has(w)?product(u,w):unit('!'+u+'/'+w);
   const apply=(u,v)=>combine(v.flatMap(([w,q])=>scale(column(u,w),q)));
   const rows=[];
-  if(frame.length!==names.length)for(const [i,u] of generators.entries())
-    for(const v of generators.slice(i+1))for(const w of generators)
+  if(frame.length!==domain.length)for(const [i,u] of generators.entries())
+    for(const v of generators.slice(i+1))for(const w of domain)
       extendAffineBasis(rows,difference(apply(u,product(v,w)),apply(v,product(u,w))));
   let form,read,relations=0;
   for(;;) {
@@ -2527,14 +2527,37 @@ function radialBorderAction(names,frame,product,combine) {
     relations=pure;
   }
   read=affineCoordinates(form);
-  const free=frame.filter(i=>!form.pivots.includes(i)),known=new Set(free);
-  const columns=new Map(),annihilator=[],queue=[];
+  const space=frame.filter(i=>!form.pivots.includes(i)),spill=new Map();
+  let next=frame.reduce((n,k)=>Math.max(n,Number(k)+1),0);
+  const label=k=>{
+    if(!border(k))return k;
+    if(!spill.has(k))spill.set(k,String(next++));
+    return spill.get(k);
+  };
+  const columns=new Map(generators.map(u=>[u,new Map(space.map(w=>[w,
+    combine(column(u,w).flatMap(([k,q])=>scale(read(k),q))).map(([k,q])=>[label(k),q])]))]));
+  return {space,tail:[...spill.values()],columns};
+}
+
+function radialBorderAction(names,frame,product,combine) {
+  const zero=rational(0),generators=names.slice(1);
+  let chart=radialBorderStep(generators,names,frame,product,combine);
+  if(!chart)return;
+  const {space,tail,columns}=chart;
+  // One bounded extension for a thin border: fewer new slots than the
+  // retained reading space. Never grow the polynomial degree in a loop.
+  if(tail.length && tail.length*generators.length<=space.length) {
+    chart=radialBorderStep(generators,space,[...space,...tail],(u,w)=>columns.get(u).get(w),combine);
+    if(!chart)return;
+  }
+  const free=chart.space,known=new Set(free),actions=new Map(),annihilator=[],queue=[];
+  const scale=(u,q)=>u.map(([i,p])=>[i,qMul(p,q)]);
   const add=u=>{if(extendAffineBasis(annihilator,u))queue.push(new Map(u));};
-  for(const u of generators) {
+  for(const [u,C] of chart.columns) {
     const outside=new Map();
-    columns.set(u,new Map(free.map(w=>{
-      const col=combine(column(u,w).flatMap(([k,q])=>scale(read(k),q)));
-      for(const [k,q] of col)if(border(k)) {
+    actions.set(u,new Map(free.map(w=>{
+      const col=C.get(w);
+      for(const [k,q] of col)if(!known.has(k)) {
         if(!outside.has(k))outside.set(k,[]);
         outside.get(k).push([w,q]);
       }
@@ -2544,12 +2567,12 @@ function radialBorderAction(names,frame,product,combine) {
   }
   // Descending common invariant subspace, computed on its ascending
   // annihilator. The arbitrary zero extension never acts on an unreadable column.
-  for(let i=0;i<queue.length && annihilator.length<free.length;i++)for(const C of columns.values())
+  for(let i=0;i<queue.length && annihilator.length<free.length;i++)for(const C of actions.values())
     add(free.map(w=>[w,C.get(w).reduce((s,[k,q])=>qAdd(s,qMul(q,queue[i].get(k)??zero)),zero)]));
   const core=affineKernel(affineReduce(annihilator.map(r=>({terms:[...r],value:0}))),free);
   if(!core.length)return;
   const ids=core.map(({terms})=>terms[0][0]),keep=new Set(ids);
-  const action=new Map([...columns].map(([u,C])=>[u,new Map(core.map(({terms},i)=>[ids[i],
+  const action=new Map([...actions].map(([u,C])=>[u,new Map(core.map(({terms},i)=>[ids[i],
     combine(terms.flatMap(([w,q])=>scale(C.get(w),rational(q)))).filter(([k])=>keep.has(k))]))]));
   return {ids,action,cyclic:core.length===free.length};
 }
@@ -2631,21 +2654,13 @@ function radialAnchorAlgebra(input,ids,combine) {
     const span=[new Map(trace)],chosen=[];
     for(const [i,u] of contraction.entries())if(extendAffineBasis(span,u))chosen.push(i);
     const raw=['0',...chosen.map((_,i)=>String(i+1))];
-    const vectors=[trace,...chosen.map(i=>contraction[i])];
-    for(const k of keys)if(span.length<lift.length) {
-      const u=entries(k);if(extendAffineBasis(span,u))vectors.push(u);
-    }
-    const frame=vectors.map((_,i)=>String(i));
-    const chart=affineCoordinates(affineReduce(vectors.map((u,i)=>
-      ({terms:[...u,['@'+i,qNeg(one)]],value:0}))));
-    const read=u=>combine(u.flatMap(([k,q])=>scale(chart(k),q))).map(([k,q])=>[k.slice(1),q]);
-    return {contraction,chosen,raw,frame,read};
+    return {contraction,trace,chosen,span};
   };
   let chart=liftChart();
   // If c·p=0 at unit trace, the whole moment column C p vanishes.
   // This also makes products of contracted readouts independent of their representatives.
   const labels=section.map((_,i)=>String(i));
-  while(chart && chart.raw.length<labels.length) {
+  while(chart && chart.chosen.length+1<labels.length) {
     const columns=chart.contraction.map(u=>new Map(u));
     const linear=affineKernel(matrixRows(lift.map((_,j)=>columns.map(u=>u.get(String(j))??zero)),labels),labels);
     const lifted=linear.flatMap(({terms})=>labels.map(i=>({terms:terms.flatMap(([j,q])=>
@@ -2655,7 +2670,15 @@ function radialAnchorAlgebra(input,ids,combine) {
     lift=next;chart=liftChart();
   }
   if(!chart)return;
-  const {chosen,raw,frame,read,contraction}=chart;
+  const {chosen,contraction,trace,span}=chart;
+  const vectors=[trace,...chosen.map(i=>contraction[i])];
+  for(const k of keys)if(span.length<lift.length) {
+    const u=entries(k);if(extendAffineBasis(span,u))vectors.push(u);
+  }
+  const frame=vectors.map((_,i)=>String(i)),raw=frame.slice(0,chosen.length+1);
+  const coordinates=affineCoordinates(affineReduce(vectors.map((u,i)=>
+    ({terms:[...u,['@'+i,qNeg(one)]],value:0}))));
+  const read=u=>combine(u.flatMap(([k,q])=>scale(coordinates(k),q))).map(([k,q])=>[k.slice(1),q]);
   const table=new Map(chosen.flatMap((i,a)=>chosen.slice(a).map((j,r)=>[gram(a,r+a),read(entries(gram(i,j)))])));
   const product=(i,j)=>i==='0'||j==='0'?[[i==='0'?j:i,one]]:table.get(gram(Number(i)-1,Number(j)-1));
   const action=radialBorderAction(raw,frame,product,combine);

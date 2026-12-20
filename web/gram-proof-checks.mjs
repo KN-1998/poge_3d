@@ -5,9 +5,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-const {rational:q,qAdd:add,qMul:mul,qNeg:neg,qDiv:div,qText:text,affineReduce,affineCoordinates,affineNormalForm}=new Function(
+const {rational:q,qAdd:add,qMul:mul,qNeg:neg,qDiv:div,qText:text,affineReduce,affineCoordinates,affineNormalForm,radialBorderStep,radialBorderAction}=new Function(
   readFileSync(new URL('./engine.js',import.meta.url),'utf8')+
-  '\nreturn {rational,qAdd,qMul,qNeg,qDiv,qText,affineReduce,affineCoordinates,affineNormalForm};')();
+  '\nreturn {rational,qAdd,qMul,qNeg,qDiv,qText,affineReduce,affineCoordinates,affineNormalForm,radialBorderStep,radialBorderAction};')();
 const sum=xs=>xs.reduce(add,q(0));
 const equal=(a,b)=>text(a)===text(b);
 const inner=(a,b)=>sum(a.map((v,i)=>mul(v,b[i])));
@@ -268,4 +268,39 @@ test('[Gram proof/border transfer] associativity exposes the finite table on exi
   // distinct obstruction for every nonconstant pair: the complementary pair.
   const blocked=U.slice(1).map(w=>({terms:U.filter(u=>(u^w)===15).map(u=>[String(u),1]),value:0}));
   assert.equal(affineReduce(blocked).rank,U.length-1);
+});
+
+const exactTerms=terms=>{
+  const row=new Map();for(const [k,v] of terms)row.set(k,add(row.get(k)??q(0),v));
+  return [...row].filter(([,v])=>v[0]);
+};
+const charPairs=n=>Array.from({length:n},(_,i)=>Array.from({length:n-i-1},(_,j)=>(1<<i)^(1<<(i+j+1)))).flat();
+const charRead=u=>[[String(u),q(1)]];
+
+test('[Gram proof/thin border] a single missing character becomes a complete action, with no assignments',()=>{
+  const pairs=[0,...charPairs(6)],U=pairs.map(String);
+  const W=[...new Set(pairs.flatMap(i=>pairs.map(j=>String(i^j))))];
+  const product=(a,b)=>charRead(Number(a)^Number(b));
+  const check=u=>{
+    const first=radialBorderStep(u.slice(1),u,W,product,exactTerms);
+    assert.equal(first.space.length,31);assert.equal(first.tail.length,1);
+    const A=radialBorderAction(u,W,product,exactTerms);
+    assert.equal(A.ids.length,32);assert.equal(A.cyclic,true);
+    const tail=first.tail[0];
+    for(const g of u.slice(1))assert.deepEqual(A.action.get(g).get(tail),charRead(63^Number(g)));
+  };
+  check(U);check([U[0],...U.slice(1).reverse()]);
+});
+
+test('[Gram proof/partial core] the finite support retains a quadratic readout beside a polynomial fibre',()=>{
+  // Product of the eight-character algebra with Q[x]. The global unit
+  // is separate from the unit e of the finite factor. No x value is read.
+  const pairs=charPairs(4),e='16',x='17',square='18',quartic='15';
+  const U=['0',e,x,...pairs.map(String)],W=[...U,square,quartic];
+  const product=(a,b)=>a==='0'?charRead(b):b==='0'?charRead(a):a===x||b===x?
+    a===x&&b===x?charRead(square):[]:a===e?charRead(b):b===e?charRead(a):charRead((Number(a)^Number(b))||e);
+  const A=radialBorderAction(U,W,product,exactTerms);
+  assert.equal(A.cyclic,false);assert.equal(A.ids.length,8);
+  assert.ok(A.action.get(x).values().every(u=>!u.length));
+  assert.equal([...A.action.get(String(pairs[0])).values()].filter(u=>u.length).length,8);
 });
