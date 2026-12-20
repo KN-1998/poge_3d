@@ -1452,6 +1452,20 @@ function affineReduce(equations,compare) {
   }
   return {rows,columns,pivots,rank};
 }
+const affineInconsistent=({rows,rank})=>rows.slice(rank).some(row=>row.get('')[0]!==0n);
+function affineCoordinates({rows,pivots}) {
+  const bases=new Map(pivots.map((key,i)=>[key,rows[i]]));
+  return key=>{
+    const row=bases.get(key);
+    return row?[...row].flatMap(([k,q])=>k!==key && q[0]?[[k,k?qNeg(q):q]]:[]):[[key,rational(1)]];
+  };
+}
+function affineKernel({rows,pivots},labels) {
+  const leading=new Set(pivots);
+  return labels.filter(k=>!leading.has(k)).map(k=>({terms:[[k,1],...pivots.flatMap((p,i)=>{
+    const q=rows[i].get(k);return q?.[0]?[[p,qNeg(q)]]:[];
+  })],value:0}));
+}
 // Exact congruence of a CONSTANT Gram block. Zero Schur pivots supply
 // vector identities, not numerical rank at a displayed pose. A missing entry,
 // negative pivot or excessive rank is not certified. Geometric blocks default
@@ -1487,12 +1501,9 @@ function fixedGramEntries(reduced) {
 // Compare the exact affine coordinate functions modulo the input equations.
 function gramChartEntries(reduced,ids) {
   const fixed=fixedGramEntries(reduced), charts=new Map(), entries=new Map();
-  const pivots=new Map(reduced.pivots.map((k,i)=>[k,reduced.rows[i]]));
+  const coordinates=affineCoordinates(reduced);
   const form=key=>{
-    const row=pivots.get(key);
-    if(!row)return [`${key}=1`,rational(1)];
-    const terms=[...row].filter(([k,q])=>k!==key && q[0]).sort(([a],[b])=>a<b?-1:1)
-      .map(([k,q])=>[k,k?qNeg(q):q]);
+    const terms=coordinates(key).sort(([a],[b])=>a<b?-1:1);
     const scale=terms[0][1]; // fixed, including zero, was already separated
     return [terms.map(([k,q])=>`${k}=${qText(qDiv(q,scale))}`).join(';'),scale];
   };
@@ -1521,7 +1532,28 @@ function gramChartEntries(reduced,ids) {
     const [ray,weight]=form(key);
     if(ray===chart.ray)entries.set(key,qDiv(weight,chart.scale));
   }
-  return entries;
+  return {entries,fixed};
+}
+// A known spanning reference makes G[refs,*] injective on actual vectors.
+// Stack its constant and free coefficients in the input affine quotient.
+function gramProjectionKernel(reduced,fixed,refs,ids) {
+  const active=new Set(reduced.columns),coordinates=affineCoordinates(reduced);
+  // An unmentioned entry is an independent variable in this reference row.
+  // Constant projections already have their own placement path. Do not
+  // reinterpret rounded trigonometric constants as exact coordinates of it.
+  const samples=ids.filter(id=>refs.every(r=>active.has(gramKey(r,id))) &&
+    refs.some(r=>!fixed.has(gramKey(r,id))));
+  if(samples.length<2)return [];
+  const equations=[];
+  for(const r of refs) {
+    const byParameter=new Map();
+    for(const id of samples)for(const [parameter,q] of coordinates(gramKey(r,id))) {
+      if(!byParameter.has(parameter))byParameter.set(parameter,[]);
+      byParameter.get(parameter).push([String(id),q]);
+    }
+    for(const terms of byParameter.values())equations.push({terms,value:0});
+  }
+  return affineKernel(affineReduce(equations),samples.map(String));
 }
 function affineDetermines(reduced,{terms,value}) {
   const row=new Map([['',rational(value)]]);
@@ -1540,15 +1572,26 @@ function affineDetermines(reduced,{terms,value}) {
 // unknown dot from the current witness. Each saturation pass increases the
 // exact vector-kernel dimension (at most ids.length), not a convergence loop.
 function gramReduce(equations,ids) {
+  ids=[...ids].sort((a,b)=>a-b);
   const domain=new Set(ids);
   let reduced=affineReduce(equations),kernels=[],kernelRank=0,consequences=[];
+  const close=basis=>{
+    const kernels=basis.rows.slice(0,basis.rank).map(row=>({terms:basis.columns.filter(k=>row.get(k)?.[0]).map(k=>[k,row.get(k)]),value:0}));
+    const consequences=kernels.flatMap(({terms})=>ids.map(id=>({terms:terms.map(([k,q])=>[gramKey(Number(k),id),q]),value:0})));
+    return {kernels,consequences,reduced:affineReduce([...equations,...consequences])};
+  };
   for(;;) {
-    const entries=gramChartEntries(reduced,ids), graph=new Map(ids.filter(id=>entries.has(gramKey(id,id))).map(id=>[id,new Set()]));
+    const {entries,fixed}=gramChartEntries(reduced,ids), graph=new Map(ids.filter(id=>entries.has(gramKey(id,id))).map(id=>[id,new Set()]));
     for(const key of entries.keys()) {
       const [,a,b]=key.split(':').map(Number);
       if(a!==b && graph.has(a) && graph.has(b)) {graph.get(a).add(b);graph.get(b).add(a);}
     }
-    const candidates=[];
+    const candidates=[],references=new Map(),variable=reduced.columns.length>fixed.size;
+    const remember=refs=>{
+      if(variable && refs.every(id=>fixed.has(gramKey(id,id)))) {
+        const sorted=[...refs].sort((a,b)=>a-b);references.set(sorted.join(':'),sorted);
+      }
+    };
     // Canonical zero-RHS rows can expose a PSD face before any radius is fixed.
     // Off-diagonal coefficients are halved because trace(SG) counts them twice.
     // This is a sufficient certificate; PSD combinations of several RREF rows
@@ -1566,7 +1609,10 @@ function gramReduce(equations,ids) {
     }
     const record=bag=>{
       const block=gramBlock(bag.map(a=>bag.map(b=>entries.get(gramKey(a,b)))));
-      if(block)for(const q of block.kernel)candidates.push({terms:bag.map((id,i)=>[String(id),q[i]]),value:0});
+      if(block) {
+        for(const q of block.kernel)candidates.push({terms:bag.map((id,i)=>[String(id),q[i]]),value:0});
+        if(block.rank===3)remember(block.pivots.map(i=>bag[i]));
+      }
       return block;
     };
     // A fixed principal edge is valid in ANY graph. Non-simplicial neighbours
@@ -1603,20 +1649,29 @@ function gramReduce(equations,ids) {
         const refs=[...links].sort((a,b)=>a-b),key=refs.join(':');
         if(frontiers.has(key))continue;frontiers.add(key);
         const samples=[...graph.get(refs[0])].filter(i=>refs.every(r=>graph.get(r).has(i)));
-        if(samples.length<4)continue;
+        if(samples.length<(variable?3:4))continue;
         const cross=affineReduce(refs.map(r=>({terms:samples.map(i=>[String(i),entries.get(gramKey(r,i))]),value:0})));
         if(cross.rank!==3)continue;
-        const pivots=cross.rows.slice(0,3).map(row=>cross.columns.find(k=>row.get(k)?.[0]));
-        for(const free of samples.map(String).filter(k=>!pivots.includes(k)))
-          candidates.push({terms:[[free,1],...pivots.map((k,i)=>[k,qNeg(cross.rows[i].get(free)??rational(0))])],value:0});
+        remember(refs);
+        // Even at scale zero the local kernel holds (the samples vanish).
+        candidates.push(...affineKernel(cross,samples.map(String)));
       }
       if(candidates.length>start)basis=affineReduce([...kernels,...candidates]);
+      const projected=[...references.values()].flatMap(refs=>gramProjectionKernel(reduced,fixed,refs,ids));
+      if(projected.length) {
+        const expanded=affineReduce([...kernels,...candidates,...projected]);
+        if(expanded.rank>basis.rank) {
+          const next=close(expanded);
+          // A finite-coefficient contradiction is not a geometry conflict:
+          // inputs can include rounded trig. Keep the original obligations.
+          if(!affineInconsistent(next.reduced)) {
+            ({reduced,consequences,kernels}=next);kernelRank=expanded.rank;continue;
+          }
+        }
+      }
     }
     if(basis.rank===kernelRank)return {...reduced,consequences,kernels};
-    kernelRank=basis.rank;
-    kernels=basis.rows.slice(0,basis.rank).map(row=>({terms:basis.columns.filter(k=>row.get(k)?.[0]).map(k=>[k,row.get(k)]),value:0}));
-    consequences=kernels.flatMap(({terms})=>ids.map(id=>({terms:terms.map(([k,q])=>[gramKey(Number(k),id),q]),value:0})));
-    reduced=affineReduce([...equations,...consequences]);
+    ({reduced,consequences,kernels}=close(basis));kernelRank=basis.rank;
   }
 }
 // A kernel supported on an explicitly fixed input clique is proved without
@@ -1666,8 +1721,7 @@ function extendAffineBasis(basis, terms) {
   return true;
 }
 function affineNormalForm(equations) {
-  const {rows,columns,rank}=affineReduce(equations);
-  const inconsistent=rows.slice(rank).some(row=>row.get('')[0]!==0n);
+  const reduced=affineReduce(equations),{rows,columns,rank}=reduced,inconsistent=affineInconsistent(reduced);
   return {arithmetic:'rational-finite-coefficients',scope:'affine-row-space-only',rank,inconsistent,
     columns,rows:inconsistent?[{terms:[],value:'1'}]:rows.slice(0,rank).map(row=>({
       terms:columns.filter(k=>row.get(k)?.[0]).map(k=>[k,qText(row.get(k))]),value:qText(row.get(''))}))};

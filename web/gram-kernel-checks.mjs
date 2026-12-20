@@ -434,3 +434,63 @@ test('[Gram zero-energy/round2-drive] signed cross-mother cancellation follows a
   points()[2].forEach((x,k)=>near(x,[2,3,0][k],'linked endpoint'));
   f.reject('E-SOLVE','dim.setDistance',b,c,1);
 });
+
+// Variable readouts, with NO lengths or cross angle for the two output vectors.
+test('[Gram projection] affine probe cancellation determines a free length ratio',()=>{
+  const refs=[1,2,3],ids=[...refs,4,5,6],g=(a,b)=>`g:${Math.min(a,b)}:${Math.max(a,b)}`;
+  const anchors=refs.flatMap((a,i)=>refs.slice(i).map(b=>({terms:[[g(a,b),1]],value:Number(a===b)})));
+  const projections=refs.map(a=>({terms:[[g(a,4),1],[g(a,5),-2]],value:0}));
+  const ratio={terms:[[g(4,4),1],[g(5,5),-4]],value:0}, outside={terms:[[g(4,6),1],[g(5,6),-2]],value:0};
+  const r=gramReduce([...anchors,...projections],ids);
+  assert.ok(affineDetermines(r,ratio));assert.ok(affineDetermines(r,outside));
+  assert.ok(!affineDetermines(r,{terms:[[g(4,4),1]],value:4}),'do not pin a free radius');
+  assert.ok(!affineDetermines(r,{terms:[[g(4,6),1]],value:0}),'do not pin an unrelated arm');
+  const equivalent=projections.map(({terms},i)=>({terms:[...terms,...(projections[i+1]?.terms??[])],value:0}));
+  assert.deepEqual(gramReduce([...equivalent,...anchors.reverse()],[...ids].reverse()).kernels,r.kernels);
+  assert.ok(!affineDetermines(gramReduce([...anchors,...projections.slice(0,2)],ids),outside),'omitting one projection leaves a normal component');
+  const coplanar=anchors.filter(row=>row.terms[0][0]!==g(3,3));
+  coplanar.push({terms:[[g(3,3),1]],value:0});
+  assert.ok(!affineDetermines(gramReduce([...coplanar,...projections],ids),outside),'rank-two references cannot kill a normal component');
+});
+
+test('[Gram projection/native] three variable equal angles canonicalize a proportional pair and undo releases it',()=>{
+  const f=fixture(),l=star(f,[[1,0,0],[0,1,0],[0,0,1],[2/3,4/3,4/3],[1,2,2]],{lengths:false});
+  for(const i of [0,1,2,3,4])f.ok('dim.setLength',l[i],i<3?1:i-1);
+  for(const [a,b] of [[0,1],[1,2],[0,2]])f.ok('rel.perpendicular',l[a],l[b]);
+  const form=()=>f.ok('model.normalForm').affine;
+  const hasRatio=()=>form().rows.some(r=>r.value==='6' && JSON.stringify(r.terms)===JSON.stringify([['g:4:5','1']]));
+  for(const i of [0,1])f.ok('rel.equalAngle',l[i],l[3],l[i],l[4]);
+  assert.equal(hasRatio(),false);
+  f.ok('rel.equalAngle',l[2],l[3],l[2],l[4]);
+  const closed=form(),saved=f.ok('file.save');assert.equal(hasRatio(),true);
+  assert.ok(!JSON.parse(saved).pairs.some(r=>String(r.lines)==='4,5'),'inferred angle must not be saved');
+  f.ok('history.undo');assert.equal(hasRatio(),false);
+  f.ok('history.redo');assert.deepEqual(form(),closed);
+  f.ok('file.open',saved);assert.deepEqual(form(),closed);
+});
+
+test('[Gram projection/cross probes] fixed cross readouts certify rank without any fixed reference angles',()=>{
+  const refs=[1,2,3],probes=[4,5,6],ids=[...refs,...probes,7,8,9],g=(a,b)=>`g:${Math.min(a,b)}:${Math.max(a,b)}`;
+  const equation=(key,value)=>({terms:[[key,1]],value});
+  const eq=[...refs,...probes].map(i=>equation(g(i,i),1));
+  for(const [i,r] of refs.entries()) {
+    probes.forEach((s,j)=>eq.push(equation(g(r,s),i===j ? .5 : 0)));
+    eq.push({terms:[[g(r,7),1],[g(r,8),2]],value:0});
+  }
+  const result=gramReduce(eq,ids);
+  const [relation]=result.kernels;
+  assert.equal(result.kernels.length,1);
+  assert.deepEqual(relation.terms,[['7',[1n,1n]],['8',[2n,1n]]]);
+  assert.ok(affineDetermines(result,{terms:[[g(7,9),1],[g(8,9),2]],value:0}));
+});
+
+test('[Gram projection/finite coefficients] incompatible exact consequences do not replace the original equations',()=>{
+  const refs=[1,2,3],ids=[...refs,4,5],g=(a,b)=>`g:${Math.min(a,b)}:${Math.max(a,b)}`;
+  const fixed=(key,value)=>({terms:[[key,1]],value});
+  const eq=refs.flatMap((a,i)=>refs.slice(i).map(b=>fixed(g(a,b),Number(a===b))));
+  for(const a of refs)eq.push({terms:[[g(a,4),1],[g(a,5),-1]],value:0});
+  eq.push(fixed(g(4,4),1),fixed(g(5,5),1+1e-15));
+  const result=gramReduce(eq,ids);
+  assert.deepEqual(result.kernels,[]);
+  assert.ok(!affineDetermines(result,fixed(g(4,5),1)));
+});
