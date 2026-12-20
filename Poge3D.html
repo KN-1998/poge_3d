@@ -2231,14 +2231,16 @@ function radialParameterSpan(section) {
   const pairs=k=>Array.from({length:k},(_,i)=>Array.from({length:k-i-1},(_,j)=>[i,i+j+1])).flat();
   const minors=pairs(n),slots=[...ids.map((_,i)=>[i,i]),...pairs(ids.length)];
   const keys=slots.map(([a,b])=>gramKey(a+1,b+1));
-  for(const [u,[i,j]] of minors.entries())for(let v=u;v<minors.length;v++) {
+  scan: for(const [u,[i,j]] of minors.entries())for(let v=u;v<minors.length;v++) {
     const [k,l]=minors[v];
     const term=(A,B)=>qAdd(qMul(A[i][k],B[j][l]),qNeg(qMul(A[i][l],B[j][k])));
     extendAffineBasis(basis,slots.map(([a,b],c)=>{
       const A=section[a],B=section[b],q=term(A,B);
       return [keys[c],a===b?q:qAdd(q,term(B,A))];
     }));
-    if(basis.length===slots.length)return [];
+    // A one-dimensional remaining lift allows at most one coefficient ray.
+    // The caller verifies the rank of its image against the entire section.
+    if(basis.length===slots.length-1)break scan;
   }
   const rows=radialHomogeneousRows(basis.map(row=>({terms:[...row],value:rational(0)})),ids.length);
   return affineKernel(affineReduce(rows),ids).map(({terms})=>section[0].map((row,i)=>row.map((_,j)=>
@@ -2353,15 +2355,6 @@ function radialHomogeneousRows(homogeneous,width=Infinity) {
 
 function radialSectionRows(equations) {
   const centre=affineReduce(equations.flatMap(radialGradient)),centred=!affineInconsistent(centre);
-  const read=affineCoordinates(centre),origin=i=>centred?read(i).find(([k])=>!k)?.[1]??rational(0):rational(0);
-  const translated=centred?radialQuadratics(equations,i=>i==='0'?radialFactor(i):[...radialFactor(i),['',origin(i)]]):equations;
-  // Even without a common centre the whole row space can contain a
-  // homogeneous subspace. Eliminate constant and linear columns first.
-  const low=k=>k==='!' || radialLinear(k);
-  const slice=affineReduce(translated.map(({terms,value})=>({terms:[['!',value],...terms],value:0})),
-    (a,b)=>Number(low(b))-Number(low(a)) || a.localeCompare(b));
-  const homogeneous=radialRows(slice).slice(slice.pivots.filter(low).length);
-
   // With no common centre, keep the affine marker when its full section
   // is narrow. A linear row in (h,x) restricts to the same row at h=1.
   if(!centred) {
@@ -2376,6 +2369,14 @@ function radialSectionRows(equations) {
       if(rows.length)return rows;
     }
   }
+  const read=affineCoordinates(centre),origin=i=>centred?read(i).find(([k])=>!k)?.[1]??rational(0):rational(0);
+  const translated=centred?radialQuadratics(equations,i=>i==='0'?radialFactor(i):[...radialFactor(i),['',origin(i)]]):equations;
+  // Even without a common centre the whole row space can contain a
+  // homogeneous subspace. Eliminate constant and linear columns first.
+  const low=k=>k==='!' || radialLinear(k);
+  const slice=affineReduce(translated.map(({terms,value})=>({terms:[['!',value],...terms],value:0})),
+    (a,b)=>Number(low(b))-Number(low(a)) || a.localeCompare(b));
+  const homogeneous=radialRows(slice).slice(slice.pivots.filter(low).length);
   return radialHomogeneousRows(homogeneous).map(({terms})=>({terms,
     value:terms.reduce((v,[i,q])=>qAdd(v,qMul(q,origin(i))),rational(0))}));
 }
