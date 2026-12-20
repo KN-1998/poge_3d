@@ -810,6 +810,45 @@ test('[Gram section/anchor support] a flat component survives a nonflat neighbou
   assert.deepEqual(anchorRows([tied,v,uv,link]),[], 'discarding the outside terms would create a false anchor');
 });
 
+test('[Gram section/flat localization] a dense nonflat section exposes its isolated finite anchor without splitting coordinates',()=>{
+  // In the (t,u,v) chart the quadratic section is t² ⊕ Sym²(u,v).
+  // In the input chart all four slots belong to one support component.
+  const product=(a,b,value)=>{
+    const terms=a.flatMap(([i,p])=>b.map(([j,q])=>[`${Math.min(i,j)}:${Math.max(i,j)}`,p*q]));
+    const constant=terms.find(([k])=>k==='0:0')?.[1]??0;
+    return quadratic(terms.filter(([k])=>k!=='0:0'),value-constant);
+  };
+  const t=[[1,1],[2,1],[4,1],[0,-5]],u=[[1,1],[2,-1]],v=[[3,1],[4,1],[0,-3]];
+  const anchor=product(t,t,0),a=product(u,u,1),b=product(u,v,1),c=product(v,v,1);
+  const verify=new Function(readFileSync(new URL('./engine.js',import.meta.url),'utf8')+`
+    return (rows,expected,count=4)=>{
+      const eq=affineReduce(rows,(a,b)=>Number(radialLinear(a))-Number(radialLinear(b))||a.localeCompare(b));
+      const combine=terms=>{
+        const m=new Map();for(const [k,q] of terms)m.set(k,qAdd(m.get(k)??rational(0),q));
+        return [...m].filter(([,q])=>q[0]);
+      };
+      const ids=Array.from({length:count},(_,i)=>String(i+1));
+      const section=radialRows(eq),algebra=radialAnchorAlgebra(section,ids,combine);
+      if(!algebra)return null;
+      const reads=radialAnchorModule(section,['0',...ids],combine,[],algebra),reduced=affineReduce(reads);
+      return {dim:algebra.names.length,consistent:!affineInconsistent(reduced),
+        equivalent:JSON.stringify(affineNormalForm(reads))===JSON.stringify(affineNormalForm(expected))};
+    };`)();
+  const expected=[{terms:[['1',1],['2',1],['4',1]],value:5}];
+  const target=product(t,t,4); // (t-5)²=4 permits t=3 and t=7.
+  const tied={terms:[...a.terms,...anchor.terms],value:rational(-24)};
+  assert.deepEqual(verify([anchor,a,b,c],expected),{dim:1,consistent:true,equivalent:true});
+  assert.deepEqual(verify([c,b,tied,a],expected),{dim:1,consistent:true,equivalent:true});
+  assert.deepEqual(verify([target,a,b,c],[]),{dim:1,consistent:true,equivalent:true});
+  assert.equal(verify([a,b,c],[]),null,'a continuum need not expose any flat support');
+  const dense=[[1,1],[2,1],[5,1],[0,-3]],other=[[1,1],[2,-1],[5,1],[0,-1]];
+  const left=[[2,1],[3,1],[0,-1]],right=[[4,1],[5,1],[0,-1]];
+  const rows=[product(dense,dense,0),product(other,other,0),
+    product(left,left,1),product(left,right,1),product(right,right,1)];
+  const expectedBoth=[{terms:[['1',1],['5',1]],value:2},{terms:[['2',1]],value:1}];
+  assert.deepEqual(verify(rows.reverse(),expectedBoth,5),{dim:2,consistent:true,equivalent:true});
+});
+
 test('[Gram section/conditional products] lift a conditional vector equality before projecting the anchor',()=>{
   // x=2 would force y=2 and z=3. The lifted products force yz=6 in that
   // component only. The x=1 component leaves y,z,d open on y*z=7, y*d=1.

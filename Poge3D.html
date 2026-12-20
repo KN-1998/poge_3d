@@ -2491,6 +2491,69 @@ function radialObservedBasis(ids,names,combine,action,product,basis,guards) {
   kill(discard.map(r=>[...r]));
 }
 
+// A linear row on the lift restricts, rather than projects, its span.
+function radialRestrictLift(lift,relations,combine) {
+  const indices=lift.map((_,i)=>String(i));
+  const kernel=affineKernel(affineReduce(relations),indices);
+  if(kernel.length===lift.length)return lift;
+  return kernel.map(({terms})=>new Map(combine(terms.flatMap(([i,q])=>
+    [...lift[Number(i)]].map(([k,p])=>[k,qMul(rational(p),rational(q))])))));
+}
+
+// Localize a nonflat quadratic lift where its readable multipliers make
+// every product readable. The stable image is for a linear operator, not
+// a search of anchors or a larger moment matrix.
+function radialFlatLift(keys,lift,entries,coefficient,frame,forms,read,combine) {
+  const zero=rational(0),scale=(u,q)=>u.map(([i,p])=>[i,qMul(p,q)]);
+  const names=[...forms.keys()],inside=i=>forms.has(i),n=names.length;
+  const apply=(columns,u)=>combine(u.flatMap(([i,q])=>scale(columns.get(i),q)));
+  const dot=(u,v)=>u.reduce((s,[i,q])=>qAdd(s,qMul(q,v.get(i)??zero)),zero);
+  const key=(i,j)=>gramKey(Number(i)+1,Number(j)+1);
+  const products=new Map(names.map(i=>[i,new Map(names.map(j=>[j,read(combine(
+    forms.get(i).flatMap(([a,p])=>forms.get(j).flatMap(([b,q])=>scale(entries(key(a,b)),qMul(p,q))))))]))]));
+  const obstructions=[];
+  for(const j of names) {
+    const rows=new Map();
+    for(const i of names)for(const [k,q] of products.get(j).get(i))if(!inside(k)) {
+      if(!rows.has(k))rows.set(k,[]);
+      rows.get(k).push([i,q]);
+    }
+    for(const row of rows.values())extendAffineBasis(obstructions,row);
+    if(n>1 && obstructions.length>=n-1)return;
+  }
+  const linear=obstructions.map(row=>({terms:[...row],value:0}));
+  const chart=new Map(names.map(j=>[j,new Map(names.map(i=>[i,products.get(j).get(i).filter(([k])=>inside(k))]))]));
+  const bilinear=(u,v)=>combine(u.flatMap(([i,q])=>scale(apply(chart.get(i),v),q)));
+  // S = {s : sU ⊂ U}; require sU ⊂ S so s can also clear a product.
+  const good=affineKernel(affineReduce([...linear,...linear.flatMap(({terms})=>names.map(j=>({
+    terms:names.map(i=>[i,dot(terms,new Map(chart.get(j).get(i)))]),value:0
+  })))]),names);
+  if(!good.length)return;
+  const operators=good.map(({terms})=>{
+    const u=terms.map(([i,q])=>[i,rational(q)]),C=new Map(names.map(j=>[j,apply(chart.get(j),u)]));
+    return new Map(names.map(j=>[j,apply(C,C.get(j))]));
+  });
+  const T=names.map(j=>new Map(combine(operators.flatMap(C=>C.get(j)))));
+  const dual=u=>names.map((i,j)=>[i,dot(u,T[j])]);
+  let stable=affineReduce(names.map(i=>({terms:dual([[i,rational(1)]]),value:0})));
+  while(stable.rank) {
+    const next=affineReduce(radialRows(stable).map(({terms})=>({terms:dual(terms),value:0})));
+    if(next.rank===stable.rank)break;
+    stable=next;
+  }
+  if(!stable.rank)return;
+  const demand=i=>'!'+i;
+  const recover=affineReduce(radialRows(stable).map(({terms})=>({terms:[...dual(terms),
+    ...terms.map(([i,q])=>[demand(i),qNeg(q)])],value:0})),(i,j)=>Number(inside(j))-Number(inside(i))||i.localeCompare(j));
+  const rhs=recover.rows.slice(0,recover.rank).map(row=>[...row].filter(([i])=>i.startsWith('!')).map(([i,q])=>[i.slice(1),qNeg(q)]));
+  const columns=coefficient.map(read),relations=keys.map(k=>{
+    const [i,j]=k.slice(2).split(':').map(l=>Number(l)-1);
+    const weighted=new Map(combine(operators.flatMap(C=>bilinear(apply(C,columns[i]),columns[j]))));
+    return {terms:[...entries(k),...recover.pivots.flatMap((p,l)=>scale(frame.get(p),qNeg(dot(rhs[l],weighted))))],value:0};
+  });
+  return radialRestrictLift(lift,relations,combine);
+}
+
 // The trace-one slice of the rectangular rank-one lift. Contract by the
 // trace functional; if this loses no lift coordinate, it gives a product
 // table on the readouts of the entire section, not a list of anchor roots.
@@ -2504,20 +2567,45 @@ function radialAnchorAlgebra(input,ids,combine) {
   const sum=(u,v)=>combine([...u,...v]),scale=(u,q)=>u.map(([k,p])=>[k,qMul(p,q)]);
   const gram=(i,j)=>gramKey(i+1,j+1),equal=(u,v)=>!sum(u,scale(v,qNeg(one))).length;
   const {basis,keys}=radialCompound(section,false);
-  const lift=affineKernel(affineReduce(basis.map(row=>({terms:[...row],value:0}))),keys)
+  let lift=affineKernel(affineReduce(basis.map(row=>({terms:[...row],value:0}))),keys)
     .map(({terms})=>new Map(terms));
   const entries=key=>lift.flatMap((row,j)=>row.has(key)?[[String(j),rational(row.get(key))]]:[]);
   const traces=section.map(M=>M.reduce((z,row,i)=>qAdd(z,row[i]),zero));
-  const contraction=section.map((_,i)=>combine(traces.flatMap((q,j)=>scale(entries(gram(i,j)),q))));
-  const trace=combine(contraction.flatMap((u,i)=>scale(u,traces[i])));
-  if(!trace.length)return;
-  const frame=[new Map(trace)],chosen=[];
-  for(const [i,u] of contraction.entries())if(extendAffineBasis(frame,u))chosen.push(i);
-  if(frame.length!==lift.length)return;
-  const raw=['0',...chosen.map((_,i)=>String(i+1))];
-  const chart=affineCoordinates(affineReduce([trace,...chosen.map(i=>contraction[i])].map((u,i)=>
-    ({terms:[...u,['@'+raw[i],qNeg(one)]],value:0}))));
-  const convert=u=>combine(u.flatMap(([k,q])=>scale(chart(k),q))).map(([k,q])=>[k.slice(1),q]);
+  const liftChart=()=>{
+    const contraction=section.map((_,i)=>combine(traces.flatMap((q,j)=>scale(entries(gram(i,j)),q))));
+    const trace=combine(contraction.flatMap((u,i)=>scale(u,traces[i])));
+    if(!trace.length)return;
+    const span=[new Map(trace)],chosen=[];
+    for(const [i,u] of contraction.entries())if(extendAffineBasis(span,u))chosen.push(i);
+    const raw=['0',...chosen.map((_,i)=>String(i+1))];
+    const frame=new Map([trace,...chosen.map(i=>contraction[i])].map((u,i)=>['@'+raw[i],u]));
+    const chart=affineCoordinates(affineReduce([...frame].map(([k,u])=>
+      ({terms:[...u,[k,qNeg(one)]],value:0}))));
+    const read=u=>combine(u.flatMap(([k,q])=>scale(chart(k),q)));
+    return {contraction,chosen,raw,frame,read};
+  };
+  let chart=liftChart();
+  // If c·p=0 at unit trace, the whole moment column C p vanishes.
+  // This also makes products of contracted readouts independent of their representatives.
+  const labels=section.map((_,i)=>String(i));
+  while(chart && chart.raw.length<labels.length) {
+    const columns=chart.contraction.map(u=>new Map(u));
+    const linear=affineKernel(matrixRows(lift.map((_,j)=>columns.map(u=>u.get(String(j))??zero)),labels),labels);
+    const lifted=linear.flatMap(({terms})=>labels.map(i=>({terms:terms.flatMap(([j,q])=>
+      scale(entries(gram(Number(i),Number(j))),rational(q))),value:0})));
+    const next=radialRestrictLift(lift,lifted,combine);
+    if(next===lift)break;
+    lift=next;chart=liftChart();
+  }
+  if(chart && chart.raw.length!==lift.length) {
+    const forms=new Map([traces.map((q,i)=>[String(i),q]),...chart.chosen.map(i=>[[String(i),one]])]
+      .map((u,i)=>['@'+i,u]));
+    lift=radialFlatLift(keys,lift,entries,chart.contraction,chart.frame,forms,chart.read,combine)??[];
+    chart=liftChart();
+  }
+  if(!chart || chart.raw.length!==lift.length)return;
+  const {chosen,raw,contraction}=chart;
+  const convert=u=>chart.read(u).map(([k,q])=>[k.slice(1),q]);
   const coeff=contraction.map(convert);
   const table=new Map(chosen.flatMap((i,a)=>chosen.slice(a).map((j,r)=>[gram(a,r+a),convert(entries(gram(i,j)))])));
   const product=(i,j)=>i==='0'||j==='0'?[[i==='0'?j:i,one]]:table.get(gram(Number(i)-1,Number(j)-1));
