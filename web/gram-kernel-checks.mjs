@@ -1439,3 +1439,14 @@ test('[Gram section/module] an undetermined cosine forces a radial relation acro
   // The perturbation admits a third positive direction (1,1,9/8) at 3/8.
   assert.deepEqual(run(.125),[]);
 });
+
+test('[Gram section/saturation] unequal transport on two hidden radial stars forces both angular readings to vanish',()=>{
+  const run=new Function(readFileSync(new URL('./engine.js',import.meta.url),'utf8')+`
+    ;return (scale,mix)=>{
+      const u=[['!d/g:1:1',1],['!c/g:1:2',-1]],v=[['!d/g:1:2',1],['!c/g:2:2',-scale]];
+      return radialMixedSlices((mix?[u.concat(v),u.concat(v,v)]:[u,v]).map(terms=>({terms,value:0}))).angles.pivots;
+    }`)();
+  for(const mix of [false,true]) {
+    assert.deepEqual(run(2,mix),['!c/','!d/']);assert.deepEqual(run(1,mix),[]);
+  }
+});

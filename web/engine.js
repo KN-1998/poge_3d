@@ -3060,10 +3060,39 @@ function radialMixedActions(family,transpose) {
     columns[j][i].filter(([k])=>tag(k)).map(([k,q])=>[k.slice(1),qMul(p,q)])))]))]));
   return radialModuleRelations(ids,action).map(r=>decode([...r]));
 }
+// Saturate by positive radii without raising degree. A row divisible by x
+// can use only pivots divisible by x; each pivot occurs in at most two stars.
+function radialMixedChart(mixed) {
+  let chart=affineReduce(mixed);
+  while(!affineInconsistent(chart)) {
+    const stars=new Map(),rows=radialRows(chart);
+    const ends=k=>radialEnds(k.slice(k.indexOf('/')+1)).filter(i=>i && i!=='0');
+    for(const [j,k] of chart.pivots.entries())for(const x of new Set(ends(k))) {
+      if(!stars.has(x))stars.set(x,[]);
+      stars.get(x).push([String(j),rows[j]]);
+    }
+    const added=[];
+    for(const [x,star] of stars) {
+      const kernel=radialPullback(star.map(([j,{terms,value}])=>[j,[...terms.filter(([k])=>!ends(k).includes(x)),['',value]]]));
+      for(const u of kernel) {
+        const row=radialSum(u.flatMap(([j,p])=>rows[j].terms.map(([k,q])=>[k,qMul(p,q)])));
+        added.push(radialDehomogenize(row.map(([k,q])=>{
+          const ids=ends(k);ids.splice(ids.indexOf(x),1);
+          return [k.slice(0,k.indexOf('/')+1)+(ids.length?gramKey(0,ids[0]):''),q];
+        }),''));
+      }
+    }
+    if(!added.length)break;
+    const next=affineReduce([...rows,...added]);
+    if(next.rank===chart.rank)return next;
+    chart=next;
+  }
+  return chart;
+}
 // Intersect the same quotient with each positive monomial times the
 // angular space, and with the radial space times the angular unit.
 function radialMixedSlices(mixed) {
-  const chart=affineReduce(mixed);if(affineInconsistent(chart))return;
+  const chart=radialMixedChart(mixed);if(affineInconsistent(chart))return;
   const read=affineCoordinates(chart),signatures=new Map();
   // Flatten the whole relation space along each radial coordinate. Equal
   // oriented rays act as one positive sum, never as a signed difference.
@@ -3078,6 +3107,7 @@ function radialMixedSlices(mixed) {
   const slice=images=>radialPullback(images).map(u=>radialDehomogenize(u,'#'));
   const rows=[];
   for(const fibre of radialOrientedRays(signatures)) {
+    if(fibre.length===1 && fibre[0][0])continue; // Already divided down to the unit.
     const labels=new Set(signatures.get(fibre[0][0]).map(([k])=>k.slice(k.indexOf(':')+1)));
     rows.push(...slice([...labels].map(a=>[a||'#',radialSum(fibre.flatMap(([m,c])=>
       read(a+m).map(([k,q])=>[k,qMul(q,c)])))])));
