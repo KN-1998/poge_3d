@@ -2493,7 +2493,7 @@ function radialGuards(ids,extra) {
 
 // The action is finite even when the readout module has open fibres.
 // Remove nilpotent action, then discard characters blind to a guard.
-function radialObservedBasis(ids,names,combine,action,product,basis,guards) {
+function radialObservedBasis(ids,names,combine,action,product,basis,guards,regular=false) {
   const zero=rational(0),one=rational(1);
   const quotient=()=>affineReduce(basis.map(r=>({terms:[...r],value:0})));
   const reducing=form=>{
@@ -2501,9 +2501,18 @@ function radialObservedBasis(ids,names,combine,action,product,basis,guards) {
     return u=>combine(u.flatMap(([i,q])=>read(i).map(([j,p])=>[j,qMul(q,p)])));
   };
   const form=quotient(),reduce=reducing(form),free=ids.filter(i=>!form.pivots.includes(i));
-  const trace=new Map(names.map(k=>[k,free.reduce((s,j)=>
+  let trace=new Map(names.map(k=>[k,free.reduce((s,j)=>
     qAdd(s,reduce(action(k,[[j,one]])).find(([l])=>l===j)?.[1]??zero),zero)]));
-  const H=matrixRows(names.map(k=>names.map(l=>product(k,l).reduce((s,[i,q])=>qAdd(s,qMul(q,trace.get(i))),zero))),names);
+  const pair=(k,l)=>product(k,l).reduce((s,[i,q])=>qAdd(s,qMul(q,trace.get(i))),zero);
+  // In the regular representation the guards are algebra elements.
+  // Contract them into the trace instead of building their action kernels.
+  if(regular)for(const u of guards)trace=new Map(ids.map(j=>[j,
+    u.reduce((s,[i,q])=>qAdd(s,qMul(q,pair(i,j))),zero)]));
+  const H=matrixRows(names.map(k=>names.map(l=>pair(k,l))),names);
+  if(regular) {
+    for(const {terms} of affineKernel(H,ids))extendAffineBasis(basis,terms.map(([i,q])=>[i,rational(q)]));
+    return;
+  }
   const kill=kernel=>{for(const terms of kernel) {
     const scalars=terms.map(([k,q])=>[k,rational(q)]);
     for(const i of ids)extendAffineBasis(basis,combine(scalars.flatMap(([k,q])=>action(k,[[i,q]]))));
@@ -2637,10 +2646,36 @@ function radialReadableCore(free,columns,combine) {
     [ids[i],terms.map(([k,q])=>[k,rational(q)])]))};
 }
 
-// The commuting action on the readable core is a finite representation.
-// Form its operator algebra by rank, using the cyclic unit when available.
-function radialOperatorSpan({ids,action,cyclic},Q,combine) {
-  const zero=rational(0),one=rational(1),unit=k=>[[k,one]],generators=[...action.keys()];
+// The first Hankel dependence is the square-free spectral polynomial.
+// Shifting moments by one excludes zero for a strictly nonzero factor.
+function radialSpectralRows(ids,C,apply,guard,add) {
+  const n=ids.length,zero=rational(0),one=rational(1),unit=k=>[[k,one]];
+  const moments=Array(2*n+1).fill(zero);
+  for(const i of ids) {
+    let u=unit(i);
+    for(let j=0;j<moments.length && u.length;j++) {
+      const q=u.find(([k])=>k===i)?.[1];if(q)moments[j]=qAdd(moments[j],q);
+      if(j+1<moments.length)u=apply(C,u);
+    }
+  }
+  const keys=Array.from({length:n+1},(_,i)=>String(i));
+  const H=affineReduce(ids.map((_,i)=>({terms:keys.map((k,j)=>[k,moments[i+j+Number(guard)]]),value:0})),
+    (i,j)=>Number(i)-Number(j));
+  if(H.rank===n)return; // n simple admissible roots, already semisimple
+  const poly=new Map(affineKernel(H,keys)[0].terms);
+  for(const i of ids) {
+    let u=unit(i);
+    for(let j=H.rank-1;j>=0;j--) {
+      const q=poly.get(String(j));u=apply(C,u);
+      if(q)u=radialSum([...u,[i,q]]);
+    }
+    add(u);
+  }
+}
+// Quotient by the defining identities and by the radical of each generator.
+// Commuting semisimple generators need no mixed trace table.
+function radialOperatorSpan({ids,action,cyclic,cycles=[],guarded=false},Q,combine) {
+  const one=rational(1),unit=k=>[[k,one]],generators=[...action.keys()];
   const scale=(u,q)=>u.map(([k,p])=>[k,qMul(p,q)]);
   const difference=(u,v)=>combine([...u,...scale(v,qNeg(one))]);
   const linear=(C,v)=>combine(v.flatMap(([k,q])=>scale(C.get(k),q)));
@@ -2648,6 +2683,10 @@ function radialOperatorSpan({ids,action,cyclic},Q,combine) {
   const evaluate=(u,v)=>combine(u.flatMap(([k,q])=>scale(apply(k,v),q)));
   const relations=[],close=radialActionClosure(relations,generators,apply,combine,ids.length);
   close.commute((j,k)=>apply(j,unit(k)),ids);
+  for(const [a,b] of cycles)for(const k of ids) {
+    const run=path=>path.reduce((u,g)=>apply(g,u),unit(k));
+    close.add(difference(run(a),run(b)));
+  }
   // On each true coefficient direction Q[Q|lambda]=[Q|lambda]. Kill precisely
   // the images of these residuals, not the whole algebra if a factor fails.
   for(const [i,row] of Q.entries())for(const [j,u] of row.entries()) {
@@ -2655,7 +2694,12 @@ function radialOperatorSpan({ids,action,cyclic},Q,combine) {
     if(!u.length && !products.length)continue;
     for(const k of ids)close.add(difference(combine(products.flatMap(([a,b])=>evaluate(a,evaluate(b,unit(k))))),evaluate(u,unit(k))));
   }
+  for(const C of action.values()) {
+    if(relations.length===ids.length)break;
+    radialSpectralRows(ids,C,linear,guarded,close.add);
+  }
   close.finish();
+  if(!Q.length)return {relations};
   const form=affineReduce(relations.map(r=>({terms:[...r],value:0})),
     (i,j)=>Number(i==='0')-Number(j==='0')||i.localeCompare(j));
   const read=affineCoordinates(form),reduce=u=>combine(u.flatMap(([k,q])=>scale(read(k),q)));
@@ -2672,26 +2716,26 @@ function radialOperatorSpan({ids,action,cyclic},Q,combine) {
     if(extendAffineBasis(basis,u))words.push({u,g,i});
   }
   const names=words.map((_,i)=>String(i));
-  return {relations,names,words,step,identity,generators,linear,unit,scale};
+  return {names,words,step,identity,generators,linear,unit,scale};
 }
-function radialModuleRelations(ids,action) {
-  const {relations,names,words,scale}=radialOperatorSpan({ids,action},[],radialSum);
-  if(!words)return relations;
-  const zero=rational(0);
-  // Full operator columns are available. Trace(AB) needs neither a
-  // multiplication table nor roots of the simultaneous spectrum.
-  const transposed=words.map(({u})=>new Map(u.map(([k,p])=>[k.split('/').reverse().join('/'),p])));
-  const trace=matrixRows(words.map(({u})=>transposed.map(v=>u.reduce((s,[k,p])=>
-    v.has(k)?qAdd(s,qMul(p,v.get(k))):s,zero))),names);
-  for(const {terms} of affineKernel(trace,names)) {
-    const columns=new Map();
-    for(const [jk,q] of radialSum(terms.flatMap(([i,p])=>scale(words[i].u,rational(p))))) {
-      const [j,k]=jk.split('/');if(!columns.has(j))columns.set(j,[]);
-      columns.get(j).push([k,q]);
+// Pad to degree two. The incidence kernel gives all log-linear cycles;
+// a basic dependence of an unsigned graph has coefficients 1 or 2.
+function radialFactorCycles(factors) {
+  const ends=factors.map(m=>!m?['0','0']:/^g:\d+:\d+$/.test(m)?radialEnds(m):['0',':'+m]);
+  const kernel=radialPullback(ends.map((pair,i)=>['m'+i,pair.map(k=>[k,rational(1)])]));
+  return kernel.map(u=>{
+    const paths=[[],[]],d=u.some(([,q])=>q[1]===2n)?2n:1n;
+    for(const [g,[n,b]] of u) {
+      const count=(n<0n?-n:n)*d;
+      assert(count%b===0n,'E-INTERNAL',{reason:'incidence-cycle'});
+      for(let j=0n;j<count;j+=b)paths[Number(n<0n)].push(g);
     }
-    for(const u of columns.values())extendAffineBasis(relations,u);
-  }
-  return relations;
+    return paths;
+  });
+}
+function radialModuleRelations(ids,action,factors) {
+  const cycles=factors?radialFactorCycles(factors):[];
+  return radialOperatorSpan({ids,action,cycles,guarded:!!factors},[],radialSum).relations;
 }
 function radialReadoutAlgebra(module,Q,combine) {
   const {names,words,step,identity,generators,linear,unit,scale}=radialOperatorSpan(module,Q,combine);
@@ -2708,14 +2752,8 @@ function radialReadoutAlgebra(module,Q,combine) {
   }));
   const product=(i,j)=>table.get(j)[Number(i)];
   const multiply=(u,v)=>combine(u.flatMap(([i,q])=>v.flatMap(([j,p])=>scale(product(i,j),qMul(q,p)))));
-  const radical=[];
-  radialObservedBasis(names,names,combine,(i,u)=>multiply(unit(i),u),product,radical,[]);
-  const quotient=affineReduce(radical.map(r=>({terms:[...r],value:0})),
-    (i,j)=>Number(i==='0')-Number(j==='0')||i.localeCompare(j));
-  const quotientRead=affineCoordinates(quotient),clean=u=>combine(u.flatMap(([k,q])=>scale(quotientRead(k),q)));
   const coords=new Map([['0',unit('0')],...generators.map(g=>[g,express(step(g,identity))])]);
-  return {names:names.filter(i=>!quotient.pivots.includes(i)),times:(u,v)=>clean(multiply(u,v)),
-    form:u=>clean(linear(coords,u))};
+  return {names,times:multiply,form:u=>linear(coords,u)};
 }
 
 // The trace-one slice of the rectangular rank-one lift.
@@ -2914,7 +2952,7 @@ function radialFiniteRows(reduced,positive) {
   const slots=[...new Set(reduced.columns
     .flatMap(k=>k.slice(2).split(':')))].filter(k=>k!=='0').sort();
   if(!slots.length)return [];
-  const ids=['0',...slots],zero=rational(0),one=rational(1),readout=affineCoordinates(reduced);
+  const ids=['0',...slots],one=rational(1),readout=affineCoordinates(reduced);
   const combine=radialSum;
   const complete=reduced.rank===slots.length*(slots.length+1)/2;
   // A global multiplier needs one independent leading row per readout.
@@ -2935,19 +2973,8 @@ function radialFiniteRows(reduced,positive) {
   close.commute(product);
   close.finish();
   if(basis.length===ids.length)return [{terms:[],value:1}];
-  const quotient=matrixRows(basis.map(row=>ids.map(i=>row.get(i)??zero)),ids);
-  const read=affineCoordinates(quotient),free=ids.filter(i=>!quotient.pivots.includes(i));
-  const reduce=u=>combine(u.flatMap(([i,q])=>read(i).map(([k,p])=>[k,qMul(p,q)])));
-  const trace=i=>free.reduce((s,j)=>qAdd(s,reduce(product(i,j)).find(([k])=>k===j)?.[1]??zero),zero);
-  let weight=new Map(ids.map(i=>[i,trace(i)]));
-  const pair=(i,j)=>product(i,j).reduce((s,[k,q])=>qAdd(s,qMul(q,weight.get(k))),zero);
-  for(const i of slots)weight=new Map(ids.map(j=>[j,pair(i,j)]));
-  // A removed radius is still nonzero when its affine readout stays here.
-  for(const factor of positive)if(factor.some(([i])=>i) && factor.every(([i])=>!i || slots.includes(i)))
-    weight=new Map(ids.map(j=>[j,factor.reduce((s,[i,q])=>qAdd(s,qMul(q,pair(i||'0',j))),zero)]));
-  const form=matrixRows(ids.map(i=>ids.map(j=>pair(i,j))),ids);
-  return affineKernel(form,ids).map(({terms})=>({terms:terms.filter(([i])=>i!=='0'),
-    value:qNeg(rational(terms.find(([i])=>i==='0')?.[1]??0))}));
+  radialObservedBasis(ids,ids,combine,times,product,basis,radialGuards(ids,positive),true);
+  return basis.map(row=>radialDehomogenize([...row],'0'));
 }
 
 // Split only common factors of the supplied bases. Each split lowers their
@@ -3464,44 +3491,60 @@ function radialPencilRows(family) {
 // Pull back all p with Q(p D) inside Q(h D). Normalize a radial scalar
 // by the positive sum, or an angular scalar by the angular unit.
 function radialMixedActions(family,transpose) {
-  const support=new Map(),factors=new Set();
-  for(const u of family)for(const [k] of u) {
+  const labels=new Set(),count=new Map(),one=rational(1),tag=k=>k.startsWith('@');
+  const split=k=>{
     const i=k.indexOf('/')+1,a=k.slice(0,i),m=k.slice(i);
-    const [label,p]=transpose?[m,a]:[a,m];
-    if(!support.has(label))support.set(label,new Set());
-    support.get(label).add(p);factors.add(p);
+    return transpose?[m,a]:[a,m];
+  };
+  for(const u of family)for(const [k] of u) {
+    const [a,m]=split(k);labels.add(a);count.set(m,(count.get(m)??0)+1);
   }
-  if(factors.size<2 || transpose && !factors.has(''))return [];
-  // Modulo h, a nonzero coordinate of a common domain needs every
-  // factor direction. Discard sparse coordinates before forming products.
-  const global=support.size<=family.length;
-  const target=[...support.keys()].filter(k=>global || support.get(k).size>=factors.size-1);
-  if(!target.length)return [];
-  const ids=target.map((_,i)=>String(i)),one=rational(1),tag=k=>k.startsWith('@');
+  if(count.size<2 || transpose && !count.has(''))return [];
+  // Eliminate the least frequent factor against h. Its expansion adds
+  // at most one input's worth of terms, not a dense tensor rectangle.
+  const omit=transpose?'':[...count.keys()].reduce((a,b)=>count.get(a)<=count.get(b)?a:b);
+  count.delete(omit);
+  const factors=[...count.keys()],target=[...labels],index=new Map(target.map((a,i)=>[a,String(i)]));
   const key=(m,i)=>(transpose?m+target[i]:target[i]+m)||'#';
-  const rows=family.map(u=>({terms:u.map(([k,q])=>[k||'#',q]),value:0}));
-  const anchor=transpose?['']:[...factors];
-  for(const i of ids)rows.push({terms:[...anchor.map(m=>[key(m,i),one]),['@'+i,qNeg(one)]],value:0});
-  const form=affineReduce(rows,(i,j)=>Number(tag(i))-Number(tag(j))||i.localeCompare(j));
+  const form=affineReduce(family.map(u=>({value:0,terms:u.flatMap(([k,q])=>{
+    const [a,m]=split(k),i=index.get(a);
+    if(m!==omit)return [[k||'#',q]];
+    return [['@'+i,q],...(transpose?[]:factors.map(p=>[key(p,i),qNeg(q)]))];
+  })})),(i,j)=>Number(tag(i))-Number(tag(j))||i.localeCompare(j));
   const decode=u=>radialDehomogenize(u.map(([k,q])=>[target[k]||'#',q]),'#');
   const lost=radialRows(form).slice(form.pivots.filter(k=>!tag(k)).length);
   if(lost.length)return lost.map(r=>decode(r.terms.map(([k,q])=>[k.slice(1),q])));
-  const read=affineCoordinates(form),columns=[...factors].filter(m=>m!==anchor[0]).map(m=>ids.map(i=>read(key(m,i))));
-  // Omit one coordinate modulo h: the identity action adds no restriction.
-  const kernel=global?radialPullback(columns.map((col,j)=>[String(j),col.flatMap((u,i)=>
-    u.filter(([k])=>!tag(k)).map(([k,q])=>[i+':'+k,q]))])):[];
-  const result=[];
-  if(kernel.length) {
+  // A missing cell forces either its multiplier or its reading to vanish
+  // in a complete strip. Only construct the two supported strips.
+  const width=new Map(),height=new Map(),read=affineCoordinates(form);
+  for(const k of form.columns)if(!tag(k)) {
+    const [a,m]=split(k==='#'?'':k);width.set(a,(width.get(a)??0)+1);height.set(m,(height.get(m)??0)+1);
+  }
+  const full=factors.filter(m=>height.get(m)===labels.size),ids=[...index.values()];
+  if(full.length && labels.size<=family.length && family.length<ids.length*factors.length) {
+    const columns=full.map(m=>ids.map(i=>read(key(m,i))));
+    const kernel=radialPullback(columns.map((col,j)=>[String(j),col.flatMap((u,i)=>
+      u.filter(([k])=>!tag(k)).map(([k,q])=>[i+':'+k,q]))]));
     const action=new Map(kernel.map((u,t)=>['m'+t,new Map(ids.map(i=>[i,radialSum(u.flatMap(([j,p])=>
       columns[j][i].filter(([k])=>tag(k)).map(([k,q])=>[k.slice(1),qMul(p,q)])))]))]));
-    result.push(...radialModuleRelations(ids,action).map(r=>decode([...r])));
+    if(action.size) {
+      const rows=radialModuleRelations(ids,action);
+      if(rows.length)return rows.map(r=>decode([...r]));
+    }
   }
-  if(result.length || kernel.length===columns.length)return result;
-  const partial=new Map(columns.map((col,j)=>['m'+j,new Map(ids.map(i=>[i,
-    col[i].map(([k,q])=>[tag(k)?k.slice(1):'!'+k,q])]))]));
-  const core=radialReadableCore(ids,partial,radialSum);
-  return core?radialModuleRelations(core.ids,core.action).map(r=>decode(radialSum([...r].flatMap(([i,p])=>
-    core.lift.get(i).map(([k,q])=>[k,qMul(p,q)]))))):[];
+  const free=ids.filter(i=>width.get(target[i])===factors.length);
+  if(!free.length)return [];
+  const partial=new Map(factors.map((m,j)=>['m'+j,new Map(free.map(i=>[i,
+    read(key(m,i)).map(([k,q])=>[tag(k)?k.slice(1):'!'+k,q])]))]));
+  const core=radialReadableCore(free,partial,radialSum);
+  if(!core)return [];
+  if(!transpose) {
+    core.action.set('m'+factors.length,new Map(core.ids.map(i=>[i,radialSum([[i,one],
+      ...[...core.action.values()].flatMap(C=>C.get(i).map(([k,q])=>[k,qNeg(q)]))])])));
+    factors.push(omit);
+  }
+  return radialModuleRelations(core.ids,core.action,transpose?null:factors).map(r=>decode(radialSum([...r].flatMap(([i,p])=>
+    core.lift.get(i).map(([k,q])=>[k,qMul(p,q)])))));
 }
 // Saturate by positive radii without raising degree. A row divisible by x
 // can use only pivots divisible by x; each pivot occurs in at most two stars.

@@ -1466,3 +1466,45 @@ test('[Gram section/module] the invariant reading is a combination, not a pivot 
     assert.deepEqual(run(0,mix),[1,true]);assert.deepEqual(run(1,mix),[0,false]);
   }
 });
+
+test('[Gram section/module] normalized actions inherit the exponent kernel, including two odd cycles joined by a bridge',()=>{
+  const run=new Function(readFileSync(new URL('./engine.js',import.meta.url),'utf8')+`
+    return (factors,values,flip)=>{
+      const rows=[];
+      for(let j=1;j<factors.length;j++)for(const sign of [1,-1]) {
+        const v=sign===1?values[j]:1;
+        rows.push({value:0,terms:[['!c/'+factors[j],1],['!d/'+factors[j],sign],
+          ['!c/'+factors[0],-v],['!d/'+factors[0],-sign*v]]});
+      }
+      const {angles}=radialMixedSlices(flip?rows.reverse():rows);
+      return [angles.rank,affineDetermines(angles,{terms:[['!c/',1],['!d/',1]],value:0})];
+    }`)();
+  for(const flip of [false,true]) {
+    const ring=['g:1:2','g:2:3','g:3:4','g:1:4'];
+    assert.deepEqual(run(ring,[1,2,3,1.5],flip),[0,false]);
+    assert.deepEqual(run(ring,[1,2,3,1],flip),[1,true]);
+    const bridge=['g:1:1','g:1:2','g:2:2'];
+    assert.deepEqual(run(bridge,[1,2,4],flip),[0,false]);
+    assert.deepEqual(run(bridge,[1,2,3],flip),[1,true]);
+    assert.deepEqual(run(['x','y'],[1,0],flip),[1,true]);
+  }
+});
+
+test('[Gram section/module] generator radicals commute with quotienting, including a repeated irreducible pair',()=>{
+  const run=new Function(readFileSync(new URL('./engine.js',import.meta.url),'utf8')+`
+    return (shear,swap)=>{
+      const ids=['0','1','2','3','4'];
+      // Two copies of the rational rotation, one optional Jordan link, and a zero.
+      const matrices=[[[0,1,shear,0,0],[-1,0,0,shear,0],[0,0,0,1,0],[0,0,-1,0,0],[0,0,0,0,0]],
+        [[1,0,0,0,0],[0,1,0,0,0],[0,0,1,0,0],[0,0,0,1,0],[0,0,0,0,0]]];
+      if(swap)matrices.reverse();
+      const action=new Map(matrices.map((M,k)=>['m'+k,new Map(M.map((col,i)=>[ids[i],
+        col.flatMap((v,j)=>v?[[ids[j],rational(v)]]:[])]))]));
+      return [null,['x','y']].map(f=>affineReduce(radialModuleRelations(ids,action,f)
+        .map(r=>({terms:[...r],value:0}))).pivots);
+    }`)();
+  for(const swap of [false,true]) {
+    assert.deepEqual(run(0,swap),[[],['4']]);
+    assert.deepEqual(run(1,swap),[['2','3'],['2','3','4']]);
+  }
+});
