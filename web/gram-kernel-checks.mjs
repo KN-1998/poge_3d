@@ -1424,3 +1424,18 @@ test('[Gram section/module] one unknown multiplier acts on an entire angular cha
     assert.deepEqual(run(4,true,reverse),[]);
   }
 });
+
+test('[Gram section/module] an undetermined cosine forces a radial relation across distinct positive eigenspaces',()=>{
+  const run=new Function(readFileSync(new URL('./engine.js',import.meta.url),'utf8')+`
+    ;return (offset)=>{
+      const h=['g:0:1','g:0:2','g:0:3'];
+      const mixed=h.map((k,i)=>({terms:[['!c/'+k,1],[k,-.25],[h[0],(i+1)*.25-1],
+        [h[1],2-(i+1)*.25],[h[2],-1],...(i===2?[[h[0],-offset],[h[1],2*offset],[h[2],-offset]]:[])],value:0}));
+      const rows=radialMixedSection([],radialRows(affineReduce(mixed)),[]);
+      return radialRows(affineReduce(rows)).map(r=>r.terms.map(([k,q])=>[k,qText(q)]));
+    }`)();
+  // Both (1,1,1) and (1,2,3) are positive, at cosines 1/4 and 1/2.
+  assert.deepEqual(run(0),[[['g:0:1','1'],['g:0:2','-2'],['g:0:3','1']]]);
+  // The perturbation admits a third positive direction (1,1,9/8) at 3/8.
+  assert.deepEqual(run(.125),[]);
+});

@@ -3453,24 +3453,29 @@ function radialPencilRows(family) {
       return gramBlock(keys.map(a=>keys.map(b=>form.get(a).get(b)??zero)),keys.length);
     };
     if(sums.length && [...forms.values()].every(positive))rows.push(...sums);
-    else rows.push(...radialMixedActions(block,[...new Set(block.flatMap(u=>split(u).map(t=>t[2])))]));
+    else rows.push(...radialMixedActions(block,false));
   }
   return rows;
 }
-// Normalize by h=sum m>0. Pull back all p with Q(p D) inside Q(h D)
-// simultaneously: each acts as the same scalar p/h on every angular reading.
-function radialMixedActions(family,monomials) {
-  const labels=[...new Set(family.flatMap(u=>u.map(([k])=>k.slice(0,k.indexOf('/')+1))))];
-  if(labels.length>family.length || monomials.length<2)return [];
-  const ids=labels.map((_,i)=>String(i)),one=rational(1),tag=k=>k.startsWith('@');
-  const key=(m,i)=>labels[i]+m||'#';
+// Pull back all p with Q(p D) inside Q(h D). Normalize a radial scalar
+// by the positive sum, or an angular scalar by the angular unit.
+function radialMixedActions(family,transpose) {
+  const labels=new Set(),factors=new Set();
+  for(const u of family)for(const [k] of u) {
+    const i=k.indexOf('/')+1,a=k.slice(0,i),m=k.slice(i);
+    labels.add(transpose?m:a);factors.add(transpose?a:m);
+  }
+  if(labels.size>family.length || factors.size<2 || transpose && !factors.has(''))return [];
+  const target=[...labels],ids=target.map((_,i)=>String(i)),one=rational(1),tag=k=>k.startsWith('@');
+  const key=(m,i)=>(transpose?m+target[i]:target[i]+m)||'#';
   const rows=family.map(u=>({terms:u.map(([k,q])=>[k||'#',q]),value:0}));
-  for(const i of ids)rows.push({terms:[...monomials.map(m=>[key(m,i),one]),['@'+i,qNeg(one)]],value:0});
+  const anchor=transpose?['']:[...factors];
+  for(const i of ids)rows.push({terms:[...anchor.map(m=>[key(m,i),one]),['@'+i,qNeg(one)]],value:0});
   const form=affineReduce(rows,(i,j)=>Number(tag(i))-Number(tag(j))||i.localeCompare(j));
-  const decode=u=>radialDehomogenize(u.map(([k,q])=>[labels[k]||'#',q]),'#');
+  const decode=u=>radialDehomogenize(u.map(([k,q])=>[target[k]||'#',q]),'#');
   const lost=radialRows(form).slice(form.pivots.filter(k=>!tag(k)).length);
   if(lost.length)return lost.map(r=>decode(r.terms.map(([k,q])=>[k.slice(1),q])));
-  const read=affineCoordinates(form),columns=monomials.slice(1).map(m=>ids.map(i=>read(key(m,i))));
+  const read=affineCoordinates(form),columns=[...factors].filter(m=>m!==anchor[0]).map(m=>ids.map(i=>read(key(m,i))));
   // Omit one coordinate modulo h: the identity action adds no restriction.
   const kernel=radialPullback(columns.map((col,j)=>[String(j),col.flatMap((u,i)=>
     u.filter(([k])=>!tag(k)).map(([k,q])=>[i+':'+k,q]))]));
@@ -3503,6 +3508,9 @@ function radialMixedSlices(mixed) {
   }
   const added=slice(pure);
   if(!rows.length && !added.length && chart.rank>1)rows.push(...radialPencilRows(family));
+  if(!rows.length && !added.length && chart.rank>1)
+    for(const block of radialComponents(family,u=>u.map(([k])=>[k.slice(k.indexOf('/')+1)])))
+      if(block.length>1)added.push(...radialMixedActions(block,true));
   const angles=affineReduce(rows);
   if(!affineInconsistent(angles))return {angles,added};
 }
