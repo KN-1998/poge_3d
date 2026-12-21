@@ -2648,13 +2648,9 @@ function radialStars(columns) {
   return stars;
 }
 // Intersect a homogeneous relation space with a coordinate support.
-function radialInterior(rows,inside,rest) {
+function radialInterior(rows,inside) {
   const chart=affineReduce(rows,(a,b)=>Number(inside(a))-Number(inside(b)) || a.localeCompare(b));
-  if(affineInconsistent(chart))return [];
-  return radialRows(chart).filter((r,i)=>{
-    if(inside(chart.pivots[i]))return true;
-    rest?.push(r);return false;
-  });
+  return chart.pivots.flatMap((p,t)=>inside(p)?[radialTerms(chart.rows[t])]:[]);
 }
 function radialDehomogenize(u,unit) {
   return {terms:u.filter(([j])=>j!==unit),value:qNeg(u.find(([j])=>j===unit)?.[1]??rational(0))};
@@ -2691,7 +2687,7 @@ function radialOverlapRows(input,d) {
   }
   for(const block of radialComponents(multiples,r=>r.terms)) {
     if(!block.some(r=>r.terms.some(([k])=>k[0]!=='!')))continue;
-    for(const {terms:u} of radialInterior(block,k=>k[0]!=='!'))rows.push(radialDehomogenize(u,unit));
+    for(const u of radialInterior(block,k=>k[0]!=='!'))rows.push(radialDehomogenize(u,unit));
   }
   return rows;
 }
@@ -2951,22 +2947,45 @@ function radialProductRead(read,products) {
   return (a,b)=>radialSum(radialMultiply(factor(a),factor(b)).flatMap(([k,q])=>
     k?reduce(k).map(([t,r])=>[t,qMul(r,q)]):[['',q]]));
 }
-// Every successful projection consumes at least one mixed row. Keep the
-// complementary basis for the next quotient, never discard an input guard.
+// Intersect the same quotient with each positive monomial times the
+// angular space, and with the radial space times the angular unit.
+function radialMixedSlices(mixed) {
+  const chart=affineReduce(mixed);if(affineInconsistent(chart))return;
+  const read=affineCoordinates(chart),fibres=new Map(),pure=[];
+  for(const k of ['',...chart.columns]) {
+    const split=k.indexOf('/')+1,m=k.slice(split),image=read(k);
+    if(!fibres.has(m))fibres.set(m,[]);
+    fibres.get(m).push([k.slice(0,split)||'#',image]);
+    if(!split)pure.push([m||'#',image]);
+  }
+  const slice=images=>radialPullback(images).map(u=>radialDehomogenize(u,'#'));
+  const angles=affineReduce([...fibres.values()].flatMap(slice));
+  if(!affineInconsistent(angles))return {angles,added:slice(pure)};
+}
 function radialMixedSection(equations,mixed) {
   const projected=[];
+  // A tensor column is either a radial monomial or !angle/monomial.
+  // The absent factor is the unit, including in the affine constant.
+  const substitute=(rows,map)=>rows.map(({terms,value})=>radialDehomogenize(radialSum([
+    ['',qNeg(value)],...terms.flatMap(([k,q])=>{
+      const split=k.indexOf('/')+1;
+      return map(k.slice(0,split),k.slice(split)).map(([t,p])=>[t,qMul(q,p)]);
+    })]),''));
   while(mixed.length) {
     if(equations.length) {
       const section=radialSection(equations,true);if(!section)break;
       const product=radialProductRead(affineCoordinates(section),section.products);if(!product)break;
-      mixed=mixed.map(({terms,value})=>({value,terms:radialSum(terms.flatMap(([k,q])=>{
-        const [angle,m]=k.split('/');
-        return m?product(...radialEnds(m)).map(([i,p])=>[angle+'/'+i,qMul(q,p)]):[[k,q]];
-      }))}));
+      mixed=substitute(mixed,(a,m)=>m?product(...radialEnds(m)).map(([i,p])=>[a+i,p]):[[a,rational(1)]]);
     }
-    const rest=[],added=radialInterior(mixed,k=>k[0]!=='!',rest);
-    if(!added.length)break;
-    projected.push(...added);equations=equations.concat(added);mixed=rest;
+    const slices=radialMixedSlices(mixed);if(!slices)break;
+    const {angles,added}=slices;
+    if(!added.length && !angles.rank)break;
+    if(angles.rank) {
+      const read=affineCoordinates(angles);
+      mixed=substitute(mixed,(a,m)=>a?read(a).map(([j,p])=>[j+m,p]):[[m,rational(1)]]);
+    }
+    // The next substitution kills a nonzero subspace of the mixed rows.
+    projected.push(...added);equations=equations.concat(added);
   }
   return projected;
 }

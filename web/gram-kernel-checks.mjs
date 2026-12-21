@@ -689,7 +689,7 @@ test('[Gram section/binomial quotient] mixed products imply ratios without squar
   assert.notDeepEqual(sectionOf([a,b]),expected,'both signed components need not give the positive ratio');
   const onAxis=new Function(readFileSync(new URL('./engine.js',import.meta.url),'utf8')+`
     ;return rows=>radialInterior(radialDiagonal(['1','2','3','4'],affineCoordinates(affineReduce(rows)),
-      i=>[[i<3?i:String(5-i),rational(i<3?1:-1)]]),()=>true).map(({terms})=>({terms:terms.sort(),value:0}));`)();
+      i=>[[i<3?i:String(5-i),rational(i<3?1:-1)]]),()=>true).map(terms=>({terms:terms.sort(),value:0}));`)();
   assert.deepEqual(onAxis(expected),[
     {terms:[['1',[1n,1n]],['4',[4n,1n]]],value:0},
     {terms:[['2',[1n,1n]],['3',[1n,2n]]],value:0}]);
@@ -1332,4 +1332,25 @@ test('[Gram section/native projection] one angular elimination changes the coeff
   const points=f.api.snapshot().points;
   near(Math.hypot(...points[3].position)**2,169);near(Math.hypot(...points[4].position)**2,390);
   assert.deepEqual(f.ok('model.definition').redundant,[]);
+});
+
+test('[Gram section/native projection] an angular slice drives radii outside its source chord',()=>{
+  const f=fixture(),a=f.ok('draw.start',[3,0,0]),b=f.ok('draw.extend',O,[0,4,0]);
+  const x=f.ok('draw.extend',O,[0,0,5]),y=f.ok('draw.extend',O,[12,0,0]);
+  for(const [p,d] of [[a,3],[b,4],[y,12]])f.ok('dim.setLength',[O,p],d);
+  f.ok('rel.equalAngles',[[[O,a],[O,b]],[[O,x],[O,y]]]);
+  f.ok('dim.setDistance',a,b,5);f.ok('dim.setDistance',x,y,13);f.ok('dim.setDistance',x,y,15);
+  near(Math.hypot(...f.api.snapshot().points[3].position),9);
+  assert.deepEqual(f.ok('model.definition').redundant,[]);
+  f.ok('dim.removeDistance',a,b);assert.equal(f.ok('model.normalForm').radial.dof,1);
+});
+
+test('[Gram section/native projection] a positive product cancels without determining either factor',()=>{
+  const f=fixture(),a=f.ok('draw.start',[3,0,0]),b=f.ok('draw.extend',O,[0,4,0]);
+  const c=f.ok('draw.extend',O,[0,0,3]),x=f.ok('draw.extend',O,[0,0,5]),y=f.ok('draw.extend',O,[12,0,0]);
+  f.ok('dim.setLength',[O,y],12);f.ok('rel.equalLength',[O,a],[O,c]);
+  f.ok('rel.perpendicular',[O,a],[O,b]);f.ok('rel.equalAngles',[[[O,c],[O,b]],[[O,x],[O,y]]]);
+  for(const [p,q,d] of [[a,b,5],[c,b,5],[x,y,13],[x,y,15]])f.ok('dim.setDistance',p,q,d);
+  near(Math.hypot(...f.api.snapshot().points[4].position),9);
+  assert.equal(f.ok('model.normalForm').radial.dof,1);
 });
