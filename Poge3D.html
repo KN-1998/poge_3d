@@ -769,6 +769,15 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
       {reason:provisional?'coupled-length-distance-block':'triangle-inequality',related:points,required:value,range:[lo,hi]});
     put(points,Math.acos(chordCos(a,b,value)),'sibling-distance',provisional);
   }
+  function addDirections(entries,source) {
+    for(const [key,q] of entries) {
+      const [,a,b]=key.split(':').map(Number);if(a===b || rows.has(angleKey([a,b])))continue;
+      const value=Number(q[0])/Number(q[1]);if(!finite(value) || value< -1 || value>1)continue;
+      const angle=Math.acos(value);if(pole(angle) && q[0]!==q[1] && q[0]!==-q[1])continue;
+      rows.set(angleKey([a,b]),{lines:pairIds(a,b),angle,value,source,derived:true,provisional:false});
+    }
+  }
+  if(lengths.radial)addDirections(lengths.radial.sectionAngles,'endpoint-section');
   const frames=doc.equalAngles?.length?inputFrames(doc):null;
   const fixedAxes=()=>{
     const poles=[...rows.values()].filter(r=>!r.provisional && r.source!=='equal-angle' && pole(r.angle));
@@ -787,7 +796,7 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
     const fixed=pins.filter(p=>!p.provisional);
     // A chord evaluated from its own projected radius is a valid target,
     // not independent evidence that its angle equality was redundant.
-    const independent=fixed.filter(p=>p.source!=='sibling-distance' || !p.lines.some(i=>lengths.radial?.sectionDriven.has(i)));
+    const independent=fixed.filter(p=>!p.derived && (p.source!=='sibling-distance' || !p.lines.some(i=>lengths.radial?.sectionDriven.has(i))));
     const excess=Math.max(0,independent.length-1+(group.zero?1:0));
     if(excess && !derived) redundant.push({reason:'equal-angle-fixed-values',lines:group.terms.flatMap(t=>t.lines),excess});
     const reference=angleReference && group.terms.find(t=>angleKey(t.lines)===angleKey(angleReference.lines));
@@ -913,6 +922,12 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
     // Derived section pins can depend on these endpoint inputs.
     const excess=lengths.radial?.sectionDriven.size?0:pending.length-(affinePending.rank-baseReduced.rank);
     if(excess>0) redundant.push({reason:'dependent-endpoint-distance',lines:endpointRows.flatMap(r=>r.points),excess});
+    // Only actual angular targets, not arbitrary tensor consequences,
+    // participate in the check that every endpoint will be reconstructed.
+    for(const {source,lines} of fixedRows)if(source==='endpoint-section') {
+      const equation=directionGram(lines,lengths.radial.sectionAngles.get(gramKey(...lines)),metric,owner);
+      if(equation)representedBase.push(equation);
+    }
     const representedSpace=gramReduce(representedBase,gramIds);
     for(const row of endpointRows) {
       const path=paths.get(row);
@@ -956,12 +971,7 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
   if(fixedRows.length) {
     const ids=doc.nodes.map(n=>n.id),equations=ids.map(id=>({terms:[[gramKey(id,id),1]],value:1}));
     for(const row of fixedRows)equations.push({terms:[[gramKey(...row.lines),1]],value:row.value??cosine(row.angle)});
-    for(const [key,q] of fixedGramEntries(gramReduce(equations,ids))) {
-      const [,a,b]=key.split(':').map(Number);if(a===b || rows.has(angleKey([a,b])))continue;
-      const value=Number(q[0])/Number(q[1]);if(!finite(value) || value< -1 || value>1)continue;
-      const angle=Math.acos(value);if(pole(angle) && q[0]!==q[1] && q[0]!==-q[1])continue;
-      rows.set(angleKey([a,b]),{lines:pairIds(a,b),angle,value,source:'gram-span',derived:true,provisional:false});
-    }
+    addDirections(fixedGramEntries(gramReduce(equations,ids)),'gram-span');
   }
   // For fixed radii a distance supplies an angle. It stays a free radial
   // product only if these angles lift along strict bridges (§4).
@@ -1860,11 +1870,12 @@ function radialMetric(source) {
 // One raw Gram compiler for angles, whether solving or exposing the formula.
 function directionGram(lines,cos,metric,owner) {
   const [a,b]=lines,key=gramKey(a,b);
-  if(!cos)return {terms:[[key,1]],value:0};
+  cos=rational(cos);
+  if(!cos[0])return {terms:[[key,1]],value:0};
   const p=metric.product(lines);
-  if(p!==null)return {terms:[[key,1]],value:qMul(p,rational(cos))};
+  if(p!==null)return {terms:[[key,1]],value:qMul(p,cos)};
   const gain=a && b && owner(a)===owner(b)?rational(1):metric.ratio(lines,[a,a]);
-  if(gain)return {terms:[[key,1],[gramKey(a,a),qMul(gain,rational(-cos))]],value:0};
+  if(gain)return {terms:[[key,1],[gramKey(a,a),qMul(gain,qNeg(cos))]],value:0};
   return null;
 }
 function affineReduce(equations,compare) {
@@ -2961,6 +2972,15 @@ function radialRay(u) {
   const c=u[0][1];
   return [JSON.stringify(u.map(([i,q])=>[i,qText(qDiv(q,c))])),c];
 }
+function radialOrientedRays(columns) {
+  const rays=new Map();
+  for(const [i,col] of columns) {
+    const [label,c]=radialRay(col),ray=(c[0]<0n?'-':'+')+label;
+    if(!rays.has(ray))rays.set(ray,[]);
+    rays.get(ray).push([i,c]);
+  }
+  return rays.values();
+}
 // A reduced family splits along the supports of its fundamental circuits.
 // The same direct sum works for a row space and for its quotient columns.
 function radialComponents(family,coordinates) {
@@ -3145,7 +3165,7 @@ function radialUnitRows(reduced,substituted) {
   for(const [i,adj] of stars) {
     if(adj.size<2)continue;
     // Polarize the whole row space along i. A square contributes twice.
-    const cols=new Map(),rays=new Map();
+    const cols=new Map();
     for(const j of adj) {
       const k=key(i,j);
       cols.set(j,basis.flatMap((row,t)=>{
@@ -3160,12 +3180,7 @@ function radialUnitRows(reduced,substituted) {
     seed(space);
     for(const part of radialComponents(space,u=>u))if(part.length<space.length && part[0].length>1)seed(part);
     // Positive dual rays are safe subspaces even if the star is larger.
-    for(const [j,col] of cols) {
-      const [label,c]=radialRay(col),ray=(c[0]<0n?'-':'+')+label;
-      if(!rays.has(ray))rays.set(ray,[]);
-      rays.get(ray).push([j,c]);
-    }
-    for(const u of rays.values())if(u.length>1)add([u],true);
+    for(const u of radialOrientedRays(cols))if(u.length>1)add([u],true);
   }
   // Two flattenings of the same product tensor: common kernel and span.
   const polar=space=>{
@@ -3375,18 +3390,27 @@ function radialProductRead(read,products) {
 // angular space, and with the radial space times the angular unit.
 function radialMixedSlices(mixed) {
   const chart=affineReduce(mixed);if(affineInconsistent(chart))return;
-  const read=affineCoordinates(chart),fibres=new Map(),pure=[];
-  for(const k of ['',...chart.columns]) {
-    const split=k.indexOf('/')+1,m=k.slice(split),image=read(k);
-    if(!fibres.has(m))fibres.set(m,[]);
-    fibres.get(m).push([k.slice(0,split)||'#',image]);
-    if(!split)pure.push([m||'#',image]);
+  const read=affineCoordinates(chart),signatures=new Map();
+  // Flatten the whole relation space along each radial coordinate. Equal
+  // oriented rays act as one positive sum, never as a signed difference.
+  for(const [i,row] of radialRows(chart).entries())for(const [k,q] of [...row.terms,['',qNeg(row.value)]])if(q[0]) {
+    const split=k.indexOf('/')+1,m=k.slice(split);
+    if(!signatures.has(m))signatures.set(m,[]);
+    signatures.get(m).push([i+':'+k.slice(0,split),q]);
   }
+  for(const u of signatures.values())u.sort(([a],[b])=>a.localeCompare(b));
+  const pure=[...signatures.keys()].map(m=>[m||'#',read(m)]);
   const slice=images=>radialPullback(images).map(u=>radialDehomogenize(u,'#'));
-  const angles=affineReduce([...fibres.values()].flatMap(slice));
+  const rows=[];
+  for(const fibre of radialOrientedRays(signatures)) {
+    const labels=new Set(signatures.get(fibre[0][0]).map(([k])=>k.slice(k.indexOf(':')+1)));
+    rows.push(...slice([...labels].map(a=>[a||'#',radialSum(fibre.flatMap(([m,c])=>
+      read(a+m).map(([k,q])=>[k,qMul(q,c)])))])));
+  }
+  const angles=affineReduce(rows);
   if(!affineInconsistent(angles))return {angles,added:slice(pure)};
 }
-function radialMixedSection(equations,mixed) {
+function radialMixedSection(equations,mixed,angularRows) {
   const projected=[];
   // A tensor column is either a radial monomial or !angle/monomial.
   // The absent factor is the unit, including in the affine constant.
@@ -3405,6 +3429,7 @@ function radialMixedSection(equations,mixed) {
     const {angles,added}=slices;
     if(!added.length && !angles.rank)break;
     if(angles.rank) {
+      angularRows.push(...radialRows(angles).map(({terms,value})=>({value,terms:terms.map(([k,q])=>[k.slice(1,-1),q])})));
       const read=affineCoordinates(angles);
       mixed=substitute(mixed,(a,m)=>a?read(a).map(([j,p])=>[j+m,p]):[[m,rational(1)]]);
     }
@@ -3491,7 +3516,7 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
   const exactAngles=[...angles.values()].filter(r=>exactCos(r.source)),groups=doc.equalAngles??[];
   let directions,dot;
   const directionSpace=()=>directions??=radialAngular(exactAngles,groups);
-  const polynomials=[],mixed=[],uses=new Map();
+  const polynomials=[],mixed=[],angularRows=[],uses=new Map();
   const radius=k=>{
     const id=owner.get(k);
     return dimensions.has(id)?[['',rational(dimensions.get(id))]]:radialFactor(String(id));
@@ -3564,7 +3589,7 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
     for(const block of radialComponents([...polynomials,...mixed],support)) {
       const coupled=block.filter(r=>!r.ids);if(!coupled.length)continue;
       const pure=block.filter(r=>r.ids).map(r=>r.equation);
-      for(const row of radialMixedSection(pure,coupled))record(row,null,true);
+      for(const row of radialMixedSection(pure,coupled,angularRows))record(row,null,true);
     }
   }
   const sectionPins=new Map(),reads=[],products=[],lines=[];
@@ -3624,7 +3649,7 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
     graph.get(a).push(edge);graph.get(b).push(edge);covered.add(last.key);
   }
   const visited=new Set(), blocks=[], charts=new Map(), redundant=[];
-  const program={kind:'signed-affine-squared-lengths',dof:0,covered,redundant,blocks,sectionDriven:new Set()};
+  const program={kind:'signed-affine-squared-lengths',dof:0,covered,redundant,blocks,sectionDriven:new Set(),sectionAngles:fixedGramEntries(affineReduce(angularRows))};
   const priority=new Map(radiusDrives(doc).map((id,i)=>[owner.get(id),i+1]).reverse());
   const order=id=>priority.get(id)??Infinity, required=owner.get(requiredRadius);
   const input=id=>lengths.get(id)?.operand??classes.get(id)[0].r.value;

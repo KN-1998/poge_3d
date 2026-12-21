@@ -1354,3 +1354,34 @@ test('[Gram section/native projection] a positive product cancels without determ
   near(Math.hypot(...f.api.snapshot().points[4].position),9);
   assert.equal(f.ok('model.normalForm').radial.dof,1);
 });
+
+test('[Gram section/native projection] an unknown positive sum cancels as one angular coefficient',()=>{
+  const f=fixture(),a=f.ok('draw.start',[3,0,0]),b=f.ok('draw.extend',a,[3,4,0]);
+  const c=f.ok('draw.extend',O,[0,0,12]),x=f.ok('draw.extend',O,[0,0,5]),y=f.ok('draw.extend',O,[12,0,0]);
+  for(const p of [y,c])f.ok('dim.setLength',[O,p],12);
+  f.ok('rel.perpendicular',[O,a],[a,b]);
+  f.ok('rel.equalAngles',[[[O,a],[O,c]],[[O,c],[a,b]],[[O,x],[O,y]]]);
+  for(const [p,q,d] of [[O,b,5],[b,c,13],[x,y,13],[x,y,15]])f.ok('dim.setDistance',p,q,d);
+  near(Math.hypot(...f.api.snapshot().points[4].position),9);
+  assert.equal(f.ok('model.normalForm').radial.dof,1);
+});
+
+test('[Gram section/mixed quotient] oriented coefficient rays survive row mixing but not a sign reversal',()=>{
+  const rank=new Function(readFileSync(new URL('./engine.js',import.meta.url),'utf8')+`
+    ;return (sign,mix)=>{
+      const u=[['!c/g:0:1',2],['!c/g:0:2',sign*3]],v=[['!d/g:0:1',2],['!d/g:0:2',sign*3]];
+      return radialMixedSlices([mix?u.concat(v):u,v].map(terms=>({terms,value:0}))).angles.rank;
+    }`)();
+  for(const mix of [false,true]){assert.equal(rank(1,mix),2);assert.equal(rank(-1,mix),0);}
+});
+
+test('[Gram section/native projection] a pure angular slice reconstructs a misaligned seed without a helper chord',()=>{
+  const f=fixture(),a=f.ok('draw.start',[3,0,0]),b=f.ok('draw.extend',a,[3,4,0]);
+  const c=f.ok('draw.extend',O,[4,4,Math.sqrt(112)]);
+  f.ok('dim.setLength',[O,c],12);f.ok('rel.perpendicular',[O,a],[a,b]);
+  f.ok('rel.equalAngles',[[[O,a],[O,c]],[[O,c],[a,b]]]);
+  f.ok('dim.setDistance',O,b,5);f.ok('dim.setDistance',b,c,13);
+  const [,u,v,w]=f.api.snapshot().points.map(p=>p.position);
+  for(const p of [u,v])near(p.reduce((s,t,i)=>s+t*w[i],0),0);
+  assert.deepEqual(f.ok('model.definition').redundant,[]);
+});
