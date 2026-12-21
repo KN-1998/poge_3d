@@ -1508,3 +1508,19 @@ test('[Gram section/module] generator radicals commute with quotienting, includi
     assert.deepEqual(run(1,swap),[['2','3'],['2','3','4']]);
   }
 });
+
+test('[Gram section/transport] a chord on one ray determines a mixed dot on another, not their lengths',()=>{
+  for(const sign of [1,-1]) {
+    const f=fixture(),[x,y,z]=star(f,[[2*sign,0,0],[1,0,0],[.5,Math.sqrt(.75),0]],{lengths:false});
+    f.ok('rel.parallel',x,y,sign===1?'same':'opposite');f.ok('dim.setLength',z,1);
+    const before=f.ok('model.normalForm').affine;
+    f.ok('dim.setDistance',y[1],z[1],1);
+    // |Y-Z|=|Z| gives Y.(Y-2Z)=0. X is a nonzero multiple of Y.
+    const relation={terms:[['g:1:2','1'],['g:1:3','-2']],value:'0'};
+    assert.ok(f.ok('model.normalForm').affine.rows.some(r=>JSON.stringify(r)===JSON.stringify(relation)));
+    expectDefinition(f,{dof:2,over:false});
+    f.ok('dim.removeDistance',y[1],z[1]);assert.deepEqual(f.ok('model.normalForm').affine,before);
+    f.ok('dim.setDistance',y[1],z[1],1.1);
+    assert.ok(!f.ok('model.normalForm').affine.rows.some(r=>JSON.stringify(r)===JSON.stringify(relation)));
+  }
+});

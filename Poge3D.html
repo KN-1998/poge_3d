@@ -3418,8 +3418,18 @@ function radialChartRows(charts) {
 
 // The same diagonal tensor reads vectors and scalar products. Only reduce
 // columns joined by an image coordinate, never a dense Cartesian product.
-function radialDiagonal(keys,left,right) {
-  const images=keys.map(k=>[k,left(k).flatMap(([i,q])=>right(k).map(([j,p])=>[i+'/'+j,qMul(q,p)]))]);
+function radialDiagonal(keys,left,right,mixed=[],monomial) {
+  const tensor=(u,v)=>u.flatMap(([i,q])=>v.map(([j,p])=>[(j?'!'+j+'/':'')+i,qMul(q,p)]));
+  const images=keys.map(k=>[k,tensor(left(k),right(k))]);
+  if(mixed.length) {
+    const unit=radialFactor('0');
+    const rows=radialSubstitute(mixed,(a,m)=>tensor(m?monomial(...radialEnds(m)):unit,a?right(a.slice(1,-1)):unit));
+    const chart=radialMixedChart(rows,images.flatMap(([,u])=>u.map(([k])=>k)));
+    if(!affineInconsistent(chart)) {
+      const read=affineCoordinates(chart);
+      for(const item of images)item[1]=radialSum(item[1].flatMap(([k,p])=>read(k).map(([j,q])=>[j,qMul(p,q)])));
+    }
+  }
   const rows=[];
   for(const block of radialComponents(images,u=>u[1]))if(block.length>1 || !block[0][1].length)
     for(const terms of radialPullback(block))rows.push({terms,value:0});
@@ -3546,32 +3556,32 @@ function radialMixedActions(family,transpose) {
   return radialModuleRelations(core.ids,core.action,transpose?null:factors).map(r=>decode(radialSum([...r].flatMap(([i,p])=>
     core.lift.get(i).map(([k,q])=>[k,qMul(p,q)])))));
 }
-// Saturate by positive radii without raising degree. A row divisible by x
-// can use only pivots divisible by x; each pivot occurs in at most two stars.
-function radialMixedChart(mixed) {
+// On the divisor closure of the requested support, multiplication by a
+// positive radius preserves AND reflects all linear dependencies.
+function radialMixedChart(mixed,support=[]) {
   let chart=affineReduce(mixed);
-  while(!affineInconsistent(chart)) {
-    const stars=new Map(),rows=radialRows(chart);
-    const ends=k=>radialEnds(k.slice(k.indexOf('/')+1)).filter(i=>i && i!=='0');
-    for(const [j,k] of chart.pivots.entries())for(const x of new Set(ends(k))) {
+  const keys=new Set([...chart.columns,...support]),stars=new Map();
+  for(const k of keys) {
+    const split=k.indexOf('/')+1,ids=radialEnds(k.slice(split)).filter(i=>i && i!=='0');
+    for(const x of new Set(ids)) {
+      const y=ids.find(i=>i!==x)??ids[1],base=k.slice(0,split)+(y?gramKey(0,y):'');
+      keys.add(base);
       if(!stars.has(x))stars.set(x,[]);
-      stars.get(x).push([String(j),rows[j]]);
+      stars.get(x).push([base,k]);
     }
-    const added=[];
-    for(const [x,star] of stars) {
-      const kernel=radialPullback(star.map(([j,{terms,value}])=>[j,[...terms.filter(([k])=>!ends(k).includes(x)),['',value]]]));
+  }
+  while(!affineInconsistent(chart)) {
+    const read=affineCoordinates(chart),added=[],pivots=new Set(chart.pivots);
+    for(const star of stars.values())for(const side of [0,1]) {
+      if(!star.some(pair=>pivots.has(pair[side])))continue;
+      const kernel=radialPullback(star.map((pair,i)=>[String(i),read(pair[side])]));
       for(const u of kernel) {
-        const row=radialSum(u.flatMap(([j,p])=>rows[j].terms.map(([k,q])=>[k,qMul(p,q)])));
-        added.push(radialDehomogenize(row.map(([k,q])=>{
-          const ids=ends(k);ids.splice(ids.indexOf(x),1);
-          return [k.slice(0,k.indexOf('/')+1)+(ids.length?gramKey(0,ids[0]):''),q];
-        }),''));
+        const row=radialSum(u.flatMap(([i,p])=>read(star[i][1-side]).map(([k,q])=>[k,qMul(p,q)])));
+        if(row.length)added.push(radialDehomogenize(row,''));
       }
     }
     if(!added.length)break;
-    const next=affineReduce([...rows,...added]);
-    if(next.rank===chart.rank)return next;
-    chart=next;
+    chart=affineReduce([...radialRows(chart),...added]);
   }
   return chart;
 }
@@ -3635,7 +3645,7 @@ function radialMixedSection(equations,mixed,angularRows) {
   }
   return projected;
 }
-function radialLift(reads,products,owner,{ids,angular}) {
+function radialLift(reads,products,owner,{ids,angular},mixed) {
   const scalars=affineReduce(reads);if(affineInconsistent(scalars) || affineInconsistent(angular))return;
   const read=affineCoordinates(scalars),radius=i=>Number(i)?read(String(owner.get(Number(i)))):radialFactor('0');
   const vectors=angular.kernels.length?radialDiagonal(ids.map(String),radius,affineCoordinates(affineReduce(angular.kernels))):[];
@@ -3646,9 +3656,11 @@ function radialLift(reads,products,owner,{ids,angular}) {
     if(u.length)rays.set(k,radialRay(u.sort(([a],[b])=>a.localeCompare(b))));
     return u;
   };
-  const dots=radialDiagonal(angular.columns,product,affineCoordinates(angular));
+  const keys=new Set(angular.columns);
+  for(const row of mixed)for(const [k] of row.terms)if(k.startsWith('!'))keys.add(k.slice(1,k.indexOf('/')));
+  const dots=radialDiagonal([...keys],product,affineCoordinates(angular),mixed,map);
   // Only the angular factor can vanish in a positive-radius model.
-  if(rays.size===angular.columns.length)return {vectors,dots,rays};
+  if(rays.size===keys.size)return {vectors,dots,rays};
 }
 const radialConsequences=(program,ids)=>program?.lift?
   [...program.lift.dots,...gramColumns(program.lift.vectors,ids)]:[];
@@ -3783,11 +3795,14 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
       const [a,m]=k.split('/'),p=m??a;
       return [...(m===undefined?[]:[[a]]),...(p?radialEnds(p).filter(i=>i!=='0').map(i=>[i]):[])];
     });
-    const original=directionSpace(),initial=fixedGramEntries(original.angular);
     const ids=new Set(mixed.flatMap(r=>r.terms.flatMap(([k])=>k.startsWith('!')?radialEnds(k.slice(1,k.indexOf('/'))).map(Number):[])));
-    let pending=mixed;
-    for(;;) {
-      const rank=angularRows.length;
+    const original=directionSpace(),initial=fixedGramEntries(original.angular);
+    if(original.angular.kernels.length && [...ids].some(id=>!original.ids.includes(id)))
+      directions=radialAngular(exactAngles,groups,[],ids);
+    while(!affineInconsistent(directions.angular)) {
+      const rank=angularRows.length,read=affineCoordinates(directions.angular);
+      const pending=directions===original?mixed:radialSubstitute(mixed,(a,m)=>a?
+        read(a.slice(1,-1)).map(([j,p])=>[(j?'!'+j+'/':'')+m,p]):[[m,rational(1)]]);
       for(const block of radialComponents([...polynomials,...pending],support)) {
         const coupled=block.filter(r=>!r.ids);if(!coupled.length)continue;
         const pure=block.filter(r=>r.ids).map(r=>r.equation);
@@ -3798,8 +3813,6 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
       const next=radialAngular(exactAngles,groups,angularRows,ids);
       if(affineInconsistent(next.angular))break;
       directions=next;
-      const read=affineCoordinates(next.angular);
-      pending=radialSubstitute(mixed,(a,m)=>a?read(a.slice(1,-1)).map(([j,p])=>[(j?'!'+j+'/':'')+m,p]):[[m,rational(1)]]);
     }
     if(directions!==original)for(const [k,q] of fixedGramEntries(directions.angular))
       if(!initial.has(k) && new Set(radialEnds(k)).size===2)sectionAngles.set(k,q);
@@ -4581,9 +4594,9 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
   }
   if(replaced.size)program.blocks=program.blocks.filter(b=>!replaced.has(b));
   if(classes.size<bones.length || doc.distances?.length) {
-    if(angularRows.length || groups.length || exactAngles.some(r=>cosine(r.source))) {
+    if(mixed.length || angularRows.length || groups.length || exactAngles.some(r=>cosine(r.source))) {
       reads.push(...radialChartRows(charts));
-      if(angularRows.length || reads.length || products.length || classes.size<bones.length)program.lift=radialLift(reads,products,owner,directionSpace());
+      if(mixed.length || angularRows.length || reads.length || products.length || classes.size<bones.length)program.lift=radialLift(reads,products,owner,directionSpace(),mixed);
     }
   }
   lengths.radial=program; return program;
