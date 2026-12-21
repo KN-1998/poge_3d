@@ -2646,30 +2646,45 @@ function radialReadableCore(free,columns,combine) {
     [ids[i],terms.map(([k,q])=>[k,rational(q)])]))};
 }
 
-// The first Hankel dependence is the square-free spectral polynomial.
-// Shifting moments by one excludes zero for a strictly nonzero factor.
-function radialSpectralRows(ids,C,apply,guard,add) {
-  const n=ids.length,zero=rational(0),one=rational(1),unit=k=>[[k,one]];
-  const moments=Array(2*n+1).fill(zero);
-  for(const i of ids) {
-    let u=unit(i);
-    for(let j=0;j<moments.length && u.length;j++) {
-      const q=u.find(([k])=>k===i)?.[1];if(q)moments[j]=qAdd(moments[j],q);
-      if(j+1<moments.length)u=apply(C,u);
-    }
+// Chord transport and finite actions use the same square-free support.
+function radialTrim(p) {while(p.length && !p.at(-1)[0])p.pop();return p;}
+function radialDivide(p,q) {
+  const r=p.slice(),out=Array(Math.max(0,p.length-q.length+1)).fill(rational(0));
+  while(r.length>=q.length) {
+    const i=r.length-q.length,f=out[i]=qDiv(r.at(-1),q.at(-1));
+    for(let j=0;j<q.length;j++)r[i+j]=qAdd(r[i+j],qNeg(qMul(f,q[j])));
+    radialTrim(r);
   }
-  const keys=Array.from({length:n+1},(_,i)=>String(i));
-  const H=affineReduce(ids.map((_,i)=>({terms:keys.map((k,j)=>[k,moments[i+j+Number(guard)]]),value:0})),
-    (i,j)=>Number(i)-Number(j));
-  if(H.rank===n)return; // n simple admissible roots, already semisimple
-  const poly=new Map(affineKernel(H,keys)[0].terms);
+  return [out,r];
+}
+function radialGcd(p,q) {
+  const monic=u=>u.map(a=>qDiv(a,u.at(-1)));
+  while(q.length)[p,q]=[q,monic(radialDivide(p,q)[1])];
+  return monic(p);
+}
+function radialSquareFree(p) {
+  const gcd=radialGcd(p,p.slice(1).map((q,i)=>qMul(rational(i+1),q)));
+  return gcd.length>1?radialDivide(p,gcd)[0]:p;
+}
+// A cyclic span needs just one relation at its head. Never truncate the
+// local orbit at an intersection with another span: it may hide a Jordan link.
+function radialSpectralRows(ids,C,apply,guard,add) {
+  const covered=[];
   for(const i of ids) {
-    let u=unit(i);
-    for(let j=H.rank-1;j>=0;j--) {
-      const q=poly.get(String(j));u=apply(C,u);
-      if(q)u=radialSum([...u,[i,q]]);
+    if(covered.length===ids.length)break;
+    let u=[[i,rational(1)]];
+    if(!extendAffineBasis(covered,u))continue;
+    const local=[],orbit=[];
+    let growing=true;
+    while(extendAffineBasis(local,u)) {
+      if(orbit.length && growing)growing=extendAffineBasis(covered,u);
+      orbit.push([String(orbit.length),u]);u=apply(C,u);
     }
-    add(u);
+    orbit.push([String(orbit.length),u]);
+    const relation=new Map(radialPullback(orbit)[0]);
+    const p=radialSquareFree(orbit.map(([j])=>relation.get(j)??rational(0)));
+    if(guard && !p[0][0])p.shift();
+    if(p.length<orbit.length)add(radialSum(p.flatMap((q,j)=>orbit[j][1].map(([k,t])=>[k,qMul(q,t)]))));
   }
 }
 // Quotient by the defining identities and by the radical of each generator.
@@ -4195,26 +4210,12 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
   // first. Send at most quartics, intersect the images before taking roots.
   function relay(changed) {
     const zero=rational(0),one=rational(1),relations=new Map(),work=new Set(changed);
-    function trim(p) {while(p.length && !p.at(-1)[0])p.pop();return p;}
-    const sub=(p,q)=>trim(Array.from({length:Math.max(p.length,q.length)},(_,i)=>minus(p[i]??zero,q[i]??zero)));
+    const sub=(p,q)=>radialTrim(Array.from({length:Math.max(p.length,q.length)},(_,i)=>minus(p[i]??zero,q[i]??zero)));
     function mul(p,q) {
       if(!p.length || !q.length)return [];
       const out=Array(p.length+q.length-1).fill(zero);
       for(let i=0;i<p.length;i++)for(let j=0;j<q.length;j++)out[i+j]=qAdd(out[i+j],qMul(p[i],q[j]));
-      return trim(out);
-    }
-    function divide(p,q) {
-      const r=p.slice(),out=Array(Math.max(0,p.length-q.length+1)).fill(zero);
-      while(r.length>=q.length) {
-        const i=r.length-q.length,f=out[i]=qDiv(r.at(-1),q.at(-1));
-        for(let j=0;j<q.length;j++)r[i+j]=minus(r[i+j],qMul(f,q[j]));
-        trim(r);
-      }
-      return [out,r];
-    }
-    function gcd(p,q) {
-      while(q.length)[p,q]=[q,divide(p,q)[1]];
-      return p.map(a=>qDiv(a,p.at(-1)));
+      return radialTrim(out);
     }
     function project(source,a,b,e) {
       // F=x²+Lx+M, t=sign*(x-offset). Horner reduction in the
@@ -4228,8 +4229,7 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
         q=mul(sign,sub(p,mul(shift,q)));p=r;
       }
       const H=sub(mul(p,p),mul(q,sub(mul(L,p),mul(M,q))));
-      const repeated=gcd(H,trim(H.slice(1).map((v,i)=>scale(i+1,v))));
-      return repeated.length>1?divide(H,repeated)[0]:H;
+      return radialSquareFree(H);
     }
     for(const chart of work) {
       work.delete(chart);if(chart.domain)continue;
@@ -4247,7 +4247,7 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
         if(!peer.support) {
           const from=charts.get(e.a)===chart?e.a:e.b,to=from===e.a?e.b:e.a;
           const projected=project(source,chart.values.get(from),peer.values.get(to),e);
-          const prev=relations.get(peer),next=prev?gcd(prev,projected):projected;
+          const prev=relations.get(peer),next=prev?radialGcd(prev,projected):projected;
           if(prev && next.length===prev.length)continue;
           relations.set(peer,next);
           if(next.length<2 || next.length>5)continue;
