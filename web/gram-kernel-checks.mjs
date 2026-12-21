@@ -1385,3 +1385,28 @@ test('[Gram section/native projection] a pure angular slice reconstructs a misal
   for(const p of [u,v])near(p.reduce((s,t,i)=>s+t*w[i],0),0);
   assert.deepEqual(f.ok('model.definition').redundant,[]);
 });
+
+test('[Gram section/pencil] a positive pencil can force two readings or only their sum',()=>{
+  const run=new Function(readFileSync(new URL('./engine.js',import.meta.url),'utf8')+`
+    ;return (sign,mix)=>{
+      const u=[['!c/g:0:1',1],['!d/g:0:2',1]],v=[['!d/g:0:1',1],['!c/g:0:2',sign]];
+      const {angles}=radialMixedSlices((mix?[v,u.concat(v,v)]:[u,v]).map(terms=>({terms,value:0})));
+      return [angles.rank,affineDetermines(angles,{terms:[['!c/',1],['!d/',1]],value:0})];
+    }`)();
+  for(const mix of [false,true]) {
+    assert.deepEqual(run(-1,mix),[2,true]);assert.deepEqual(run(1,mix),[1,true]);
+  }
+});
+
+test('[Gram section/projection] a fixed combination saturates a reference plane without either cross dot fixed',()=>{
+  for(const free of [false,true]) {
+    const f=fixture(),a=f.ok('draw.start',[3,0,0]),b=f.ok('draw.extend',a,[1.5,Math.sqrt(6.75),0]);
+    const c=f.ok('draw.extend',O,[0,0,4]);if(free)f.ok('draw.extend',O,[0,2,0]);
+    for(const [p,q,v] of [[O,a,3],[a,b,3],[O,c,4]])f.ok('dim.setLength',[p,q],v);
+    f.ok('dim.setAngle',[O,a],[a,b],Math.PI/3);f.ok('dim.setDistance',b,c,1);
+    expectDefinition(f,{dof:free?3:0});
+    const [,u,v,w]=f.api.snapshot().points.map(p=>p.position);
+    for(const i of [0,1,2])near(4*v[i],3*w[i]);
+    f.ok('dim.removeDistance',b,c);expectDefinition(f,{dof:free?5:2});
+  }
+});
