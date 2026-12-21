@@ -689,7 +689,7 @@ test('[Gram section/binomial quotient] mixed products imply ratios without squar
   assert.notDeepEqual(sectionOf([a,b]),expected,'both signed components need not give the positive ratio');
   const onAxis=new Function(readFileSync(new URL('./engine.js',import.meta.url),'utf8')+`
     ;return rows=>radialInterior(radialDiagonal(['1','2','3','4'],affineCoordinates(affineReduce(rows)),
-      i=>[[i<3?i:String(5-i),rational(i<3?1:-1)]]),()=>true).map(terms=>({terms:terms.sort(),value:0}));`)();
+      i=>[[i<3?i:String(5-i),rational(i<3?1:-1)]]),()=>true).map(({terms})=>({terms:terms.sort(),value:0}));`)();
   assert.deepEqual(onAxis(expected),[
     {terms:[['1',[1n,1n]],['4',[4n,1n]]],value:0},
     {terms:[['2',[1n,1n]],['3',[1n,2n]]],value:0}]);
@@ -1289,4 +1289,47 @@ test('[Gram section/readable core] nonflat finite directions induce exact radial
   const both=evaluate(2,true);
   assert.equal(both.dim,8);assert.deepEqual(both.rows,both.expected);
   assert.equal(both.closed,3,'a retained second positive branch must not give an absolute length');
+});
+
+test('[Gram section/native projection] mixed chords drive a hidden square without proving their own redundancy',()=>{
+  for(const reverse of [false,true]) {
+    const f=fixture(),x=f.ok('draw.start',[10,0,0]),y=f.ok('draw.extend',O,[5,12,0]),z=f.ok('draw.extend',O,[14,0,0]);
+    f.ok('dim.setLength',[O,x],10);f.ok('dim.setLength',[O,z],14);
+    f.ok('rel.equalAngles',[[[O,x],[O,y]],[[O,z],[O,y]]]);
+    const chords=[[x,13],[z,15]];if(reverse)chords.reverse();
+    for(const [p,d] of chords)f.ok('dim.setDistance',p,y,d);
+    const radial=()=>f.ok('model.normalForm').radial;
+    assert.equal(radial().dof,0);
+    assert.deepEqual(f.ok('model.definition').redundant,[]);
+    f.ok('dim.setDistance',z,y,13);
+    const position=f.api.snapshot().points[2].position;
+    near(Math.hypot(...position)**2,309);near(position[0],12);
+    f.ok('dim.removeDistance',x,y);assert.equal(radial().dof,1);
+    f.ok('history.undo');assert.equal(radial().dof,0);
+  }
+});
+
+test('[Gram section/native projection] equal squares from a free chart cancel a common angular coefficient',()=>{
+  const f=fixture(),a=f.ok('draw.start',[10,0,0]),b=f.ok('draw.extend',O,[14,0,0]);
+  const x=f.ok('draw.extend',O,[5,12,0]),y=f.ok('draw.extend',O,[5,-12,0]),t=f.ok('draw.extend',O,[0,0,84]);
+  f.ok('dim.setLength',[O,a],10);f.ok('dim.setLength',[O,b],14);
+  f.ok('rel.equalAngles',[[[O,a],[O,x]],[[O,b],[O,y]]]);
+  for(const p of [x,y]){f.ok('rel.perpendicular',[O,p],[O,t]);f.ok('dim.setDistance',p,t,85);}
+  f.ok('dim.setDistance',a,x,13);f.ok('dim.setDistance',b,y,15);
+  assert.equal(f.ok('model.normalForm').radial.dof,0);
+  f.ok('dim.setDistance',b,y,13);
+  const squares=f.api.snapshot().points.slice(3).map(p=>Math.hypot(...p.position)**2);
+  [309,309,6916].forEach((v,i)=>near(squares[i],v));
+  assert.deepEqual(f.ok('model.definition').redundant,[]);
+});
+
+test('[Gram section/native projection] one angular elimination changes the coefficient quotient of the next',()=>{
+  const f=fixture(),a=f.ok('draw.start',[10,0,0]),b=f.ok('draw.extend',O,[14,0,0]);
+  const x=f.ok('draw.extend',O,[5,12,0]),y=f.ok('draw.extend',O,[-8,12,0]),z=f.ok('draw.extend',O,[85/13,204/13,0]);
+  for(const [p,d] of [[a,10],[b,14],[z,17]])f.ok('dim.setLength',[O,p],d);
+  for(const [p,q,r] of [[a,b,x],[x,z,y]])f.ok('rel.equalAngles',[[[O,p],[O,r]],[[O,q],[O,r]]]);
+  for(const [p,q,d] of [[x,y,13],[z,y,15],[a,x,13],[b,x,15],[z,y,13]])f.ok('dim.setDistance',p,q,d);
+  const points=f.api.snapshot().points;
+  near(Math.hypot(...points[3].position)**2,169);near(Math.hypot(...points[4].position)**2,390);
+  assert.deepEqual(f.ok('model.definition').redundant,[]);
 });

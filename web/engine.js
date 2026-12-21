@@ -360,7 +360,11 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
     // Free/provisional targets are witnesses, never redundancy certificates.
     if(pins.length>1 && pins.some(p=>p.provisional))
       couplings.push({reason:'coupled-length-angle-block',lines:group.terms.flatMap(t=>t.lines)});
-    const fixed=pins.filter(p=>!p.provisional), excess=Math.max(0,fixed.length-1+(group.zero?1:0));
+    const fixed=pins.filter(p=>!p.provisional);
+    // A chord evaluated from its own projected radius is a valid target,
+    // not independent evidence that its angle equality was redundant.
+    const independent=fixed.filter(p=>p.source!=='sibling-distance' || !p.lines.some(i=>lengths.radial?.sectionDriven.has(i)));
+    const excess=Math.max(0,independent.length-1+(group.zero?1:0));
     if(excess && !derived) redundant.push({reason:'equal-angle-fixed-values',lines:group.terms.flatMap(t=>t.lines),excess});
     const reference=angleReference && group.terms.find(t=>angleKey(t.lines)===angleKey(angleReference.lines));
     const signedAngle=(angle,sign)=>sign===1?angle:supplement(angle);
@@ -483,7 +487,7 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
     }
     const affinePending=affineReduce([...base,...baseReduced.consequences,...pending]);
     // Derived section pins can depend on these endpoint inputs.
-    const excess=lengths.radial?.sectionPinned?0:pending.length-(affinePending.rank-baseReduced.rank);
+    const excess=lengths.radial?.sectionDriven.size?0:pending.length-(affinePending.rank-baseReduced.rank);
     if(excess>0) redundant.push({reason:'dependent-endpoint-distance',lines:endpointRows.flatMap(r=>r.points),excess});
     const representedSpace=gramReduce(representedBase,gramIds);
     for(const row of endpointRows) {
@@ -518,7 +522,7 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
       }
       freeAngles.splice(i,1);finiteAngles.delete(group);selectGroupValue(group,true);
     }
-    if(!lengths.radial?.sectionPinned && dependent>excess) redundant.push({reason:'dependent-endpoint-distance',
+    if(!lengths.radial?.sectionDriven.size && dependent>excess) redundant.push({reason:'dependent-endpoint-distance',
       lines:[...boundaries.keys()].flatMap(r=>r.points),excess:dependent-excess});
   }
   // Direction identities do not require fixed radii. Use unit-vector Gram
@@ -2644,9 +2648,13 @@ function radialStars(columns) {
   return stars;
 }
 // Intersect a homogeneous relation space with a coordinate support.
-function radialInterior(rows,inside) {
+function radialInterior(rows,inside,rest) {
   const chart=affineReduce(rows,(a,b)=>Number(inside(a))-Number(inside(b)) || a.localeCompare(b));
-  return chart.pivots.flatMap((p,t)=>inside(p)?[radialTerms(chart.rows[t])]:[]);
+  if(affineInconsistent(chart))return [];
+  return radialRows(chart).filter((r,i)=>{
+    if(inside(chart.pivots[i]))return true;
+    rest?.push(r);return false;
+  });
 }
 function radialDehomogenize(u,unit) {
   return {terms:u.filter(([j])=>j!==unit),value:qNeg(u.find(([j])=>j===unit)?.[1]??rational(0))};
@@ -2683,7 +2691,7 @@ function radialOverlapRows(input,d) {
   }
   for(const block of radialComponents(multiples,r=>r.terms)) {
     if(!block.some(r=>r.terms.some(([k])=>k[0]!=='!')))continue;
-    for(const u of radialInterior(block,k=>k[0]!=='!'))rows.push(radialDehomogenize(u,unit));
+    for(const {terms:u} of radialInterior(block,k=>k[0]!=='!'))rows.push(radialDehomogenize(u,unit));
   }
   return rows;
 }
@@ -2920,8 +2928,7 @@ function radialDiagonal(keys,left,right) {
     for(const terms of radialPullback(block))rows.push({terms,value:0});
   return rows;
 }
-function radialLift(reads,products,owner,exact,groups) {
-  const scalars=affineReduce(reads);if(affineInconsistent(scalars))return;
+function radialAngular(exact,groups) {
   const keys=new Set([0,...exact.flatMap(r=>r.lines)]),unit=[];
   for(const r of exact)unit.push({terms:[[gramKey(...r.lines),1]],value:cosine(r.source)*(r.reflected?-1:1)});
   for(const {terms,zero} of groups)if(!zero) {
@@ -2933,15 +2940,44 @@ function radialLift(reads,products,owner,exact,groups) {
   }
   const ids=[...keys];
   for(const id of ids)unit.push({terms:[[gramKey(id,id),1]],value:1});
-  const angular=gramReduce(unit,ids);if(affineInconsistent(angular))return;
+  return {ids,angular:gramReduce(unit,ids)};
+}
+// Use the same quotient for path coefficients and for metric readout.
+function radialProductRead(read,products) {
+  const factor=i=>i==='0'?radialFactor(i):read(i);
+  const quadratic=affineReduce(radialQuadratics(products,factor));
+  if(affineInconsistent(quadratic))return;
+  const reduce=affineCoordinates(quadratic);
+  return (a,b)=>radialSum(radialMultiply(factor(a),factor(b)).flatMap(([k,q])=>
+    k?reduce(k).map(([t,r])=>[t,qMul(r,q)]):[['',q]]));
+}
+// Every successful projection consumes at least one mixed row. Keep the
+// complementary basis for the next quotient, never discard an input guard.
+function radialMixedSection(equations,mixed) {
+  const projected=[];
+  while(mixed.length) {
+    if(equations.length) {
+      const section=radialSection(equations,true);if(!section)break;
+      const product=radialProductRead(affineCoordinates(section),section.products);if(!product)break;
+      mixed=mixed.map(({terms,value})=>({value,terms:radialSum(terms.flatMap(([k,q])=>{
+        const [angle,m]=k.split('/');
+        return m?product(...radialEnds(m)).map(([i,p])=>[angle+'/'+i,qMul(q,p)]):[[k,q]];
+      }))}));
+    }
+    const rest=[],added=radialInterior(mixed,k=>k[0]!=='!',rest);
+    if(!added.length)break;
+    projected.push(...added);equations=equations.concat(added);mixed=rest;
+  }
+  return projected;
+}
+function radialLift(reads,products,owner,{ids,angular}) {
+  const scalars=affineReduce(reads);if(affineInconsistent(scalars) || affineInconsistent(angular))return;
   const read=affineCoordinates(scalars),radius=i=>Number(i)?read(String(owner.get(Number(i)))):radialFactor('0');
   const vectors=angular.kernels.length?radialDiagonal(ids.map(String),radius,affineCoordinates(affineReduce(angular.kernels))):[];
-  const quadratic=affineReduce(radialQuadratics(products,i=>i==='0'?radialFactor(i):read(i)));
-  if(affineInconsistent(quadratic))return;
-  const reduce=affineCoordinates(quadratic),rays=new Map(),product=k=>{
-    const [,a,b]=k.split(':');
-    const u=radialSum(radialMultiply(radius(a),radius(b)).flatMap(([k,q])=>
-      k?reduce(k).map(([t,r])=>[t,qMul(r,q)]):[['',q]]));
+  const map=radialProductRead(read,products);if(!map)return;
+  const id=i=>Number(i)?String(owner.get(Number(i))):'0';
+  const rays=new Map(),product=k=>{
+    const u=map(...radialEnds(k).map(id));
     if(u.length)rays.set(k,radialRay(u.sort(([a],[b])=>a.localeCompare(b))));
     return u;
   };
@@ -3009,29 +3045,39 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
     const fixed=members.find(n=>n.r.kind==='dim');
     if(fixed) {dimensions.set(id,fixed.r.value);pins.set(id,[square(fixed.r.value)]);}
   }
-  // Pull the very same path Gram equation back to radius products. Unknown
-  // dots leave the path in the original space, never a measured substitute.
-  const polynomials=[],uses=new Map();
+  const exactAngles=[...angles.values()].filter(r=>exactCos(r.source)),groups=doc.equalAngles??[];
+  let directions,dot;
+  const directionSpace=()=>directions??=radialAngular(exactAngles,groups);
+  const polynomials=[],mixed=[],uses=new Map();
+  const radius=k=>{
+    const id=owner.get(k);
+    return dimensions.has(id)?[['',rational(dimensions.get(id))]]:radialFactor(String(id));
+  };
+  function record(equation,key,long) {
+    const ids=[...new Set(equation.terms.flatMap(([k])=>radialEnds(k)).filter(k=>k!=='0'))];
+    if(ids.length)polynomials.push({equation,ids,long,key});
+  }
   function recordProducts(path,key,value) {
     for(const {id} of path) {
       const k=String(owner.get(id));if(!uses.has(k))uses.set(k,new Set());uses.get(k).add(key);
     }
-    if(path.every(({id})=>dimensions.has(owner.get(id))))return;
-    const terms=[];
+    if(dimensions.size===classes.size)return;
+    const terms=[['',qNeg(square(value))]];
     for(const [a,b,c] of pathProducts(path)) {
-      const g=gramKey(a,b);
-      if(a===b){terms.push([g,rational(c)]);continue;}
-      const angle=fixedAngle([a,b],angleKey([a,b]));
-      if(!angle || !exactCos(angle.source))return;
-      const q=c*cosine(angle.source)*(angle.reflected?-1:1);
-      if(q)terms.push([g,rational(q)]);
+      const angle=a===b?null:fixedAngle([a,b],angleKey([a,b]));
+      let cos;
+      if(a===b)cos=radialFactor('0');
+      else if(angle && exactCos(angle.source))cos=[['',rational(cosine(angle.source)*(angle.reflected?-1:1))]];
+      else {
+        dot??=affineCoordinates(directionSpace().angular);
+        cos=dot(gramKey(a,b));
+      }
+      for(const [j,p] of cos)if(p[0])for(const [i,q] of radialMultiply(radius(a),radius(b)))
+        terms.push([j?'!'+j+'/'+i:i,qMul(rational(c),qMul(p,q))]);
     }
-    const [equation]=radialQuadratics([{terms,value:square(value)}],k=>{
-      const id=owner.get(Number(k));
-      return dimensions.has(id)?[['',rational(dimensions.get(id))]]:radialFactor(String(id));
-    });
-    const ids=[...new Set(equation.terms.flatMap(([k])=>radialEnds(k)).filter(k=>k!=='0'))];
-    if(ids.length)polynomials.push({equation,ids,long:path.length>2,key});
+    const equation=radialDehomogenize(radialSum(terms),'');
+    if(equation.terms.some(([k])=>k[0]==='!'))mixed.push(equation);
+    else record(equation,key,path.length>2);
   }
   // Every two-term path has the same chord equation. A folded mother path
   // adds its two vectors, so use the supplementary included angle.
@@ -3065,6 +3111,19 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
       const edge={a,b,value,angle,exact,d:row.value}; graph.get(a).push(edge); graph.get(b).push(edge);
     }
   }
+  // Eliminate the entire angular complement. A projection is not the
+  // original path: it cannot discharge any endpoint or its angular guard.
+  if(mixed.length) {
+    const support=r=>r.ids?r.ids.map(i=>[i]):r.terms.flatMap(([k])=>{
+      const [a,m]=k.split('/'),p=m??a;
+      return [...(m===undefined?[]:[[a]]),...(p?radialEnds(p).filter(i=>i!=='0').map(i=>[i]):[])];
+    });
+    for(const block of radialComponents([...polynomials,...mixed],support)) {
+      const coupled=block.filter(r=>!r.ids);if(!coupled.length)continue;
+      const pure=block.filter(r=>r.ids).map(r=>r.equation);
+      for(const row of radialMixedSection(pure,coupled))record(row,null,true);
+    }
+  }
   const sectionPins=new Map(),reads=[],products=[],lines=[];
   if(polynomials.length) {
     for(const group of radialComponents(polynomials,r=>r.ids.map(i=>[i]))) {
@@ -3092,9 +3151,14 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
           })),keys});
       }
       reads.push(...radialRows(section));products.push(...section.products);
+      // A fixed square is a chart pin even when its root is irrational.
+      for(const {terms,value} of section.products)if(terms.length===1) {
+        const [[key,q]]=terms,[a,b]=radialEnds(key);
+        if(a===b && a!=='0')sectionPins.set(Number(a),qDiv(value,q));
+      }
       const checked=radialQuadratics(equations,i=>constants.has(i)?[['',constants.get(i)]]:radialFactor(i));
       checked.forEach(({terms,value},i)=>{
-        if(group[i].long && !terms.length && !value[0])covered.add(group[i].key);
+        if(group[i].key && group[i].long && !terms.length && !value[0])covered.add(group[i].key);
       });
     }
   }
@@ -3117,7 +3181,7 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
     graph.get(a).push(edge);graph.get(b).push(edge);covered.add(last.key);
   }
   const visited=new Set(), blocks=[], charts=new Map(), redundant=[];
-  const program={kind:'signed-affine-squared-lengths',dof:0,covered,redundant,blocks,sectionPinned:sectionPins.size>0};
+  const program={kind:'signed-affine-squared-lengths',dof:0,covered,redundant,blocks,sectionDriven:new Set()};
   const priority=new Map(radiusDrives(doc).map((id,i)=>[owner.get(id),i+1]).reverse());
   const order=id=>priority.get(id)??Infinity, required=owner.get(requiredRadius);
   const input=id=>lengths.get(id)?.operand??classes.get(id)[0].r.value;
@@ -3159,6 +3223,7 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
       }
     }
     const excess=edges.size+pinCount-ids.length+Number(!fixed);
+    if(!fixed && ids.some(id=>sectionPins.has(id)))for(const id of related())program.sectionDriven.add(id);
     for(const [id,{sign,offset}] of values)if(sectionPins.has(id))pin(signed(sign,minus(sectionPins.get(id),offset)));
     const interval=[number(low),number(high)], inside=t=>!less(t,low) && (!high || !less(high,t));
     assert(fixed?inside(fixed):!high || !less(high,low),'E-CONFLICT',{reason:'no-positive-lengths',related:related()});
@@ -3836,10 +3901,9 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
   }
   if(replaced.size)program.blocks=program.blocks.filter(b=>!replaced.has(b));
   if(classes.size<bones.length || doc.distances?.length) {
-    const exact=[...angles.values()].filter(r=>exactCos(r.source)),groups=doc.equalAngles??[];
-    if(groups.length || exact.some(r=>cosine(r.source))) {
+    if(groups.length || exactAngles.some(r=>cosine(r.source))) {
       reads.push(...radialChartRows(charts));
-      if(reads.length || products.length || classes.size<bones.length)program.lift=radialLift(reads,products,owner,exact,groups);
+      if(reads.length || products.length || classes.size<bones.length)program.lift=radialLift(reads,products,owner,directionSpace());
     }
   }
   lengths.radial=program; return program;
