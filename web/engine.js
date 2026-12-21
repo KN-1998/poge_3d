@@ -2169,7 +2169,7 @@ function radialBorderStep(generators,domain,frame,product,combine,budget=Infinit
 }
 
 function radialBorderAction(names,frame,product,combine) {
-  const zero=rational(0),generators=names.slice(1);
+  const generators=names.slice(1);
   let chart=radialBorderStep(generators,names,frame,product,combine);
   if(!chart)return;
   const {space,tail,columns}=chart;
@@ -2182,10 +2182,13 @@ function radialBorderAction(names,frame,product,combine) {
     if(next===undefined)return;
     if(next)chart=next;
   }
-  const free=chart.space,known=new Set(free),actions=new Map(),annihilator=[],queue=[];
+  return radialReadableCore(chart.space,chart.columns,combine);
+}
+function radialReadableCore(free,columns,combine) {
+  const zero=rational(0),known=new Set(free),actions=new Map(),annihilator=[],queue=[];
   const scale=(u,q)=>u.map(([i,p])=>[i,qMul(p,q)]);
   const add=u=>{if(extendAffineBasis(annihilator,u))queue.push(new Map(u));};
-  for(const [u,C] of chart.columns) {
+  for(const [u,C] of columns) {
     const outside=new Map();
     actions.set(u,new Map(free.map(w=>{
       const col=C.get(w);
@@ -2206,7 +2209,8 @@ function radialBorderAction(names,frame,product,combine) {
   const ids=core.map(({terms})=>terms[0][0]),keep=new Set(ids);
   const action=new Map([...actions].map(([u,C])=>[u,new Map(core.map(({terms},i)=>[ids[i],
     combine(terms.flatMap(([w,q])=>scale(C.get(w),rational(q)))).filter(([k])=>keep.has(k))]))]));
-  return {ids,action,cyclic:core.length===free.length};
+  return {ids,action,cyclic:core.length===free.length,lift:new Map(core.map(({terms},i)=>
+    [ids[i],terms.map(([k,q])=>[k,rational(q)])]))};
 }
 
 // The commuting action on the readable core is a finite representation.
@@ -3036,13 +3040,20 @@ function radialPencilRows(family) {
 // Pull back all p with Q(p D) inside Q(h D). Normalize a radial scalar
 // by the positive sum, or an angular scalar by the angular unit.
 function radialMixedActions(family,transpose) {
-  const labels=new Set(),factors=new Set();
+  const support=new Map(),factors=new Set();
   for(const u of family)for(const [k] of u) {
     const i=k.indexOf('/')+1,a=k.slice(0,i),m=k.slice(i);
-    labels.add(transpose?m:a);factors.add(transpose?a:m);
+    const [label,p]=transpose?[m,a]:[a,m];
+    if(!support.has(label))support.set(label,new Set());
+    support.get(label).add(p);factors.add(p);
   }
-  if(labels.size>family.length || factors.size<2 || transpose && !factors.has(''))return [];
-  const target=[...labels],ids=target.map((_,i)=>String(i)),one=rational(1),tag=k=>k.startsWith('@');
+  if(factors.size<2 || transpose && !factors.has(''))return [];
+  // Modulo h, a nonzero coordinate of a common domain needs every
+  // factor direction. Discard sparse coordinates before forming products.
+  const global=support.size<=family.length;
+  const target=[...support.keys()].filter(k=>global || support.get(k).size>=factors.size-1);
+  if(!target.length)return [];
+  const ids=target.map((_,i)=>String(i)),one=rational(1),tag=k=>k.startsWith('@');
   const key=(m,i)=>(transpose?m+target[i]:target[i]+m)||'#';
   const rows=family.map(u=>({terms:u.map(([k,q])=>[k||'#',q]),value:0}));
   const anchor=transpose?['']:[...factors];
@@ -3053,12 +3064,20 @@ function radialMixedActions(family,transpose) {
   if(lost.length)return lost.map(r=>decode(r.terms.map(([k,q])=>[k.slice(1),q])));
   const read=affineCoordinates(form),columns=[...factors].filter(m=>m!==anchor[0]).map(m=>ids.map(i=>read(key(m,i))));
   // Omit one coordinate modulo h: the identity action adds no restriction.
-  const kernel=radialPullback(columns.map((col,j)=>[String(j),col.flatMap((u,i)=>
-    u.filter(([k])=>!tag(k)).map(([k,q])=>[i+':'+k,q]))]));
-  if(!kernel.length)return [];
-  const action=new Map(kernel.map((u,t)=>['m'+t,new Map(ids.map(i=>[i,radialSum(u.flatMap(([j,p])=>
-    columns[j][i].filter(([k])=>tag(k)).map(([k,q])=>[k.slice(1),qMul(p,q)])))]))]));
-  return radialModuleRelations(ids,action).map(r=>decode([...r]));
+  const kernel=global?radialPullback(columns.map((col,j)=>[String(j),col.flatMap((u,i)=>
+    u.filter(([k])=>!tag(k)).map(([k,q])=>[i+':'+k,q]))])):[];
+  const result=[];
+  if(kernel.length) {
+    const action=new Map(kernel.map((u,t)=>['m'+t,new Map(ids.map(i=>[i,radialSum(u.flatMap(([j,p])=>
+      columns[j][i].filter(([k])=>tag(k)).map(([k,q])=>[k.slice(1),qMul(p,q)])))]))]));
+    result.push(...radialModuleRelations(ids,action).map(r=>decode([...r])));
+  }
+  if(result.length || kernel.length===columns.length)return result;
+  const partial=new Map(columns.map((col,j)=>['m'+j,new Map(ids.map(i=>[i,
+    col[i].map(([k,q])=>[tag(k)?k.slice(1):'!'+k,q])]))]));
+  const core=radialReadableCore(ids,partial,radialSum);
+  return core?radialModuleRelations(core.ids,core.action).map(r=>decode(radialSum([...r].flatMap(([i,p])=>
+    core.lift.get(i).map(([k,q])=>[k,qMul(p,q)]))))):[];
 }
 // Saturate by positive radii without raising degree. A row divisible by x
 // can use only pivots divisible by x; each pivot occurs in at most two stars.

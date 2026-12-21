@@ -1450,3 +1450,19 @@ test('[Gram section/saturation] unequal transport on two hidden radial stars for
     assert.deepEqual(run(2,mix),['!c/','!d/']);assert.deepEqual(run(1,mix),[]);
   }
 });
+
+test('[Gram section/module] the invariant reading is a combination, not a pivot or the entire open tail',()=>{
+  const run=new Function(readFileSync(new URL('./engine.js',import.meta.url),'utf8')+`
+    return (leak,mix)=>{
+      const a=[['!c/x',1],['!c/y',-1],['!d/y',-1],['!f/y',-1]];
+      const b=[['!d/x',1],['!f/x',1],['!d/y',-1],['!f/y',-1],['!e/y',leak]];
+      const c=[['!e/x',1],['!f/y',-1],['!c/y',-1]];
+      const {angles}=radialMixedSlices((mix?[c.concat(b),a.concat(c),b]:[a,b,c]).map(terms=>({terms,value:0})));
+      return [angles.rank,affineDetermines(angles,{terms:[['!d/',1],['!f/',1]],value:0})];
+    }`)();
+  // t=x/y: g=d+f=(t-1)c, (t-1)g=leak*e, te=f+c.
+  // With leakage and c=1 the four readings span powers 0 through 3.
+  for(const mix of [false,true]) {
+    assert.deepEqual(run(0,mix),[1,true]);assert.deepEqual(run(1,mix),[0,false]);
+  }
+});
