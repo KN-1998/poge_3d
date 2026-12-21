@@ -874,7 +874,9 @@ function compileConstraints(doc, lengths=lengthGroups(doc,new Map(doc.nodes.map(
     }
     const identities=radialConsequences(lengths.radial,gramIds);
     const baseReduced=gramReduce(base,gramIds), basis=baseReduced.rows.slice(0,baseReduced.rank).map(r=>new Map([...r].filter(([k,v])=>k && v[0])));
-    const reduced=gramReduce([...base,...identities,...pending],gramIds), representedBase=[...base,...baseReduced.consequences,...identities];
+    // A tensor consequence can use the very endpoint we are checking.
+    // Use it for elimination, not as an independently driven equation.
+    const reduced=gramReduce([...base,...identities,...pending],gramIds), representedBase=[...base,...baseReduced.consequences];
     for(const row of reduced.rows.slice(0,reduced.rank)) {
       const equation=[...row].filter(([key,v])=>key && v[0]);if(equation.length>2)continue;
       const terms=equation.map(([key,v])=>[...key.slice(2).split(':').map(Number),v]);
@@ -1843,12 +1845,13 @@ function qRoot(q) {
 function radialMetric(source) {
   const square=id=>id===0?rational(1):source.get(id)?.square;
   const weight=([a,b])=>{const x=square(a),y=square(b);return x && y?qMul(x,y):null;};
-  return {square,weight,product:lines=>qRoot(weight(lines)),ratio:(lines,base)=>{
+  const ratio=(lines,base)=>{
     const p=weight(lines),q=weight(base);if(p && q)return qRoot(qDiv(p,q));
     // A derived product ray may simplify the normal form, never its own input rank.
     const rays=source.compiled?.radial?.lift?.rays,a=rays?.get(gramKey(...lines)),b=rays?.get(gramKey(...base));
     return a && b && a[0]===b[0]?qDiv(a[1],b[1]):null;
-  }};
+  };
+  return {square,weight,product:lines=>ratio(lines,[0,0]),ratio};
 }
 // One raw Gram compiler for angles, whether solving or exposing the formula.
 function directionGram(lines,cos,metric,owner) {
@@ -2206,16 +2209,17 @@ function constraintNormalForm(doc, cache) {
 }
 
 // A radial quadratic is a linear form in r_i*r_j, with r_0=1.
+function radialMultiply(a,b) {
+  return radialSum(a.flatMap(([i,u])=>b.map(([j,v])=>[i || j?gramKey(i,j):'',qMul(u,v)])));
+}
 // Substitute affine readouts; the empty key denotes a constant.
 function radialQuadratics(equations,coordinates) {
   return equations.map(({terms,value})=>{
     const products=new Map();
     for(const [key,q] of terms) if(q[0]) {
       const [a,b]=key.slice(2).split(':');
-      for(const [i,u] of coordinates(a))for(const [j,v] of coordinates(b)) {
-        const k=i || j?gramKey(Number(i),Number(j)):'';
-        products.set(k,qAdd(products.get(k)??rational(0),qMul(q,qMul(u,v))));
-      }
+      for(const [k,v] of radialMultiply(coordinates(a),coordinates(b)))
+        products.set(k,qAdd(products.get(k)??rational(0),qMul(q,v)));
     }
     return {terms:radialTerms(products),value:qAdd(value,qNeg(products.get('')??rational(0)))};
   });
@@ -3293,10 +3297,10 @@ function radialSection(equations,positiveRadii=false) {
     }
     if(!added.length)added.push(...radialFiniteRows(reduced,substituted));
     if(!added.length)added.push(...radialSectionRows(basis));
-    if(!added.length)return linear;
+    if(!added.length)return {...linear,products:basis};
     const next=affineReduce([...radialRows(linear),...added]);
     if(affineInconsistent(next))return;
-    if(next.rank===linear.rank)return linear;
+    if(next.rank===linear.rank)return {...linear,products:basis};
     linear=next;
   }
 }
@@ -3336,13 +3340,13 @@ function radialChartRows(charts) {
 function radialDiagonal(keys,left,right) {
   const images=keys.map(k=>[k,left(k).flatMap(([i,q])=>right(k).map(([j,p])=>[i+'/'+j,qMul(q,p)]))]);
   const rows=[];
-  for(const block of radialComponents(images,u=>u[1]))if(block.length>1)
+  for(const block of radialComponents(images,u=>u[1]))if(block.length>1 || !block[0][1].length)
     for(const terms of radialPullback(block))rows.push({terms,value:0});
   return rows;
 }
-function radialLift(reads,owner,exact,groups) {
+function radialLift(reads,products,owner,exact,groups) {
   const scalars=affineReduce(reads);if(affineInconsistent(scalars))return;
-  const keys=new Set(exact.flatMap(r=>r.lines)),unit=[];
+  const keys=new Set([0,...exact.flatMap(r=>r.lines)]),unit=[];
   for(const r of exact)unit.push({terms:[[gramKey(...r.lines),1]],value:cosine(r.source)*(r.reflected?-1:1)});
   for(const {terms,zero} of groups)if(!zero) {
     const first=terms[0];
@@ -3356,14 +3360,18 @@ function radialLift(reads,owner,exact,groups) {
   const angular=gramReduce(unit,ids);if(affineInconsistent(angular))return;
   const read=affineCoordinates(scalars),radius=i=>Number(i)?read(String(owner.get(Number(i)))):radialFactor('0');
   const vectors=angular.kernels.length?radialDiagonal(ids.map(String),radius,affineCoordinates(affineReduce(angular.kernels))):[];
-  const rays=new Map(),product=k=>{
+  const quadratic=affineReduce(radialQuadratics(products,i=>i==='0'?radialFactor(i):read(i)));
+  if(affineInconsistent(quadratic))return;
+  const reduce=affineCoordinates(quadratic),rays=new Map(),product=k=>{
     const [,a,b]=k.split(':');
-    const u=radialSum(radius(a).flatMap(([i,q])=>radius(b).map(([j,p])=>[gramKey(i,j),qMul(q,p)])));
+    const u=radialSum(radialMultiply(radius(a),radius(b)).flatMap(([k,q])=>
+      k?reduce(k).map(([t,r])=>[t,qMul(r,q)]):[['',q]]));
     if(u.length)rays.set(k,radialRay(u.sort(([a],[b])=>a.localeCompare(b))));
     return u;
   };
   const dots=radialDiagonal(angular.columns,product,affineCoordinates(angular));
-  return {vectors,dots,rays};
+  // Only the angular factor can vanish in a positive-radius model.
+  if(rays.size===angular.columns.length)return {vectors,dots,rays};
 }
 const radialConsequences=(program,ids)=>program?.lift?
   [...program.lift.dots,...gramColumns(program.lift.vectors,ids)]:[];
@@ -3425,11 +3433,36 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
     const fixed=members.find(n=>n.r.kind==='dim');
     if(fixed) {dimensions.set(id,fixed.r.value);pins.set(id,[square(fixed.r.value)]);}
   }
+  // Pull the very same path Gram equation back to radius products. Unknown
+  // dots leave the path in the original space, never a measured substitute.
+  const polynomials=[],uses=new Map();
+  function recordProducts(path,key,value) {
+    for(const {id} of path) {
+      const k=String(owner.get(id));if(!uses.has(k))uses.set(k,new Set());uses.get(k).add(key);
+    }
+    if(path.every(({id})=>dimensions.has(owner.get(id))))return;
+    const terms=[];
+    for(const [a,b,c] of pathProducts(path)) {
+      const g=gramKey(a,b);
+      if(a===b){terms.push([g,rational(c)]);continue;}
+      const angle=fixedAngle([a,b],angleKey([a,b]));
+      if(!angle || !exactCos(angle.source))return;
+      const q=c*cosine(angle.source)*(angle.reflected?-1:1);
+      if(q)terms.push([g,rational(q)]);
+    }
+    const [equation]=radialQuadratics([{terms,value:square(value)}],k=>{
+      const id=owner.get(Number(k));
+      return dimensions.has(id)?[['',rational(dimensions.get(id))]]:radialFactor(String(id));
+    });
+    const ids=[...new Set(equation.terms.flatMap(([k])=>radialEnds(k)).filter(k=>k!=='0'))];
+    if(ids.length)polynomials.push({equation,ids,long:path.length>2,key});
+  }
   // Every two-term path has the same chord equation. A folded mother path
   // adds its two vectors, so use the supplementary included angle.
   const residualPaths=[],roundedPins=new Set(),metricRows=[];
   for(const row of doc.distances??[]) {
     const path=pathBetween(id=>nodes.get(id),row.points), key=angleKey(row.points);
+    recordProducts(path,key,row.value);
     if(path.length<=2)metricRows.push({ids:path.map(p=>owner.get(p.id)),points:row.points,d:rational(row.value)});
     if(path.length===1) {
       const id=owner.get(path[0].id);if(!pins.has(id)) pins.set(id,[]);pins.get(id).push(square(row.value));
@@ -3456,44 +3489,14 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
       const edge={a,b,value,angle,exact,d:row.value}; graph.get(a).push(edge); graph.get(b).push(edge);
     }
   }
-  // Long endpoint paths with exact relative dots share one scalar product
-  // space. The equal-length quotient is applied before taking components.
-  const sectionPins=new Map(),reads=[],lines=[];
-  if(residualPaths.some(ids=>ids.length>2)) {
-    const one=rational(1),forest=components(),polynomials=[],uses=new Map();
-    for(const row of doc.distances) {
-      const path=pathBetween(id=>nodes.get(id),row.points),terms=[],key=angleKey(row.points);
-      for(const {id} of path) {
-        const k=String(owner.get(id));if(!uses.has(k))uses.set(k,new Set());uses.get(k).add(key);
-      }
-      if(path.every(({id})=>dimensions.has(owner.get(id))))continue;
-      let exact=true;
-      for(const [i,{id:a,sign:s}] of path.entries()) {
-        terms.push([gramKey(owner.get(a),owner.get(a)),one]);
-        for(const {id:b,sign:t} of path.slice(i+1)) {
-          const angle=fixedAngle([a,b],angleKey([a,b]));
-          if(!angle || !exactCos(angle.source)){exact=false;break;}
-          const q=2*s*t*cosine(angle.source)*(angle.reflected?-1:1);
-          if(q)terms.push([gramKey(owner.get(a),owner.get(b)),rational(q)]);
-        }
-        if(!exact)break;
-      }
-      if(!exact)continue;
-      const [equation]=radialQuadratics([{terms,value:square(row.value)}],k=>dimensions.has(Number(k))?
-        [['',rational(dimensions.get(Number(k)))]]:radialFactor(k));
-      const ids=[...new Set(equation.terms.flatMap(([k])=>k.slice(2).split(':')).filter(k=>k!=='0'))];
-      if(!ids.length)continue;
-      for(const i of ids)forest.join(ids[0],i);
-      polynomials.push({equation,ids,long:path.length>2,key});
-    }
-    const groups=new Map();
-    for(const row of polynomials) {
-      const key=forest.find(row.ids[0]);
-      if(!groups.has(key))groups.set(key,[]);
-      groups.get(key).push(row);
-    }
-    for(const group of groups.values())if(group.some(r=>r.long)) {
-      const equations=group.map(r=>r.equation),section=radialSection(equations,true);
+  const sectionPins=new Map(),reads=[],products=[],lines=[];
+  if(polynomials.length) {
+    for(const group of radialComponents(polynomials,r=>r.ids.map(i=>[i]))) {
+      const equations=group.map(r=>r.equation);
+      // Short chords already have their own exact parameterization. Keep
+      // their quadratic information without running a second solver.
+      if(!group.some(r=>r.long)){products.push(...equations);continue;}
+      const section=radialSection(equations,true);
       if(!section)continue;
       const read=affineCoordinates(section),ids=new Set(group.flatMap(r=>r.ids));
       const fixed=[...ids].flatMap(id=>{
@@ -3512,7 +3515,7 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
             const r=new Map(read(i));return [Number(i),{gain:r.get(root),offset:r.get('')??rational(0)}];
           })),keys});
       }
-      reads.push(...radialRows(section).filter(({terms})=>terms.length>1));
+      reads.push(...radialRows(section));products.push(...section.products);
       const checked=radialQuadratics(equations,i=>constants.has(i)?[['',constants.get(i)]]:radialFactor(i));
       checked.forEach(({terms,value},i)=>{
         if(group[i].long && !terms.length && !value[0])covered.add(group[i].key);
@@ -4260,7 +4263,7 @@ function squaredLengthSpace(doc, lengths, requiredRadius) {
     const exact=[...angles.values()].filter(r=>exactCos(r.source)),groups=doc.equalAngles??[];
     if(groups.length || exact.some(r=>cosine(r.source))) {
       reads.push(...radialChartRows(charts));
-      if(reads.length || classes.size<bones.length)program.lift=radialLift(reads,owner,exact,groups);
+      if(reads.length || products.length || classes.size<bones.length)program.lift=radialLift(reads,products,owner,exact,groups);
     }
   }
   lengths.radial=program; return program;
@@ -6728,8 +6731,12 @@ function pathBoundary(path,length,value) {
   return path.slice(1).map((t,i)=>({lines:[path[0].id,t.id],angle:signs[0]===signs[i+1]?0:PI}));
 }
 const gramKey=(a,b)=>`g:${Math.min(a,b)}:${Math.max(a,b)}`;
-const distanceGram=terms=>terms.flatMap((a,i)=>terms.slice(i).map(b=>
-  [gramKey(a.id,b.id),(a.id===b.id?1:2)*a.sign*b.sign]));
+function* pathProducts(path) {
+  for(const [i,a] of path.entries())for(let j=i;j<path.length;j++) {
+    const b=path[j];yield [a.id,b.id,(i===j?1:2)*a.sign*b.sign];
+  }
+}
+const distanceGram=path=>Array.from(pathProducts(path),([a,b,c])=>[gramKey(a,b),c]);
 
 function createWorkbench(initial) {
   let model = initial ? structuredClone(initial.model) : empty(), cache = evaluate(model);

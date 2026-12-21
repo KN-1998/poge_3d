@@ -616,6 +616,20 @@ test('[Gram section/native tensor] shared free radii transport a three-direction
   f.ok('dim.removeDistance',O,lines[2][1]);assert.equal(columnRelation(f,groups,{x:1,y:1,z:1}),false);
 });
 
+test('[Gram section/native quotient] a product determined without either factor transports to a different angle',()=>{
+  const {f,path,groups}=orthogonalPaths({x:3,y:4,z:Math.sqrt(120)});
+  const [plus,minus]=[1,-1].map(sign=>path([[0,1,'x'],[0,sign,'y'],[1,1,'z']]));
+  const a=[O,f.ok('draw.extend',O,[0,0,3])],b=[O,f.ok('draw.extend',O,[2*Math.sqrt(3),0,2])];
+  f.ok('rel.equalLength',groups.get('x'),a);f.ok('rel.equalLength',groups.get('y'),b);
+  f.ok('dim.setAngle',a,b,Math.PI/3);
+  const ids=JSON.parse(f.ok('file.save')).nodes.slice(-2).map(n=>n.id),key='g:'+ids.join(':');
+  const read=()=>f.ok('model.normalForm').affine.rows.find(r=>r.terms.length===1 && r.terms[0][0]===key)?.value;
+  f.ok('dim.setDistance',O,plus,13);assert.equal(read(),undefined);
+  f.ok('dim.setDistance',O,minus,11);assert.equal(read(),'6');
+  assert.ok(f.ok('model.normalForm').radial.dof>0);
+  f.ok('dim.removeDistance',O,minus);assert.equal(read(),undefined);
+});
+
 test('[Gram section/native ratios] separate carriers join through a shared sum',()=>{
   const {f,path,groups}=orthogonalPaths({a:1,b:3,x:3,y:3,z:Math.sqrt(120),w:Math.sqrt(120)});
   // (a+b ± x)^2+z² = 13²,11² and independently for y,w. The carriers are not tied.
