@@ -1410,3 +1410,17 @@ test('[Gram section/projection] a fixed combination saturates a reference plane 
     f.ok('dim.removeDistance',b,c);expectDefinition(f,{dof:free?5:2});
   }
 });
+
+test('[Gram section/module] one unknown multiplier acts on an entire angular chain, not just each coefficient',()=>{
+  const run=new Function(readFileSync(new URL('./engine.js',import.meta.url),'utf8')+`
+    ;return (n,distinct,reverse)=>{
+      const rows=Array.from({length:n},(_,i)=>({value:0,terms:[['!'+i+'/x',1],['!'+i+'/y',distinct?-i-1:-1],
+        ...(i+1<n?[['!'+(i+1)+'/y',-1]]:[])]}));
+      if(reverse)rows.reverse();
+      return radialMixedSlices(rows).angles.pivots;
+    }`)();
+  for(const reverse of [false,true]) {
+    assert.deepEqual(run(4,false,reverse),['!1/','!2/','!3/']);
+    assert.deepEqual(run(4,true,reverse),[]);
+  }
+});
